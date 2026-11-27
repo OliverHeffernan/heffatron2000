@@ -1,0 +1,5 @@
+.app-layout > .resizable-sidebar { position: relative; overflow: hidden; flex-shrink: 0; }
+.sidebar-divider { position: absolute; top: 0; right: 0; width: 5px; height: 100%; cursor: col-resize; touch-action: none; z-index: 5; }
+.sidebar-divider.on-right { right: auto; left: 0; }
+.sidebar-divider:hover { background: color-mix(in srgb, var(--faint) 45%, transparent); }
+.sidebar-divider:focus-visible { outline: 1px solid var(--focus); outline-offset: -1px; }

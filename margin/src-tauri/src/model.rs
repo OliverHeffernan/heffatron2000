@@ -1,0 +1,222 @@
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+pub fn id() -> String {
+    Uuid::new_v4().to_string()
+}
+pub fn now() -> String {
+    Utc::now().to_rfc3339()
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Branch {
+    pub name: String,
+    pub r#ref: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectBranch {
+    pub name: String,
+    pub r#ref: String,
+    pub checkout_path: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CheckoutMode {
+    New,
+    Reuse,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateTaskOptions {
+    pub branch_ref: String,
+    pub checkout_mode: CheckoutMode,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckoutIdentity {
+    pub git_dir: String,
+    pub common_dir: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelOption {
+    /// Selectable model slug, not the catalog's internal ID.
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub is_default: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalEvent {
+    pub session_id: String,
+    pub data: Vec<u8>,
+    pub exited: bool,
+    pub exit_code: Option<u32>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Message {
+    pub id: String,
+    pub role: String,
+    pub text: String,
+    pub created_at: String,
+}
+impl Message {
+    pub fn new(role: &str, text: &str) -> Self {
+        Self {
+            id: id(),
+            role: role.into(),
+            text: text.into(),
+            created_at: now(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Hunk {
+    pub id: String,
+    pub file: String,
+    pub header: String,
+    pub diff: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangedFile {
+    pub path: String,
+    pub status: String,
+    pub untracked: bool,
+    pub binary: bool,
+    pub omitted: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReviewStep {
+    pub id: String,
+    pub title: String,
+    pub explanation: String,
+    pub hunk_ids: Vec<String>,
+    pub risks: Vec<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Review {
+    pub summary: String,
+    /// Static change brief sections; the persisted field name remains compatible.
+    pub steps: Vec<ReviewStep>,
+    pub limitations: Vec<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    pub id: String,
+    pub created_at: String,
+    pub fingerprint: String,
+    pub base_commit: String,
+    pub diff: String,
+    pub hunks: Vec<Hunk>,
+    pub files: Vec<ChangedFile>,
+    pub review: Option<Review>,
+    pub stale: bool,
+    pub review_error: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Evidence {
+    pub id: String,
+    pub command: String,
+    pub cwd: String,
+    pub exit_code: Option<i32>,
+    pub output: String,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+    pub snapshot_id: Option<String>,
+    pub stale: bool,
+    #[serde(default)]
+    pub fingerprint: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepConversation {
+    pub snapshot_id: String,
+    pub step_id: String,
+    pub messages: Vec<Message>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Approval {
+    pub id: String,
+    pub method: String,
+    pub command: String,
+    pub cwd: String,
+    pub reason: String,
+    pub details: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Task {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub archived: bool,
+    /// Frozen at creation; None means the CLI default, never the current app setting.
+    #[serde(default)]
+    pub model: Option<String>,
+    pub repo_path: String,
+    pub worktree_path: String,
+    /// Frozen Git identity allows explicitly selected external checkouts, not arbitrary paths.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout_identity: Option<CheckoutIdentity>,
+    pub branch: String,
+    pub thread_id: Option<String>,
+    pub status: String,
+    pub messages: Vec<Message>,
+    pub snapshots: Vec<Snapshot>,
+    /// Legacy section discussions, retained verbatim when loading and saving history.
+    pub conversations: Vec<StepConversation>,
+    pub evidence: Vec<Evidence>,
+    pub approvals: Vec<Approval>,
+    pub error: Option<String>,
+    pub created_at: String,
+    pub base_commit: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    pub codex_path: String,
+    pub model: Option<String>,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            codex_path: "codex".into(),
+            model: None,
+        }
+    }
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppState {
+    pub tasks: Vec<Task>,
+    pub settings: Settings,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Diagnostics {
+    pub git_version: Option<String>,
+    pub codex_version: Option<String>,
+    pub authenticated: Option<bool>,
+    pub account_label: Option<String>,
+    pub platform: String,
+    pub error: Option<String>,
+}

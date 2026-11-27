@@ -1,0 +1,34 @@
+.coding .message.user { width: fit-content; max-width: 85%; margin: 18px 0 18px auto; padding: 12px 16px; border: 1px solid var(--border); border-radius: 14px 14px 3px 14px; background: var(--panel); overflow-wrap: anywhere; }
+.coding .message.user .markdown { color: var(--fg); }
+.coding .message.user .message-label { justify-content: flex-end; }
+.coding .message.user .markdown > :last-child { margin-bottom: 0; }
+.coding .message.user .markdown pre { max-width: 100%; overflow: auto; }
+.markdown .file-reference { display: inline; min-height: 0; padding: 0; border: 0; border-radius: 2px; color: var(--focus); font: inherit; text-align: left; text-decoration: underline; text-underline-offset: 3px; vertical-align: baseline; overflow-wrap: anywhere; }
+.markdown .file-reference:hover { background: transparent; color: var(--fg); }
+.tool-group { margin: 10px 0; color: var(--muted); font-size: 11px; }
+.tool-group > summary { padding: 8px 0; width: fit-content; }
+.tool-group > summary:hover { color: var(--fg); }
+.tool-calls { margin: 2px 0 16px 5px; padding: 0 0 0 13px; border-left: 1px solid var(--border); min-width: 0; }
+.tool-call { padding: 8px 0; min-width: 0; }
+.tool-call + .tool-call { border-top: 1px solid var(--border); }
+.tool-call time { display: block; font-size: 9px; color: var(--faint); margin-bottom: 4px; }
+.tool-call pre { margin: 0; padding: 8px 10px; background: var(--code); border-radius: 4px; overflow: auto; color: var(--fg); white-space: pre; }
+.tool-call .hljs-keyword, .tool-call .hljs-selector-tag, .tool-call .hljs-literal { color: var(--syntax-keyword); }
+.tool-call .hljs-string, .tool-call .hljs-addition { color: var(--syntax-string); }
+.tool-call .hljs-number, .tool-call .hljs-attr, .tool-call .hljs-built_in { color: var(--syntax-number); }
+.tool-call .hljs-variable, .tool-call .hljs-title { color: var(--syntax-function); }
+.tool-call .hljs-comment, .tool-call .hljs-meta { color: var(--syntax-comment); }
+.tool-call .hljs-deletion { color: var(--red); }
+.html-artifact { min-width: 0; margin: 16px 0; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.html-artifact-header { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; padding: 7px 10px; background: var(--panel); color: var(--muted); font-size: 11px; }
+.html-artifact-header [role="group"] { display: flex; gap: 3px; }
+.html-artifact-header button { min-height: 26px; padding: 3px 9px; border: 0; border-radius: 4px; font-size: 11px; color: var(--muted); }
+.html-artifact-header button[aria-pressed="true"] { color: var(--fg); background: var(--hover); }
+.html-artifact-preview { height: 360px; min-height: 160px; max-height: 75vh; resize: vertical; overflow: hidden; background: #fff; }
+.html-artifact-preview iframe { display: block; width: 100%; height: 100%; border: 0; }
+.html-artifact .html-artifact-source { margin: 0; border: 0; border-radius: 0; max-height: 360px; white-space: pre; }
+.html-artifact footer { padding: 7px 10px; background: var(--panel); color: var(--faint); font-size: 10px; }
+.html-artifact .hljs-tag, .html-artifact .hljs-name { color: var(--syntax-keyword); }
+.html-artifact .hljs-attr { color: var(--syntax-function); }
+.html-artifact .hljs-string { color: var(--syntax-string); }
+.html-artifact .hljs-comment { color: var(--syntax-comment); }

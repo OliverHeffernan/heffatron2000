@@ -1,0 +1,72 @@
+.task-list-top,
+.task-list-working {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+}
+
+.task-list-top {
+  flex: 1 1 0;
+}
+
+.task-list-working {
+  flex: 0 1 auto;
+  max-height: 50%;
+  margin-top: auto;
+}
+
+.task-list-working:only-child {
+  max-height: 100%;
+}
+
+.task-row {
+  position: relative;
+  display: block;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.task-row.has-archive-action .task-card {
+  padding-right: 36px;
+}
+
+.task-archive-action {
+  position: absolute;
+  top: 8px;
+  right: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  opacity: 0;
+}
+
+.task-row:hover .task-archive-action,
+.task-row:focus-within .task-archive-action {
+  opacity: 1;
+}
+
+.task-archive-action:disabled {
+  cursor: not-allowed;
+}
+
+@media (hover: none) {
+  .task-archive-action {
+    opacity: 1;
+  }
+}
+
+.task-project {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  color: var(--muted);
+}

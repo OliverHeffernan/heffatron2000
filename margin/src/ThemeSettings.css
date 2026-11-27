@@ -1,0 +1,20 @@
+.theme-settings { padding-bottom: 20px; margin-bottom: 20px; border-bottom: 1px solid var(--border); }
+.theme-selection { display: flex; align-items: end; gap: 12px; flex-wrap: wrap; }
+.theme-selection > label { flex: 1; min-width: 180px; font-size: 12px; }
+.theme-selection select { display: block; width: 100%; margin-top: 7px; }
+.theme-actions { gap: 6px; flex-wrap: wrap; }
+.theme-actions button { font-size: 11px; }
+.theme-editor { margin-top: 18px; display: grid; gap: 16px; }
+.theme-editor-heading, .theme-delete { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.theme-delete { margin-top: 14px; font-size: 12px; }
+.theme-identity { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 12px; }
+.theme-identity label { min-width: 0; font-size: 12px; }
+.theme-identity input, .theme-identity select { display: block; width: 100%; margin-top: 6px; }
+.theme-editor details > summary { padding: 6px 0; color: var(--muted); font-size: 12px; cursor: pointer; }
+.theme-colors { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px 20px; margin-top: 10px; }
+.theme-color { display: flex; gap: 6px; align-items: center; min-width: 0; font-size: 11px; }
+.theme-color > span { flex: 1; min-width: 0; }
+.theme-color input[type="color"] { width: 28px; height: 28px; padding: 2px; cursor: pointer; flex-shrink: 0; border-radius: 4px; }
+.theme-color input[type="text"] { width: 78px; min-width: 0; font: 10px "IBM Plex Mono", monospace; padding: 5px; }
+.theme-color input[aria-invalid="true"] { border-color: var(--red); }
+@media (max-width: 620px) { .theme-colors { grid-template-columns: minmax(0, 1fr); } }

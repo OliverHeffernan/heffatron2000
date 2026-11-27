@@ -1,0 +1,248 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use margin_core::{
+    files,
+    model::*,
+    service::{Action, Service},
+    terminal::Terminals,
+};
+use std::sync::Arc;
+use tauri::{Emitter, Manager, State};
+
+#[tauri::command]
+fn get_state(service: State<'_, Arc<Service>>) -> Result<AppState, String> {
+    service.state()
+}
+#[tauri::command]
+fn set_task_archived(
+    service: State<'_, Arc<Service>>,
+    task_id: String,
+    archived: bool,
+) -> Result<Task, String> {
+    service.set_task_archived(&task_id, archived)
+}
+#[tauri::command]
+async fn diagnostics(service: State<'_, Arc<Service>>) -> Result<Diagnostics, String> {
+    Ok(service.diagnostics().await)
+}
+#[tauri::command]
+async fn list_models(service: State<'_, Arc<Service>>) -> Result<Vec<ModelOption>, String> {
+    service.list_models().await
+}
+#[tauri::command]
+async fn pick_project() -> Option<String> {
+    rfd::AsyncFileDialog::new()
+        .set_title("Choose a Git project")
+        .pick_folder()
+        .await
+        .map(|p| p.path().to_string_lossy().into())
+}
+#[tauri::command]
+fn save_settings(service: State<'_, Arc<Service>>, settings: Settings) -> Result<(), String> {
+    service.save_settings(&settings)
+}
+#[tauri::command]
+async fn create_task(
+    service: State<'_, Arc<Service>>,
+    repo_path: String,
+    title: String,
+    model: Option<String>,
+    options: Option<CreateTaskOptions>,
+) -> Result<Task, String> {
+    let service = service.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        service.create_task_with_options(&repo_path, &title, model, options)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn list_project_branches(
+    service: State<'_, Arc<Service>>,
+    repo_path: String,
+) -> Result<Vec<ProjectBranch>, String> {
+    let service = service.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || service.list_project_branches(&repo_path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn send_message(
+    service: State<'_, Arc<Service>>,
+    task_id: String,
+    text: String,
+) -> Result<(), String> {
+    service.start(&task_id, Action::Code(text))
+}
+#[tauri::command]
+async fn capture_review(service: State<'_, Arc<Service>>, task_id: String) -> Result<(), String> {
+    service.start(&task_id, Action::Review)
+}
+#[tauri::command]
+async fn interrupt(service: State<'_, Arc<Service>>, task_id: String) -> Result<(), String> {
+    service.interrupt(&task_id).await
+}
+#[tauri::command]
+async fn approve(
+    service: State<'_, Arc<Service>>,
+    task_id: String,
+    approval_id: String,
+    decision: String,
+) -> Result<(), String> {
+    service.approve(&task_id, &approval_id, &decision).await
+}
+#[tauri::command]
+async fn refresh_task(service: State<'_, Arc<Service>>, task_id: String) -> Result<Task, String> {
+    let service = service.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || service.refresh(&task_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn list_files(
+    service: State<'_, Arc<Service>>,
+    task_id: String,
+    path: String,
+) -> Result<Vec<files::FileEntry>, String> {
+    let service = service.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        files::list(&service.task_worktree(&task_id)?, &path)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn list_branches(
+    service: State<'_, Arc<Service>>,
+    task_id: String,
+) -> Result<Vec<Branch>, String> {
+    let service = service.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || service.list_branches(&task_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn compare_branch(
+    service: State<'_, Arc<Service>>,
+    task_id: String,
+    base_ref: String,
+) -> Result<Snapshot, String> {
+    let service = service.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || service.compare_branch(&task_id, &base_ref))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn open_terminal(
+    service: State<'_, Arc<Service>>,
+    terminals: State<'_, Arc<Terminals>>,
+    task_id: String,
+    cols: u16,
+    rows: u16,
+    path: Option<String>,
+    line: Option<u32>,
+) -> Result<String, String> {
+    let service = service.inner().clone();
+    let terminals = terminals.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        terminals.open(
+            &service.task_worktree(&task_id)?,
+            cols,
+            rows,
+            path.as_deref(),
+            line,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn write_terminal(
+    terminals: State<'_, Arc<Terminals>>,
+    session_id: String,
+    data: String,
+) -> Result<(), String> {
+    let terminals = terminals.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || terminals.write(&session_id, &data))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn resize_terminal(
+    terminals: State<'_, Arc<Terminals>>,
+    session_id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
+    let terminals = terminals.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || terminals.resize(&session_id, cols, rows))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn close_terminal(
+    terminals: State<'_, Arc<Terminals>>,
+    session_id: String,
+) -> Result<(), String> {
+    let terminals = terminals.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || terminals.close(&session_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn main() {
+    let builder = tauri::Builder::default();
+    // Tauri's macOS default menu has two native Close items with Cmd+W.
+    // Remove only those items so the DOM can close the active widget instead.
+    // Keep the standard application/edit/window menus and Cmd+Q intact.
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(|app| {
+        use tauri::menu::{Menu, PredefinedMenuItem};
+        let menu = Menu::default(app)?;
+        let close_text = PredefinedMenuItem::close_window(app, None)?.text()?;
+        for item in menu.items()? {
+            if let Some(submenu) = item.as_submenu() {
+                for item in submenu.items()? {
+                    if let Some(predefined) = item.as_predefined_menuitem() {
+                        if predefined.text()? == close_text {
+                            submenu.remove(predefined)?;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(menu)
+    });
+    let app = builder
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let service = Service::open(app.path().app_data_dir()?, move |task| { let _ = handle.emit("margin://task", task); })?;
+            app.manage(service);
+            let handle = app.handle().clone();
+            app.manage(Terminals::new(move |event| { let _ = handle.emit("margin://terminal", event); }));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![get_state, set_task_archived, diagnostics, list_models, pick_project, save_settings, create_task, list_project_branches, send_message, capture_review, interrupt, approve, refresh_task, list_files, list_branches, compare_branch, open_terminal, write_terminal, resize_terminal, close_terminal])
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let service = window.state::<Arc<Service>>();
+                let active = service.state().map(|s| s.tasks.iter().any(|t| ["running", "reviewing", "needsApproval"].contains(&t.status.as_str()))).unwrap_or(false);
+                if active && rfd::MessageDialog::new().set_title("Stop active tasks and quit?").set_description("Quitting stops Codex processes. Local changes and conversations are kept, but active turns are not automatically replayed.").set_buttons(rfd::MessageButtons::YesNo).show() != rfd::MessageDialogResult::Yes { api.prevent_close(); }
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("Could not start heffatron2000");
+    app.run(|handle, event| {
+        if let tauri::RunEvent::ExitRequested { .. } = event {
+            handle.state::<Arc<Terminals>>().shutdown();
+            let service = handle.state::<Arc<Service>>().inner().clone();
+            tauri::async_runtime::block_on(service.shutdown());
+        }
+    });
+}
