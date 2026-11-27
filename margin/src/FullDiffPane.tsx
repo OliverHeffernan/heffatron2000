@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { api, desktop } from "./api";
 import { SearchSelect } from "./SearchSelect";
+import { GraphicalDiff, type DiffView } from "./GraphicalDiff";
 import type { Branch, Snapshot, Task } from "./types";
 
 export function initialComparisonRef(branches: Branch[], taskBranch: string): string {
@@ -17,6 +18,7 @@ export function FullDiffPane({ task }: { task: Task }) {
   const [refsLoaded, setRefsLoaded] = useState(false);
   const [branchError, setBranchError] = useState("");
   const [mode, setMode] = useState<"live" | "saved">("live");
+  const [view, setView] = useState<DiffView>("split");
   const [comparison, setComparison] = useState<Snapshot>();
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
@@ -56,19 +58,18 @@ export function FullDiffPane({ task }: { task: Task }) {
       <label>Source<select aria-label="Diff source" value={mode} onChange={event => setMode(event.target.value as "live" | "saved")}><option value="live">Worktree comparison</option><option value="saved">Latest saved review</option></select></label>
       {mode === "live" && <SearchSelect label="Compare against" disabled={!refsLoaded || !branches.length} value={refsLoaded && branches.length ? base : ""} options={refsLoaded ? branches.map(branch => ({ value: branch.ref, label: branch.name })) : []} onChange={setBase} placeholder={!refsLoaded ? branchError ? "Branch refs unavailable" : "Loading branch refs…" : !branches.length ? "No branch refs available" : "Search branches…"} />}
       {mode === "live" && <button disabled={pending} onClick={() => setReload(value => value + 1)}><RefreshCw size={12} />Refresh comparison</button>}
+      <div className="diff-view-toggle" role="group" aria-label="Diff layout">
+        <button aria-pressed={view === "split"} onClick={() => setView("split")}>Side by side</button>
+        <button aria-pressed={view === "unified"} onClick={() => setView("unified")}>Unified</button>
+      </div>
     </div>
     <p className="caption">{mode === "live" ? `${desktop ? "Live worktree inspection" : "Demo worktree comparison"} · ${pending ? "reading…" : captured ? `read at ${captured}` : "not loaded"}. Not a saved review or verification. Local and cached remote refs only; no fetch. Refresh to see subsequent changes.` : saved ? `Saved review ${task.snapshots.length} · ${new Date(saved.createdAt).toLocaleString()} · base ${saved.baseCommit.slice(0, 12)}. Not live files.` : "No saved review yet."}</p>
     {mode === "saved" && saved?.stale && <div className="banner warning">Files changed after this saved review. Capture a new review when Codex is idle.</div>}
     {mode === "saved" && saved?.reviewError && <div className="banner error">Review generation failed: {saved.reviewError}. The patch is still available.</div>}
     {mode === "live" && (branchError || (refsLoaded && error)) && <div className="banner error" role="alert">{branchError || error}</div>}
     {snapshot && <>
-      <div className="file-list">{snapshot.files.map(file => <div key={file.path}><code>{file.path}</code><span className="caption">{file.status}{file.untracked ? " · untracked" : ""}{file.binary ? " · binary" : ""}{file.omitted ? " · omitted" : ""}</span></div>)}</div>
-      {mode === "saved" && <details open={unexplained.length > 0}>
-        <summary>{unexplained.length} unexplained saved hunks</summary>
-        <p className="caption">Not covered by a change brief section. Untracked, binary, and omitted files also need attention.</p>
-        {unexplained.map(hunk => <section className="patch" key={hunk.id}><div className="patch-head">{hunk.file} · {hunk.header}</div><pre tabIndex={0} aria-label={`Unexplained diff: ${hunk.file}`}>{hunk.diff}</pre></section>)}
-      </details>}
-      <pre className="full-diff" tabIndex={0} aria-label={mode === "saved" ? "Full saved diff" : "Worktree comparison diff"}>{snapshot.diff || "No text changes."}</pre>
+      {mode === "saved" && <p className="caption">{unexplained.length} unexplained saved hunks · not covered by a change brief section. Untracked, binary, and omitted files also need attention.</p>}
+      <GraphicalDiff snapshot={snapshot} view={view} />
     </>}
   </div>;
 }

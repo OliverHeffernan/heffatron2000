@@ -806,22 +806,6 @@ main {
   font-size: 11px;
   margin: 18px 0;
 }
-.file-list {
-  margin: 22px 0;
-}
-.file-list > div {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 18px;
-  flex-wrap: wrap;
-  padding: 9px 0;
-  border-bottom: 1px solid var(--border);
-}
-.file-list code {
-  overflow-wrap: anywhere;
-}
-.full-diff,
 .output {
   background: var(--code);
   border: 1px solid var(--border);
@@ -831,15 +815,6 @@ main {
   max-width: 100%;
   font-size: 11px;
   line-height: 1.9;
-}
-.full-diff {
-  margin: 20px 0 0;
-}
-.file-list + details {
-  font-size: 12px;
-}
-.file-list + details > p {
-  margin-top: 12px;
 }
 .evidence-item {
   padding: 20px 0;
@@ -1273,13 +1248,9 @@ dialog::backdrop {
   .empty p {
     font-size: 12px;
   }
-  .full-diff,
   .output {
     font-size: 10px;
     padding: 12px;
-  }
-  .file-list code {
-    font-size: 10px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
