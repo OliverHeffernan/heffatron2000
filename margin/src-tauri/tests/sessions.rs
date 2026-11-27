@@ -605,16 +605,20 @@ async fn ordinary_chat_handles_unavailable_and_stale_briefs_and_keeps_legacy_his
             .unwrap()
             .save(&task)
             .unwrap();
-        if case == "unknown" {
+        let index_backup = if case == "unknown" {
             // Fingerprinting may fail without invalidating the checkout's Git identity.
             // Missing/replaced .git metadata must now refuse a turn before launching Codex.
-            use std::os::unix::ffi::OsStrExt;
-            fs::write(
-                worktree.join(std::ffi::OsStr::from_bytes(b"non-utf8-\xff")),
-                "unknown filename",
-            )
-            .unwrap();
-        }
+            // A corrupt index also works on APFS, which rejects invalid UTF-8 filenames.
+            let index =
+                worktree.join(git::text(worktree, &["rev-parse", "--git-path", "index"]).unwrap());
+            let original = fs::read(&index).unwrap();
+            fs::write(&index, "invalid test index").unwrap();
+            assert!(service.task_worktree(&task.id).is_ok());
+            assert!(git::fingerprint(worktree).is_err());
+            Some((index, original))
+        } else {
+            None
+        };
         if case == "stale" {
             // No refresh: turn submission must detect this external edit itself.
             fs::write(worktree.join("policy.ts"), "external edit after capture\n").unwrap();
@@ -643,8 +647,8 @@ async fn ordinary_chat_handles_unavailable_and_stale_briefs_and_keeps_legacy_his
             assert_eq!(saved["freshness"], "unknown");
             assert!(context["freshnessError"].is_string());
             assert!(context["currentWorktreeFingerprint"].is_null());
-            use std::os::unix::ffi::OsStrExt;
-            fs::remove_file(worktree.join(std::ffi::OsStr::from_bytes(b"non-utf8-\xff"))).unwrap();
+            let (index, original) = index_backup.unwrap();
+            fs::write(index, original).unwrap();
         } else if case == "stale" {
             assert_eq!(saved["freshness"], "stale");
             assert_eq!(saved["briefStatus"], "available");
