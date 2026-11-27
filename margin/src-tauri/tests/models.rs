@@ -57,7 +57,13 @@ fn assert_closed_and_unchanged(root: &std::path::Path, service: &Service) -> Vec
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     for request in &requests {
-        assert_eq!(request["cwd"], root.join("state").to_str().unwrap());
+        assert_eq!(
+            request["cwd"],
+            fs::canonicalize(root.join("state"))
+                .unwrap()
+                .to_str()
+                .unwrap()
+        );
         assert!(["initialize", "initialized", "model/list"]
             .contains(&request["method"].as_str().unwrap()));
     }

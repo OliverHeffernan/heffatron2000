@@ -147,11 +147,12 @@ impl Terminals {
             let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
             #[cfg(windows)]
             let shell = std::env::var_os("COMSPEC").unwrap_or_else(|| "cmd.exe".into());
-            let mut command = CommandBuilder::new(shell);
-            #[cfg(unix)]
-            command.arg("-i");
-            command
+            CommandBuilder::new(shell)
         };
+        #[cfg(unix)]
+        if path.is_none() {
+            command.arg("-i");
+        }
         command.cwd(root);
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
