@@ -21,6 +21,7 @@ fn repository(root: &Path) {
     run(root, &["init", "-b", "main"]);
     run(root, &["config", "user.name", "Margin"]);
     run(root, &["config", "user.email", "test@example.invalid"]);
+    run(root, &["config", "core.autocrlf", "false"]);
     fs::write(root.join("file.txt"), "original\n").unwrap();
     run(root, &["add", "."]);
     run(root, &["commit", "-m", "base"]);
@@ -62,7 +63,7 @@ fn creation_pins_selected_local_or_cached_remote_base_without_copying_dirty_head
             .unwrap()
             .checkout_path
             .as_deref(),
-        repo.to_str()
+        fs::canonicalize(&repo).unwrap().to_str()
     );
     assert!(branches
         .iter()
@@ -176,7 +177,10 @@ fn reuse_retains_dirty_main_and_linked_checkouts_and_persists_identity() {
                 options(reference, CheckoutMode::Reuse),
             )
             .unwrap();
-        assert_eq!(service.task_worktree(&task.id).unwrap(), *checkout);
+        assert_eq!(
+            service.task_worktree(&task.id).unwrap(),
+            fs::canonicalize(checkout).unwrap()
+        );
         assert_eq!(task.branch, reference.strip_prefix("refs/heads/").unwrap());
         assert!(task.messages[0].text.contains("reuses an existing"));
         assert_eq!(git::fingerprint(checkout).unwrap(), before);
@@ -288,7 +292,7 @@ fn branch_choices_prefer_latest_valid_saved_checkout_then_registered_worktree() 
             .checkout_path
             .unwrap()
     };
-    assert_eq!(Path::new(&choice()), linked);
+    assert_eq!(Path::new(&choice()), fs::canonicalize(&linked).unwrap());
     let reused = service
         .create_task_with_options(
             repo.to_str().unwrap(),
@@ -297,22 +301,19 @@ fn branch_choices_prefer_latest_valid_saved_checkout_then_registered_worktree() 
             options("refs/heads/main", CheckoutMode::Reuse),
         )
         .unwrap();
-    assert_eq!(Path::new(&reused.worktree_path), linked);
+    assert_eq!(
+        Path::new(&reused.worktree_path),
+        fs::canonicalize(&linked).unwrap()
+    );
     run(&linked, &["switch", "-c", "other"]);
-    assert_eq!(Path::new(&choice()), repo);
+    assert_eq!(Path::new(&choice()), fs::canonicalize(&repo).unwrap());
 }
 
 #[test]
 fn branch_comparisons_use_real_cached_refs_and_current_dirty_worktree_without_saving() {
     let temp = tempfile::tempdir().unwrap();
     let repo = temp.path().join("repo");
-    fs::create_dir(&repo).unwrap();
-    run(&repo, &["init", "-b", "main"]);
-    run(&repo, &["config", "user.name", "Margin"]);
-    run(&repo, &["config", "user.email", "test@example.invalid"]);
-    fs::write(repo.join("file.txt"), "original\n").unwrap();
-    run(&repo, &["add", "."]);
-    run(&repo, &["commit", "-m", "base"]);
+    repository(&repo);
     let original = git::text(&repo, &["rev-parse", "HEAD"]).unwrap();
     run(
         &repo,
