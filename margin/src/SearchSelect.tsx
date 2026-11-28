@@ -149,7 +149,9 @@ export function SearchSelect({ label, value, options, onChange, disabled = false
         </div>)}
       </div>
       {!filtered.length && <div className="search-select-empty" role="status">No matching options</div>}
-      {footer && <div className="search-select-footer">{footer}</div>}
+      {/* WebKit (macOS) does not focus a clicked button, so the search box would blur and
+          close the popup before the click lands. Cancelling mousedown keeps focus in place. */}
+      {footer && <div className="search-select-footer" onMouseDown={event => event.preventDefault()}>{footer}</div>}
     </div>}
   </div>;
 }
