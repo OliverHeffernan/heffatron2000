@@ -212,6 +212,17 @@ impl Service {
         options: Option<CreateTaskOptions>,
         harness: Option<&str>,
     ) -> Result<Task, String> {
+        self.create(repo_path, title, model, options, harness, None)
+    }
+    fn create(
+        &self,
+        repo_path: &str,
+        title: &str,
+        model: Option<String>,
+        options: Option<CreateTaskOptions>,
+        harness: Option<&str>,
+        parent_id: Option<String>,
+    ) -> Result<Task, String> {
         let harness = match harness {
             Some(id) => harness::get(id)?,
             None => harness::get(&self.store.lock().unwrap().settings()?.harness)?,
@@ -282,6 +293,7 @@ impl Service {
             archived: false,
             model,
             harness,
+            parent_id,
             repo_path: root.to_string_lossy().into(),
             worktree_path: worktree.to_string_lossy().into(),
             checkout_identity,
@@ -349,12 +361,6 @@ impl Service {
             if active.contains_key(task_id) {
                 return Err(
                     "This task already has an active turn. Wait or stop it before sending another."
-                        .into(),
-                );
-            }
-            if active.len() >= 4 {
-                return Err(
-                    "Four tasks are already running. Wait or stop one before starting another."
                         .into(),
                 );
             }
@@ -439,7 +445,7 @@ impl Service {
         Ok(session)
     }
     async fn execute(
-        &self,
+        self: &Arc<Self>,
         task_id: &str,
         action: Action,
         runtime: &Runtime,
@@ -456,22 +462,85 @@ impl Service {
                 if task.thread_id.is_none() {
                     self.update(task_id, |task| task.thread_id = Some(session.thread_id()))?;
                 }
-                let context = review::coding_context(&self.task(task_id)?);
-                self.run_turn(
-                    task_id,
-                    runtime,
-                    session.as_ref(),
-                    &[context, text],
-                    Destination::Coding,
-                )
-                .await?;
-                if runtime.cancelled.load(Ordering::Relaxed) || task.repo_path.is_empty() {
+                let sub_threads: Vec<Task> = self
+                    .state()?
+                    .tasks
+                    .into_iter()
+                    .filter(|t| t.parent_id.as_deref() == Some(task_id))
+                    .collect();
+                let context = review::coding_context(&self.task(task_id)?, &sub_threads);
+                let answer = self
+                    .run_turn(
+                        task_id,
+                        runtime,
+                        session.as_ref(),
+                        &[context, text],
+                        Destination::Coding,
+                    )
+                    .await?;
+                if runtime.cancelled.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                if let Some(requests) = review::sub_thread_requests(&answer) {
+                    self.start_sub_threads(&task, requests);
+                }
+                // A sub-thread's work is reviewed by its parent, not with a brief of its own.
+                if task.repo_path.is_empty() || task.parent_id.is_some() {
                     return Ok(());
                 }
                 self.update(task_id, |task| task.status = "reviewing".into())?;
                 self.generate_review(task_id, runtime).await
             }
             Action::Review => self.generate_review(task_id, runtime).await,
+        }
+    }
+    /// Creates and starts the sub-threads a coding turn asked for. Each gets its own
+    /// worktree from the last commit on the parent's branch, or its own scratch folder.
+    fn start_sub_threads(
+        self: &Arc<Self>,
+        parent: &Task,
+        requests: Result<Vec<review::SubThreadRequest>, String>,
+    ) {
+        let note = |text: String| {
+            let _ = self.update(&parent.id, |task| {
+                task.messages.push(Message::new("system", &text))
+            });
+        };
+        let requests = match requests {
+            Ok(requests) => requests,
+            Err(error) => return note(format!("No sub-threads were started: {error}")),
+        };
+        for request in requests {
+            let harness = request.agent.as_deref().unwrap_or(&parent.harness);
+            // A model name only means something to the harness it was chosen for.
+            let model = request
+                .model
+                .or_else(|| (harness == parent.harness).then(|| parent.model.clone())?);
+            let options = (!parent.repo_path.is_empty()).then(|| CreateTaskOptions {
+                branch_ref: format!("refs/heads/{}", parent.branch),
+                checkout_mode: CheckoutMode::New,
+            });
+            let started = self
+                .create(
+                    &parent.repo_path,
+                    &request.title,
+                    model,
+                    options,
+                    Some(harness),
+                    Some(parent.id.clone()),
+                )
+                .and_then(|child| {
+                    self.update(&parent.id, |task| {
+                        task.messages.push(Message::new("subthread", &child.id))
+                    })?;
+                    self.start(&child.id, Action::Code(request.prompt))
+                });
+            if let Err(error) = started {
+                note(format!(
+                    "Sub-thread \"{}\" was not started: {error}",
+                    request.title.trim()
+                ));
+            }
         }
     }
     fn mark_stale(&self, task_id: &str) -> Result<(), String> {

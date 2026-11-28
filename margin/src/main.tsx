@@ -30,6 +30,7 @@ import { FullDiffPane } from "./FullDiffPane";
 import { Messages, RichText } from "./Messages";
 import { SearchSelect } from "./SearchSelect";
 import { Sidebar } from "./Sidebar";
+import { AllTasks } from "./SubThreads";
 import { harnessName, useHarnesses, useHarnessName } from "./harnesses";
 import type { FileReference } from "./fileReferences";
 import type {
@@ -576,7 +577,9 @@ function App() {
     };
   }, [update, boot]);
   const task = state.tasks.find((t) => t.id === selected);
-  const visibleTasks = state.tasks.filter(item => Boolean(item.archived) === showArchived);
+  // Sub-threads live inside their parent's chat, never in the sidebar.
+  const threads = state.tasks.filter(item => !item.parentId);
+  const visibleTasks = threads.filter(item => Boolean(item.archived) === showArchived);
   useEffect(() => {
     if (loaded && !visibleTasks.some(item => item.id === selected)) setSelected(visibleTasks[0]?.id ?? "");
   }, [loaded, state.tasks, showArchived, selected]);
@@ -659,6 +662,7 @@ function App() {
               <option value="review">Finished-task review</option>
               <option value="artifacts">Inline HTML artifact</option>
               <option value="threads">Thread activity</option>
+              <option value="subthreads">Sub-threads</option>
               <option value="failed">Failed check</option>
               <option value="stale">Stale snapshot</option>
               <option value="approval">Approval requested</option>
@@ -678,7 +682,7 @@ function App() {
       )}
           <div className="task-list">
             <TaskList
-              tasks={state.tasks}
+              tasks={threads}
               selected={selected}
               select={setSelected}
               viewing={loaded && dialog === null}
@@ -693,6 +697,7 @@ function App() {
             )}
           </div>
         </Sidebar>
+        <AllTasks.Provider value={state.tasks}>
         <main id="main" tabIndex={-1}>
           {task?.archived && <div className="banner archived-notice"><Archive size={14} /><span>Archived thread · restore to send messages or capture a review.</span><button onClick={() => { void changeArchive(task.id, false); }}>Restore thread</button></div>}
           {error && (
@@ -717,7 +722,7 @@ function App() {
               <p>Opening your workspace…</p>
             </div>
           ) : <>
-            {state.tasks.map((item) => (
+            {threads.map((item) => (
               <ThreadWorkspace key={item.id} task={item} active={item.id === selected} update={update} />
             ))}
             {!visibleTasks.length && (
@@ -741,6 +746,7 @@ function App() {
             </div>
           )}</>}
         </main>
+        </AllTasks.Provider>
       </div>
       {dialog === "new" && (
         <NewTask

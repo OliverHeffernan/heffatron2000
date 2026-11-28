@@ -176,6 +176,10 @@ pub struct Task {
     /// The agent CLI this thread runs on, frozen at creation.
     #[serde(default = "default_harness")]
     pub harness: String,
+    /// Set for a sub-thread: the thread whose agent started it. Sub-threads are
+    /// shown inside their parent's chat rather than as threads of their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
     /// Empty for a project-free thread, whose worktree_path is a private scratch folder.
     pub repo_path: String,
     pub worktree_path: String,
@@ -255,6 +259,8 @@ pub struct HarnessInfo {
     pub name: String,
     pub default_executable: String,
     pub setup_hint: String,
+    /// The provider's mark as standalone SVG markup.
+    pub icon: String,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

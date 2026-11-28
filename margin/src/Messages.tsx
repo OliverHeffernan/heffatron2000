@@ -1,29 +1,53 @@
-import { Children, createContext, isValidElement, useContext, useState, type ReactNode } from "react";
+import { Children, createContext, isValidElement, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import Markdown from "react-markdown";
 import { Code } from "./Code";
 import type { Message } from "./types";
 import { parseFileReference, type FileReference } from "./fileReferences";
+import { SubThreadRow } from "./SubThreads";
 import "./Messages.css";
 
 const insideLink = createContext(false);
 const artifactsAllowed = createContext(false);
 
+const themeKeys = ["bg", "panel", "hover", "fg", "muted", "faint", "border", "accent"];
+
+/** The app's theme as CSS variables, so artifacts sit directly on the chat background. */
+function themeStyle(): string {
+  if (typeof document === "undefined") return "html{color-scheme:dark}";
+  const root = document.documentElement;
+  const style = getComputedStyle(root);
+  const variables = themeKeys.map(key => `--${key}:${style.getPropertyValue(`--${key}`).trim()}`).join(";");
+  return `html{color-scheme:${root.dataset.theme === "light" ? "light" : "dark"};${variables}}`;
+}
+
 function HtmlArtifact({ html }: { html: string }) {
   const [source, setSource] = useState(false);
-  // Both the empty sandbox and the document CSP apply before any generated HTML.
-  // Never grant same-origin or scripts: this frame shares no app/native authority.
-  const document = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html{color-scheme:light;background:#fff;color:#171817;font:14px system-ui}body{margin:16px;overflow-wrap:anywhere}img,svg{max-width:100%}</style>${html}`;
+  const [height, setHeight] = useState(0);
+  const frame = useRef<HTMLIFrameElement>(null);
+  // Both the sandbox and the document CSP apply before any generated HTML. Scripts stay
+  // blocked; same-origin only lets the app measure the content so the frame grows to fit.
+  const document = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${themeStyle()}html{background:transparent;color:var(--fg);font:14px system-ui;overflow:hidden}body{margin:0;overflow-wrap:anywhere}img,svg{max-width:100%}</style>${html}`;
+  useEffect(() => {
+    const element = frame.current;
+    if (!element || source) return;
+    let observer: ResizeObserver | undefined;
+    const measure = () => {
+      const root = element.contentDocument?.documentElement;
+      if (!root) return;
+      setHeight(root.scrollHeight);
+      observer?.disconnect();
+      observer = new ResizeObserver(() => setHeight(root.scrollHeight));
+      observer.observe(root);
+      if (element.contentDocument?.body) observer.observe(element.contentDocument.body);
+    };
+    element.addEventListener("load", measure);
+    measure();
+    return () => { element.removeEventListener("load", measure); observer?.disconnect(); };
+  }, [document, source]);
   return <section className="html-artifact" aria-label="HTML artifact">
-    <header className="html-artifact-header">
-      <span>HTML artifact</span>
-      <div role="group" aria-label="Artifact view">
-        <button type="button" aria-pressed={!source} onClick={() => setSource(false)}>Preview</button>
-        <button type="button" aria-pressed={source} onClick={() => setSource(true)}>Source</button>
-      </div>
-    </header>
+    <button type="button" className="html-artifact-toggle" aria-pressed={source} onClick={() => setSource(!source)}>{source ? "Preview" : "Source"}</button>
     {source ? <pre className="html-artifact-source" tabIndex={0}><Code text={html} language="xml" /></pre>
-      : <div className="html-artifact-preview"><iframe title="HTML artifact preview" sandbox="" referrerPolicy="no-referrer" srcDoc={document} /></div>}
-    <footer>Isolated HTML & CSS · scripts and network access blocked</footer>
+      : <iframe ref={frame} title="HTML artifact preview" sandbox="allow-same-origin" referrerPolicy="no-referrer" scrolling="no" srcDoc={document} style={{ height: height || 160 }} />}
   </section>;
 }
 
@@ -34,6 +58,8 @@ function CodeBlock({ children }: { children?: ReactNode }) {
     && child.props.className === "language-html-artifact") {
     return <HtmlArtifact html={String(child.props.children ?? "")} />;
   }
+  // The app starts these; each one is shown as its own sub-thread row instead.
+  if (allowed && isValidElement<{ className?: string }>(child) && child.props.className === "language-sub-threads") return null;
   return <pre>{children}</pre>;
 }
 
@@ -78,7 +104,7 @@ export function Messages({ messages, label, demo = false, agent = "Assistant", w
     {groups.map(group => group[0].role === "tool" ? <details className="tool-group" key={group[0].id}>
       <summary>{group.length} tool {group.length === 1 ? "call" : "calls"}</summary>
       <div className="tool-calls">{group.map(message => <ToolMessage key={message.id} message={message} />)}</div>
-    </details> : group.map(message => <article className={`message ${message.role}`} key={message.id}>
+    </details> : group[0].role === "subthread" ? <SubThreadRow key={group[0].id} id={group[0].text} /> : group.map(message => <article className={`message ${message.role}`} key={message.id}>
       <div className="message-label">{message.role === "assistant" ? demo ? "Simulated assistant" : agent : message.role === "user" ? "You" : message.role}
         <time dateTime={message.createdAt}>{new Date(message.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>
       </div>

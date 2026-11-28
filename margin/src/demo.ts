@@ -1,9 +1,12 @@
 import type { AppState, HarnessInfo, MarginApi, Message, ModelOption, ProjectBranch, Snapshot, Task } from "./types";
 
 // Illustrative harnesses only: the browser demo never queries an installed CLI.
+import codexIcon from "../src-tauri/icons/agents/codex.svg?raw";
+import claudeIcon from "../src-tauri/icons/agents/claude.svg?raw";
+
 const demoHarnesses: HarnessInfo[] = [
-  { id: "demo-codex", name: "Codex (demo)", defaultExecutable: "codex", setupHint: "Browser demo only. In the desktop app, install this CLI and sign in from your terminal." },
-  { id: "demo-claude", name: "Claude Code (demo)", defaultExecutable: "claude", setupHint: "Browser demo only. In the desktop app, install this CLI and sign in from your terminal." },
+  { id: "demo-codex", name: "Codex (demo)", defaultExecutable: "codex", setupHint: "Browser demo only. In the desktop app, install this CLI and sign in from your terminal.", icon: codexIcon },
+  { id: "demo-claude", name: "Claude Code (demo)", defaultExecutable: "claude", setupHint: "Browser demo only. In the desktop app, install this CLI and sign in from your terminal.", icon: claudeIcon },
 ];
 const demoModels: Record<string, ModelOption[]> = {
   "demo-codex": [
@@ -23,6 +26,7 @@ export type DemoExample =
   | "review"
   | "artifacts"
   | "threads"
+  | "subthreads"
   | "failed"
   | "stale"
   | "approval"
@@ -129,14 +133,13 @@ function example(kind: DemoExample): Task[] {
       message("user", "Show the retry rules as an inline HTML artifact."),
       message("assistant", `Here is an **illustrative HTML artifact**, not a live model result. Reads retry within the existing budget; writes are never automatically replayed.\n\n\`\`\`html-artifact
 <style>
-html,body{margin:0;background:#101a22;color:#edf3f6;font:14px system-ui}
-main{padding:24px;max-width:720px;margin:auto}
-small{color:#83cdb4;letter-spacing:.12em;text-transform:uppercase}
+main{max-width:720px}
+small{color:var(--accent);letter-spacing:.12em;text-transform:uppercase}
 h1{font-size:26px;letter-spacing:-.04em;margin:8px 0 6px}
-p{color:#a8bbc7;margin:0 0 20px;line-height:1.6}
+p{color:var(--muted);margin:0 0 20px;line-height:1.6}
 table{width:100%;border-collapse:collapse;text-align:left;font-size:13px}
-th{color:#a8bbc7;font-weight:500}td,th{padding:11px 8px;border-bottom:1px solid #2a3b46}
-td:last-child{color:#83cdb4}tr:last-child td:last-child{color:#efbc98}
+th{color:var(--muted);font-weight:500}td,th{padding:11px 8px;border-bottom:1px solid var(--border)}
+td:last-child{color:var(--accent)}tr:last-child td:last-child{color:#efbc98}
 </style>
 <main>
 <small>Illustrative policy · not execution evidence</small>
@@ -150,6 +153,39 @@ td:last-child{color:#83cdb4}tr:last-child td:last-child{color:#efbc98}
 \`\`\`\n\nUse **Source** to inspect the HTML. The preview cannot run scripts, load external resources, or access your files.`),
     ];
     return [task];
+  }
+  if (kind === "subthreads") {
+    const parent = example("review")[0];
+    const children = [
+      { title: "Add retry tests for idempotent reads", status: "running", harness: "demo-codex", reply: null },
+      { title: "Document the write-replay policy", status: "idle", harness: "demo-claude", reply: "**Illustrative result.** Added a section to `docs/http.md` and committed it on my branch. No command ran." },
+      { title: "Audit callers that retry POST requests", status: "needsApproval", harness: "demo-claude", reply: null },
+      { title: "Benchmark backoff timings", status: "error", harness: "demo-codex", reply: null },
+    ].map((item, index): Task => ({
+      ...structuredClone(parent),
+      id: id(),
+      parentId: parent.id,
+      title: item.title,
+      harness: item.harness,
+      status: item.status as Task["status"],
+      branch: `margin/task-sub${index + 1}`,
+      worktreePath: `/demo/worktrees/sub-${index + 1}`,
+      snapshots: [],
+      evidence: [],
+      error: item.status === "error" ? "Illustrative failure: the benchmark script is missing." : null,
+      approvals: item.status === "needsApproval" ? [{ id: id(), method: "Bash", command: "rg -n \"retry\\(\" src", cwd: `/demo/worktrees/sub-${index + 1}`, reason: "Illustrative permission request. Nothing will run.", details: "{}" }] : [],
+      messages: [
+        message("user", `${item.title}. Illustrative sub-thread prompt.`),
+        message("tool", "SIMULATED COMMAND: rg -n retry src/http\nNo command ran."),
+        ...(item.reply ? [message("assistant", item.reply)] : []),
+      ],
+    }));
+    parent.messages = [
+      message("user", "Do these in parallel: retry tests, document the policy, audit POST callers, and benchmark backoff."),
+      message("assistant", "**Illustrative reply.** These are independent, so I started a sub-thread for each. Their branches and results will be in my context next turn.\n\n```sub-threads\n[]\n```"),
+      ...children.map(child => message("subthread", child.id)),
+    ];
+    return [parent, ...children];
   }
   if (kind === "threads") {
     const base = example("review")[0];

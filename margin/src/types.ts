@@ -1,5 +1,5 @@
 export type TaskStatus = 'idle' | 'running' | 'reviewing' | 'asking' | 'needsApproval' | 'error' | 'interrupted';
-export interface Message { id: string; role: 'user' | 'assistant' | 'tool' | 'system'; text: string; createdAt: string }
+export interface Message { id: string; role: 'user' | 'assistant' | 'tool' | 'system' | 'subthread'; text: string; createdAt: string }
 export interface Hunk { id: string; file: string; header: string; diff: string }
 export interface ChangedFile { path: string; status: string; untracked: boolean; binary: boolean; omitted: boolean }
 export interface ReviewStep { id: string; title: string; explanation: string; hunkIds: string[]; risks: string[] }
@@ -8,9 +8,9 @@ export interface Snapshot { id: string; createdAt: string; fingerprint: string; 
 export interface Evidence { id: string; command: string; cwd: string; exitCode: number | null; output: string; startedAt: string; finishedAt: string | null; snapshotId: string | null; stale: boolean }
 export interface StepConversation { snapshotId: string; stepId: string; messages: Message[] }
 export interface Approval { id: string; method: string; command: string; cwd: string; reason: string; details: string }
-export interface Task { id: string; title: string; archived: boolean; model?: string | null; harness: string; repoPath: string; worktreePath: string; branch: string; threadId: string | null; status: TaskStatus; messages: Message[]; snapshots: Snapshot[]; conversations: StepConversation[]; evidence: Evidence[]; approvals: Approval[]; error: string | null; createdAt: string }
+export interface Task { id: string; title: string; archived: boolean; model?: string | null; harness: string; /** Set on sub-threads, which appear inside their parent's chat instead of the sidebar. */ parentId?: string | null; repoPath: string; worktreePath: string; branch: string; threadId: string | null; status: TaskStatus; messages: Message[]; snapshots: Snapshot[]; conversations: StepConversation[]; evidence: Evidence[]; approvals: Approval[]; error: string | null; createdAt: string }
 /** A local agent CLI the backend can drive. The frontend treats ids as opaque. */
-export interface HarnessInfo { id: string; name: string; defaultExecutable: string; setupHint: string }
+export interface HarnessInfo { id: string; name: string; defaultExecutable: string; setupHint: string; /** Standalone SVG markup for the provider's mark. */ icon: string }
 /** harness is the default for new threads; executables maps harness id to a path (missing key = defaultExecutable); model applies to the default harness. */
 export interface Settings { harness: string; executables: Record<string, string>; model: string | null }
 export interface AppState { tasks: Task[]; settings: Settings }

@@ -1176,3 +1176,131 @@ async fn real_claude_code_reports_models_and_account_without_a_model_turn() {
     assert!(claude["version"].as_str().unwrap().contains("Claude Code"));
     assert!(claude["authenticated"].is_boolean(), "{claude}");
 }
+
+#[tokio::test]
+async fn agents_start_sub_threads_in_their_own_worktrees_and_see_their_results() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let repo = root.join("project");
+    repository(&repo);
+    let peer = root.join("codex fixture.py");
+    fs::write(&peer, include_str!("fixtures/codex.py")).unwrap();
+    fs::set_permissions(&peer, fs::Permissions::from_mode(0o755)).unwrap();
+    let service = Service::open(root.join("state"), |_| {}).unwrap();
+    service
+        .save_settings(&Settings {
+            harness: "codex".into(),
+            executables: [("codex".to_string(), peer.to_string_lossy().into())].into(),
+            model: None,
+        })
+        .unwrap();
+    let parent = service
+        .create_task(
+            repo.to_str().unwrap(),
+            "Parallel",
+            Some("parent-model".into()),
+        )
+        .unwrap();
+    service
+        .start(&parent.id, Action::Code("SPAWN_SUB_THREADS".into()))
+        .unwrap();
+    let children = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let children: Vec<Task> = service
+                .state()
+                .unwrap()
+                .tasks
+                .into_iter()
+                .filter(|t| t.parent_id.as_deref() == Some(&parent.id))
+                .collect();
+            if children.len() == 2
+                && children
+                    .iter()
+                    .all(|t| t.status == "idle" && t.thread_id.is_some())
+            {
+                return children;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("Both sub-threads should finish");
+    let done = wait_for(&service, &parent.id, |t| t.status == "idle").await;
+    let rows: Vec<&str> = done
+        .messages
+        .iter()
+        .filter(|m| m.role == "subthread")
+        .map(|m| m.text.as_str())
+        .collect();
+    let by_id = |id: &str| children.iter().find(|c| c.id == id).unwrap();
+    let (a, b) = (by_id(rows[0]), by_id(rows[1]));
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        (a.title.as_str(), b.title.as_str()),
+        ("Write notes A", "Write notes B")
+    );
+    // Same agent: the parent's model carries over unless one is named.
+    assert_eq!(a.model.as_deref(), Some("parent-model"));
+    assert_eq!(b.model.as_deref(), Some("other-model"));
+    for (child, file) in [(a, "a.txt"), (b, "b.txt")] {
+        assert_eq!(child.harness, "codex");
+        assert_ne!(child.worktree_path, parent.worktree_path);
+        assert_ne!(child.branch, parent.branch);
+        assert!(
+            child.snapshots.is_empty(),
+            "Sub-threads get no change brief"
+        );
+        assert_eq!(
+            child.messages.last().unwrap().text,
+            format!("Wrote and committed {file}.")
+        );
+        // Committed on the sub-thread's own branch, not in the parent's checkout.
+        let log = git::text(&repo, &["log", "--format=%s", &child.branch]).unwrap();
+        assert!(log.starts_with(&format!("Add {file}")), "{log}");
+        assert!(!Path::new(&parent.worktree_path).join(file).exists());
+    }
+
+    // The parent's next turn sees each sub-thread's status, branch and answer.
+    service
+        .start(&parent.id, Action::Code("QUICK merged.txt".into()))
+        .unwrap();
+    wait_for(&service, &parent.id, |t| {
+        t.status == "idle" && t.messages.iter().any(|m| m.text.contains("merged.txt"))
+    })
+    .await;
+    service.shutdown().await;
+    let turns: Vec<serde_json::Value> = fs::read_to_string(root.join("protocol.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|r| {
+            r["method"] == "turn/start"
+                && r["cwd"] == parent.worktree_path
+                && r["params"]["sandboxPolicy"]["type"] == "workspaceWrite"
+        })
+        .collect();
+    let first = brief_context(&turns[0]);
+    assert_eq!(first["subThreads"], serde_json::json!([]));
+    let context = brief_context(turns.last().unwrap());
+    let summaries = context["subThreads"].as_array().unwrap();
+    assert_eq!(summaries.len(), 2);
+    let summary = summaries.iter().find(|s| s["id"] == a.id).unwrap();
+    assert_eq!(summary["status"], "idle");
+    assert_eq!(summary["branch"], a.branch);
+    assert_eq!(summary["finalAnswer"], "Wrote and committed a.txt.");
+    // Sub-threads are told their role; the parent is not.
+    let child_turn: serde_json::Value = fs::read_to_string(root.join("protocol.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|r| r["method"] == "turn/start" && r["cwd"] == a.worktree_path)
+        .unwrap();
+    let text = |r: &serde_json::Value| {
+        r["params"]["input"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert!(text(&child_turn).starts_with("You are a sub-thread"));
+    assert!(!text(&turns[0]).contains("You are a sub-thread"));
+}

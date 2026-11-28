@@ -28,7 +28,18 @@ def run(params, turn, cancelled):
     thread = params["threadId"]
     prompt = params["input"][-1]["text"]
     coding = params["sandboxPolicy"]["type"] == "workspaceWrite"
-    if coding:
+    if coding and "SPAWN_SUB_THREADS" in prompt:
+        answer = "Starting two.\n\n```sub-threads\n" + json.dumps([
+            {"title": "Write notes A", "prompt": "QUICK write a.txt"},
+            {"title": "Write notes B", "prompt": "QUICK write b.txt", "model": "other-model"},
+        ]) + "\n```"
+    elif coding and "QUICK" in prompt:
+        name = prompt.split()[-1]
+        Path(name).write_text("done\n")
+        subprocess.run(["git", "add", name], check=True)
+        subprocess.run(["git", "commit", "-qm", f"Add {name}"], check=True)
+        answer = f"Wrote and committed {name}."
+    elif coding:
         if "WAIT_FOR_INTERRUPT" in prompt:
             cancelled.wait(15)
         else:

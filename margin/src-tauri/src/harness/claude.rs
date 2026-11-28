@@ -42,6 +42,7 @@ impl Harness for Claude {
             name: "Claude Code".into(),
             default_executable: "claude".into(),
             setup_hint: "Install Claude Code (npm install -g @anthropic-ai/claude-code), then run claude in a terminal and sign in.".into(),
+            icon: include_str!("../../icons/agents/claude.svg").into(),
         }
     }
     async fn version(&self, executable: &str) -> Result<String, String> {

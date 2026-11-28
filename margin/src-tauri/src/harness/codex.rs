@@ -275,6 +275,7 @@ impl Harness for Codex {
             name: "Codex".into(),
             default_executable: "codex".into(),
             setup_hint: "Install Codex CLI 0.172.x (npm install -g @openai/codex), then run codex login in a terminal.".into(),
+            icon: include_str!("../../icons/agents/codex.svg").into(),
         }
     }
     async fn version(&self, executable: &str) -> Result<String, String> {
