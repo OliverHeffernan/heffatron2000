@@ -520,7 +520,7 @@ function App() {
     settings: { harness: "", executables: {}, model: null },
   });
   const [selected, setSelected] = useState("");
-  const [navMode, setNavMode] = useState("off");
+  const [navMode, setNavMode] = useState("threads");
   const [shortcuts, setShortcuts] = useState<ShortcutMap>();
   const [showArchived, setShowArchived] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -594,21 +594,20 @@ function App() {
     const keydown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || document.querySelector('dialog[open]')) return;
       const target = event.target instanceof Element ? event.target : null;
-      const typing = !!target?.closest('input, textarea, select, [contenteditable="true"]');
+      const control = !!target?.closest('button, a, summary, input, select, textarea, [contenteditable="true"]');
       const match = (name: keyof ShortcutMap) => matchesShortcut(event, shortcuts[name]);
-      if (navMode === "off") {
-        if (!typing && match("activate")) { event.preventDefault(); event.stopPropagation(); setNavMode("threads"); document.querySelector<HTMLElement>(`[aria-current="page"]`)?.focus(); }
-        return;
-      }
       if (navMode === "threads") {
-        if (match("back")) { event.preventDefault(); event.stopPropagation(); setNavMode("off"); return; }
         const index = visibleTasks.findIndex(item => item.id === selected);
-        if (match("next_thread") || match("previous_thread")) {
+        if ((match("next_thread") || match("previous_thread")) && !target?.closest("input, textarea, select")) {
           event.preventDefault(); event.stopPropagation();
           const delta = match("next_thread") ? 1 : -1;
           const next = visibleTasks[Math.max(0, Math.min(visibleTasks.length - 1, index + delta))];
           if (next) { setSelected(next.id); requestAnimationFrame(() => document.querySelector<HTMLElement>(`[aria-current="page"]`)?.focus()); }
-        } else if (match("enter") && selected) { event.preventDefault(); event.stopPropagation(); setNavMode("panes"); }
+        } else if (match("enter") && selected && (!control || target?.closest(".task-card"))) {
+          // Down: into the selected thread's focused pane.
+          event.preventDefault(); event.stopPropagation();
+          document.querySelector<HTMLElement>('.thread-workspace:not([hidden]) [role="tab"][tabindex="0"]')?.focus();
+        }
       }
     };
     document.addEventListener("keydown", keydown, true);

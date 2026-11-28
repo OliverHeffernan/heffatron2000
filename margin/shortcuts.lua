@@ -2,7 +2,6 @@
 -- Edit this file in the app config directory; restart the app to reload it.
 -- Modifiers: ctrl, shift, alt, meta. Keys are case-insensitive.
 return {
-  activate = "ctrl+space",
   next_thread = "j",
   previous_thread = "k",
   enter = "enter",
@@ -24,4 +23,6 @@ return {
   chat_down = "j",
   chat_up = "k",
   prompt_send = "enter",
+  -- Escape goes to the terminal (Neovim, shells), so leaving it uses this instead.
+  terminal_back = "shift+escape",
 }

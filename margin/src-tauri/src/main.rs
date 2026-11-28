@@ -11,9 +11,14 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 #[tauri::command]
 fn load_shortcuts(app: AppHandle) -> Result<String, String> {
-    let path = app.path().app_config_dir().map_err(|e| e.to_string())?.join("shortcuts.lua");
+    let path = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| e.to_string())?
+        .join("shortcuts.lua");
     if !path.exists() {
-        std::fs::create_dir_all(path.parent().ok_or("Invalid config path")?).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(path.parent().ok_or("Invalid config path")?)
+            .map_err(|e| e.to_string())?;
         std::fs::write(&path, include_str!("../../shortcuts.lua")).map_err(|e| e.to_string())?;
     }
     std::fs::read_to_string(path).map_err(|e| e.to_string())

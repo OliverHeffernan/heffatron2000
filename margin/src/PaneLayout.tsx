@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from "react";
 import { Braces, File, FileCode2, FileImage, FileJson2, FileText, FolderTree, GitCompareArrows, MessageSquare, PanelTopClose, Plus, ShieldCheck, Terminal, type LucideIcon } from "lucide-react";
 import type { FileReference } from "./fileReferences";
-import { matchesShortcut } from "./shortcuts";
+import { matchesShortcut, navigationMode } from "./shortcuts";
 import "./PaneLayout.css";
 
 export type Widget = "conversation" | "brief" | "evidence" | "diff" | "terminal" | "explorer";
@@ -215,7 +215,7 @@ const position = ({ x, y, width, height }: Region, body = false): CSSProperties 
 });
 type Drag = { kind: "tab" | "pane"; id: string };
 
-export function PaneLayout({ taskId, render, active = true, mode = "off", setMode = () => {}, shortcuts }: { taskId: string; active?: boolean; mode?: string; setMode?: (mode: string) => void; shortcuts?: import("./shortcuts").ShortcutMap; render: (widget: Widget, change: (widget: Widget) => void, id: string, file: FileReference | undefined, openFile: (reference: FileReference) => void) => ReactNode }) {
+export function PaneLayout({ taskId, render, active = true, mode = "threads", setMode = () => {}, shortcuts }: { taskId: string; active?: boolean; mode?: string; setMode?: (mode: string) => void; shortcuts?: import("./shortcuts").ShortcutMap; render: (widget: Widget, change: (widget: Widget) => void, id: string, file: FileReference | undefined, openFile: (reference: FileReference) => void) => ReactNode }) {
   const surface = useRef<HTMLDivElement>(null);
   const dragging = useRef<Drag | null>(null);
   const menuElement = useRef<HTMLDivElement>(null);
@@ -240,8 +240,15 @@ export function PaneLayout({ taskId, render, active = true, mode = "off", setMod
     const keydown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || !shortcutsEnabled() || menu) return;
       const target = event.target instanceof Element ? event.target : null;
-      if (target?.closest('[role="menu"], [role="listbox"]')) return;
+      if (target?.closest('[role="menu"], [role="listbox"], [role="combobox"]')) return;
       const match = (name: import("./shortcuts").ShortcutName) => matchesShortcut(event, shortcuts[name]);
+      // Enter on a button, link or field keeps its own meaning; tabs and the log descend.
+      const control = !!target?.closest('button:not([role="tab"]), a, summary, input, select, textarea');
+      const focusActiveTab = () => {
+        const pane = panes.find(item => item.node.id === focused)?.node;
+        if (pane?.activeTab) document.getElementById(`tab-${pane.activeTab}`)?.focus();
+      };
+      const focusThread = () => document.querySelector<HTMLElement>('.sidebar [aria-current="page"]')?.focus();
       if (mode === "panes") {
         const directions = [
           ["pane_left", "move_pane_left", "split_left", "left"], ["pane_down", "move_pane_down", "split_down", "bottom"],
@@ -284,35 +291,48 @@ export function PaneLayout({ taskId, render, active = true, mode = "off", setMod
             const next = pane.tabs[(current + delta + pane.tabs.length) % pane.tabs.length];
             if (next) { setLayout(previous => replacePane(previous, pane.id, node => "tabs" in node ? { ...node, activeTab: next.id } : node)); document.getElementById(`tab-${next.id}`)?.focus(); }
           }
-        } else if (match("enter")) {
+        } else if (match("enter") && !control) {
+          // Down: into the focused pane's active widget.
           const pane = panes.find(item => item.node.id === focused)?.node;
-          const selected = pane?.tabs.find(item => item.id === pane.activeTab);
-          event.preventDefault(); event.stopPropagation();
-          setMode(selected?.widget === "conversation" ? "chat" : selected?.widget ?? "widget");
-        }
-        else if (match("back")) { event.preventDefault(); event.stopPropagation(); setMode("threads"); }
-      } else if (mode === "prompt" && match("back")) {
-        event.preventDefault(); event.stopPropagation(); setMode("chat");
-        requestAnimationFrame(() => surface.current?.querySelector<HTMLElement>(".messages")?.focus());
+          const host = pane?.activeTab ? document.getElementById(`widget-${pane.activeTab}`) : null;
+          if (host) {
+            event.preventDefault(); event.stopPropagation();
+            (host.querySelector<HTMLElement>(".messages, .xterm textarea") ?? host).focus();
+          }
+        } else if (match("back")) { event.preventDefault(); event.stopPropagation(); focusThread(); }
+        return;
+      }
+      // Escape stays with the terminal (Neovim, shells); terminal_back leaves it.
+      const up = mode === "terminal" ? match("terminal_back") : match("back");
+      if (mode === "prompt" && up) {
+        event.preventDefault(); event.stopPropagation();
+        target?.closest<HTMLElement>(".pane-widget-host")?.querySelector<HTMLElement>(".messages")?.focus();
       } else if (mode === "prompt" && match("prompt_send")) {
-        const composer = surface.current?.querySelector<HTMLFormElement>(".composer");
+        const composer = target?.closest<HTMLFormElement>(".composer");
         if (composer) { event.preventDefault(); event.stopPropagation(); composer.requestSubmit(); }
-      } else if (mode !== "panes" && mode !== "threads" && mode !== "off" && mode !== "prompt" && match("back")) { event.preventDefault(); event.stopPropagation(); setMode("panes"); }
-      else if (mode === "chat" && match("enter")) {
-        const pane = panes.find(item => item.node.id === focused)?.node;
-        const selected = pane?.tabs.find(item => item.id === pane.activeTab);
-        if (selected?.widget === "conversation") {
-          event.preventDefault(); event.stopPropagation(); setMode("prompt");
-          requestAnimationFrame(() => surface.current?.querySelector<HTMLElement>('.composer textarea')?.focus());
-        }
-      } else if (mode === "chat" && (match("chat_down") || match("chat_up"))) {
-        const scroll = surface.current?.querySelector<HTMLElement>(".workspace-scroll");
+      } else if (mode !== "prompt" && up) {
+        event.preventDefault(); event.stopPropagation(); focusActiveTab();
+      } else if (mode === "chat" && match("enter") && !control) {
+        const textarea = target?.closest(".pane-widget-host")?.querySelector<HTMLElement>(".composer textarea");
+        if (textarea) { event.preventDefault(); event.stopPropagation(); textarea.focus(); }
+      } else if (mode === "chat" && !control && (match("chat_down") || match("chat_up"))) {
+        const scroll = target?.closest(".pane-widget-host")?.querySelector<HTMLElement>(".workspace-scroll");
         if (scroll) { event.preventDefault(); event.stopPropagation(); scroll.scrollBy({ top: (match("chat_down") ? 1 : -1) * Math.max(80, scroll.clientHeight * .65), behavior: "smooth" }); }
       }
     };
     document.addEventListener("keydown", keydown, true);
     return () => document.removeEventListener("keydown", keydown, true);
   }, [active, shortcuts, mode, focused, layout, menu, panes]);
+  useEffect(() => {
+    // Mode follows focus, so clicking into a widget or the chat box sets it too.
+    if (!active) return;
+    const focusin = (event: FocusEvent) => {
+      const next = event.target instanceof Element ? navigationMode(event.target) : null;
+      if (next && next !== mode) setMode(next);
+    };
+    document.addEventListener("focusin", focusin);
+    return () => document.removeEventListener("focusin", focusin);
+  }, [active, mode, setMode]);
   useEffect(() => {
     try { localStorage.setItem(`margin.layout.${taskId}`, JSON.stringify(layout)); } catch { /* Session layout still works. */ }
   }, [layout, taskId]);
@@ -530,7 +550,7 @@ export function PaneLayout({ taskId, render, active = true, mode = "off", setMod
     width: targetRegion.width / (dropTarget.edge === "left" || dropTarget.edge === "right" ? 2 : 1),
     height: targetRegion.height / (dropTarget.edge === "top" || dropTarget.edge === "bottom" ? 2 : 1),
   } : null;
-  return <div className={`pane-layout tabbed-pane-layout${animating ? " pane-layout-animating" : ""}`} data-navigation-mode={active ? mode : undefined}>{active && mode !== "off" && <div className="navigation-mode" role="status">{mode.toUpperCase()} <span>· {mode === "prompt" ? "Enter send · Esc back" : "Enter next · Esc back"}</span></div>}<div className="pane-surface" ref={surface} onDragLeave={event => {
+  return <div className={`pane-layout tabbed-pane-layout${animating ? " pane-layout-animating" : ""}`} data-navigation-mode={active ? mode : undefined}>{active && <div className="navigation-mode" role="status">{mode.toUpperCase()}</div>}<div className="pane-surface" ref={surface} onDragLeave={event => {
     if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropTarget(null);
   }}>
     {!layout && <div className="pane-workspace-empty"><button aria-label="New tab" onClick={() => addEmpty()}>New tab <kbd>⌘T / Ctrl+T</kbd></button><label>Add widget <select aria-label="Add widget" value="" onChange={event => {
@@ -541,7 +561,7 @@ export function PaneLayout({ taskId, render, active = true, mode = "off", setMod
       setLayout(pane);
     }}><option value="" disabled>Choose a widget…</option>{widgets.map(([key, name]) => <option key={key} value={key}>{name}</option>)}</select></label></div>}
     {regions.map(renderRegion)}
-    {hosts.map(({ region, item }) => <div className="pane-body pane-widget-host" key={`widget-${item.id}`} id={`widget-${item.id}`} role="tabpanel" aria-labelledby={`tab-${item.id}`} hidden={region.node.activeTab !== item.id} style={position(region, true)} data-empty-tab={item.widget === "empty" ? item.id : undefined}
+    {hosts.map(({ region, item }) => <div className="pane-body pane-widget-host" key={`widget-${item.id}`} id={`widget-${item.id}`} role="tabpanel" aria-labelledby={`tab-${item.id}`} hidden={region.node.activeTab !== item.id} style={position(region, true)} data-empty-tab={item.widget === "empty" ? item.id : undefined} tabIndex={-1} data-widget={item.widget}
       onFocusCapture={() => setFocusedId(region.node.id)} onPointerDownCapture={() => setFocusedId(region.node.id)} onDragOverCapture={event => dragOver(event, region.node.id, true)} onDropCapture={event => drop(event, region.node.id, undefined, true)}>
       {item.widget === "empty" ? <div className="pane-widget-chooser">
         <h2>Choose a widget</h2><p>Pick a widget or press its key.</p>
