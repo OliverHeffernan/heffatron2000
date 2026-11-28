@@ -66,7 +66,8 @@ function ToolMessage({ message }: { message: Message }) {
   </article>;
 }
 
-export function Messages({ messages, label, demo = false, worktreePath, openFile }: { messages: Message[]; label: string; demo?: boolean } & FileLinks) {
+/** agent is the display name of the thread's harness, used to label assistant replies. */
+export function Messages({ messages, label, demo = false, agent = "Assistant", worktreePath, openFile }: { messages: Message[]; label: string; demo?: boolean; agent?: string } & FileLinks) {
   const groups: Message[][] = [];
   for (const message of messages) {
     const previous = groups.at(-1);
@@ -78,7 +79,7 @@ export function Messages({ messages, label, demo = false, worktreePath, openFile
       <summary>{group.length} tool {group.length === 1 ? "call" : "calls"}</summary>
       <div className="tool-calls">{group.map(message => <ToolMessage key={message.id} message={message} />)}</div>
     </details> : group.map(message => <article className={`message ${message.role}`} key={message.id}>
-      <div className="message-label">{message.role === "assistant" ? demo ? "Simulated assistant" : "Codex" : message.role === "user" ? "You" : message.role}
+      <div className="message-label">{message.role === "assistant" ? demo ? "Simulated assistant" : agent : message.role === "user" ? "You" : message.role}
         <time dateTime={message.createdAt}>{new Date(message.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>
       </div>
       <RichText text={message.text} artifacts={message.role === "assistant"} worktreePath={worktreePath} openFile={openFile} />

@@ -1,4 +1,4 @@
-//! Native host terminals, deliberately independent of Codex and its sandbox.
+//! Native host terminals, deliberately independent of the agent CLIs and their sandboxes.
 use crate::{
     git,
     model::{id, TerminalEvent},

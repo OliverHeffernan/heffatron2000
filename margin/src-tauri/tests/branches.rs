@@ -87,6 +87,7 @@ fn creation_pins_selected_local_or_cached_remote_base_without_copying_dirty_head
                 "Selected base",
                 None,
                 options(reference, CheckoutMode::New),
+                None,
             )
             .unwrap();
         assert_eq!(task.base_commit, base);
@@ -121,7 +122,8 @@ fn creation_pins_selected_local_or_cached_remote_base_without_copying_dirty_head
                 repo.to_str().unwrap(),
                 "Invalid",
                 None,
-                options(reference, CheckoutMode::New)
+                options(reference, CheckoutMode::New),
+                None
             )
             .is_err());
     }
@@ -131,7 +133,8 @@ fn creation_pins_selected_local_or_cached_remote_base_without_copying_dirty_head
                 repo.to_str().unwrap(),
                 "Unavailable reuse",
                 None,
-                options(reference, CheckoutMode::Reuse)
+                options(reference, CheckoutMode::Reuse),
+                None
             )
             .is_err());
     }
@@ -175,6 +178,7 @@ fn reuse_retains_dirty_main_and_linked_checkouts_and_persists_identity() {
                 "Reuse",
                 None,
                 options(reference, CheckoutMode::Reuse),
+                None,
             )
             .unwrap();
         assert_eq!(
@@ -232,7 +236,8 @@ fn reuse_retains_dirty_main_and_linked_checkouts_and_persists_identity() {
             repo.to_str().unwrap(),
             "Stale",
             None,
-            options("refs/heads/topic", CheckoutMode::Reuse)
+            options("refs/heads/topic", CheckoutMode::Reuse),
+            None
         )
         .is_err());
     // Even a valid replacement repository with the same branch name is not the saved checkout.
@@ -260,6 +265,7 @@ fn branch_choices_prefer_latest_valid_saved_checkout_then_registered_worktree() 
             "First",
             None,
             options("refs/heads/main", CheckoutMode::Reuse),
+            None,
         )
         .unwrap();
     let linked = temp.path().join("also-main");
@@ -299,6 +305,7 @@ fn branch_choices_prefer_latest_valid_saved_checkout_then_registered_worktree() 
             "Latest",
             None,
             options("refs/heads/main", CheckoutMode::Reuse),
+            None,
         )
         .unwrap();
     assert_eq!(

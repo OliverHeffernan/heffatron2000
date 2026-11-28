@@ -83,7 +83,7 @@ export default function TerminalPane({ taskId, file }: { taskId: string; file?: 
       terminal.dispose();
     };
   }, [taskId, path, line]);
-  if (!desktop) return <div className="empty compact"><h2>{file ? "Neovim requires the desktop app" : "Native terminal unavailable"}</h2>{file && <p>{file.path}:{file.line ?? 1}</p>}<p>The browser demo has no shell or local filesystem access. Open heffatron2000’s desktop app to use a real terminal.</p><p>A native terminal runs outside the Codex sandbox and can change files without agent approval.</p></div>;
+  if (!desktop) return <div className="empty compact"><h2>{file ? "Neovim requires the desktop app" : "Native terminal unavailable"}</h2>{file && <p>{file.path}:{file.line ?? 1}</p>}<p>The browser demo has no shell or local filesystem access. Open heffatron2000’s desktop app to use a real terminal.</p><p>A native terminal runs outside the agent’s sandbox and can change files without agent approval.</p></div>;
   return <div className="terminal-pane">
     {status && <div className="terminal-notice" role="status">{status}</div>}
     {error && <div className="banner error" role="alert">{error}</div>}

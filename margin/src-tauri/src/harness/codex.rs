@@ -1,0 +1,627 @@
+use super::{display, process, Event, Harness, Mode, Session, SessionConfig, TurnEnd};
+use crate::model::{Approval, HarnessInfo, ModelOption};
+use async_trait::async_trait;
+use serde_json::{json, Value};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+    process::Stdio,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    process::{Child, ChildStdin},
+    sync::{mpsc, oneshot, Mutex},
+};
+
+type Reply = oneshot::Sender<Result<Value, String>>;
+
+pub async fn version(path: &str) -> Result<String, String> {
+    let output = tokio::time::timeout(
+        Duration::from_secs(10),
+        process::command(path, "node_modules/@openai/codex/bin/codex.js")?
+            .arg("--version")
+            .output(),
+    )
+    .await
+    .map_err(|_| "Codex --version timed out".to_string())?
+    .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err("Codex --version failed. Check the executable path.".into());
+    }
+    let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if !version.starts_with("codex-cli 0.172.") {
+        return Err(format!("{version} is outside the tested protocol range. This build supports Codex CLI 0.172.x (developed against 0.172.0)."));
+    }
+    Ok(version)
+}
+
+pub struct Client {
+    stdin: Mutex<ChildStdin>,
+    child: Mutex<Child>,
+    pending: Arc<Mutex<HashMap<u64, Reply>>>,
+    sequence: AtomicU64,
+    pub events: Mutex<mpsc::Receiver<Value>>,
+    pid: u32,
+}
+
+impl Client {
+    pub async fn start(path: &str, cwd: &Path) -> Result<Arc<Self>, String> {
+        Self::start_with_mode(path, cwd, false).await
+    }
+
+    pub async fn start_with_mode(
+        path: &str,
+        cwd: &Path,
+        read_only: bool,
+    ) -> Result<Arc<Self>, String> {
+        version(path).await?;
+        let mut client = Self::initialize(path, cwd, read_only, &[]).await?;
+        if read_only {
+            let result = async {
+                let config = client.request("config/read", json!({"includeLayers":false})).await?;
+                let servers: Vec<String> = config["config"]["mcp_servers"].as_object().into_iter().flatten()
+                    .map(|(name, _)| name.clone()).collect();
+                if !servers.is_empty() {
+                    client.close().await;
+                    client = Self::initialize(path, cwd, true, &servers).await?;
+                }
+                let config = client.request("config/read", json!({"includeLayers":false})).await?;
+                if config["config"]["mcp_servers"].as_object().into_iter().flatten().any(|(_, server)| server["enabled"] != false) {
+                    return Err("Cannot disable inherited MCP servers for the explanation session. No review turn was started.".to_string());
+                }
+                for feature in ["apps", "plugins", "shell_tool", "unified_exec", "multi_agent", "multi_agent_v2", "browser_use", "computer_use", "remote_plugin", "remote_control"] {
+                    if config["config"]["features"][feature] != false {
+                        return Err(format!("Cannot disable {feature} for the explanation session. No review turn was started."));
+                    }
+                }
+                if config["config"]["web_search"] != "disabled" { return Err("Cannot disable web search for explanations.".into()); }
+                Ok(())
+            }.await;
+            if let Err(error) = result {
+                client.close().await;
+                return Err(error);
+            }
+        }
+        Ok(client)
+    }
+
+    async fn initialize(
+        path: &str,
+        cwd: &Path,
+        read_only: bool,
+        disabled_servers: &[String],
+    ) -> Result<Arc<Self>, String> {
+        let mut process = process::command(path, "node_modules/@openai/codex/bin/codex.js")?;
+        if read_only {
+            // A filesystem sandbox alone cannot constrain MCP, browser, or app tools.
+            // Keep explanation turns tool-free rather than inheriting those integrations.
+            for setting in [
+                "features.apps=false",
+                "features.plugins=false",
+                "features.shell_tool=false",
+                "features.unified_exec=false",
+                "features.multi_agent=false",
+                "features.multi_agent_v2=false",
+                "features.browser_use=false",
+                "features.computer_use=false",
+                "features.remote_plugin=false",
+                "features.remote_control=false",
+                "web_search=\"disabled\"",
+            ] {
+                process.args(["-c", setting]);
+            }
+            // CLI config tables merge: `mcp_servers={}` does NOT clear existing servers.
+            if !disabled_servers.is_empty() {
+                let entries = disabled_servers
+                    .iter()
+                    .map(|name| {
+                        format!("{}={{enabled=false}}", serde_json::to_string(name).unwrap())
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                process.args(["-c", &format!("mcp_servers={{{entries}}}")]);
+            }
+        }
+        let mut child = process
+            .arg("app-server")
+            .current_dir(cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Cannot start codex app-server: {e}"))?;
+        let pid = child.id().ok_or("Codex process has no ID")?;
+        let stdin = child.stdin.take().ok_or("Codex stdin unavailable")?;
+        let stdout = child.stdout.take().ok_or("Codex stdout unavailable")?;
+        let stderr = child.stderr.take().ok_or("Codex stderr unavailable")?;
+        let pending = Arc::new(Mutex::new(HashMap::<u64, Reply>::new()));
+        let (tx, rx) = mpsc::channel(256);
+        let replies = pending.clone();
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                let mut line = String::new();
+                match reader.read_line(&mut line).await {
+                    Ok(0) => break,
+                    Ok(_) => match serde_json::from_str::<Value>(&line) {
+                        Ok(message) => {
+                            if message.get("method").is_none() {
+                                if let Some(id) = message["id"].as_u64() {
+                                    if let Some(reply) = replies.lock().await.remove(&id) {
+                                        let result = if message.get("error").is_some() {
+                                            Err(format!(
+                                                "Codex: {}",
+                                                message["error"]["message"]
+                                                    .as_str()
+                                                    .unwrap_or("request failed")
+                                            ))
+                                        } else {
+                                            Ok(message["result"].clone())
+                                        };
+                                        let _ = reply.send(result);
+                                    }
+                                }
+                            } else if tx.send(message).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(_) => {
+                            let _ = tx.send(json!({"method":"margin/protocolError","params":{"message":"Codex returned malformed JSON. The session was stopped; no request was replayed."}})).await;
+                            break;
+                        }
+                    },
+                    Err(_) => break,
+                }
+            }
+            for (_, sender) in replies.lock().await.drain() {
+                let _ = sender.send(Err("Codex disconnected. The request may have run; inspect the task before continuing.".into()));
+            }
+            let _ = tx.send(json!({"method":"margin/disconnected"})).await;
+        });
+        tokio::spawn(async move {
+            // Drain stderr to avoid pipe deadlock; credentials/config output is not persisted.
+            let mut reader = stderr;
+            let mut bytes = [0; 4096];
+            while matches!(reader.read(&mut bytes).await, Ok(n) if n > 0) {}
+        });
+        let client = Arc::new(Self {
+            stdin: Mutex::new(stdin),
+            child: Mutex::new(child),
+            pending,
+            sequence: AtomicU64::new(1),
+            events: Mutex::new(rx),
+            pid,
+        });
+        if let Err(error) = client
+            .request(
+                "initialize",
+                json!({"clientInfo":{"name":"heffatron2000_local","title":"heffatron2000","version":"0.1.0"}}),
+            )
+            .await
+        {
+            client.close().await;
+            return Err(error);
+        }
+        if let Err(error) = client
+            .send(json!({"method":"initialized","params":{}}))
+            .await
+        {
+            client.close().await;
+            return Err(error);
+        }
+        Ok(client)
+    }
+    pub async fn send(&self, value: Value) -> Result<(), String> {
+        let mut bytes = serde_json::to_vec(&value).map_err(|e| e.to_string())?;
+        bytes.push(b'\n');
+        let mut stdin = self.stdin.lock().await;
+        stdin.write_all(&bytes).await.map_err(|e| {
+            format!("Codex connection failed: {e}. The request may have run; it was not replayed.")
+        })?;
+        stdin.flush().await.map_err(|e| e.to_string())
+    }
+    pub async fn request(&self, method: &str, params: Value) -> Result<Value, String> {
+        let id = self.sequence.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        self.pending.lock().await.insert(id, tx);
+        if let Err(error) = self
+            .send(json!({"id":id,"method":method,"params":params}))
+            .await
+        {
+            self.pending.lock().await.remove(&id);
+            return Err(error);
+        }
+        match tokio::time::timeout(Duration::from_secs(60), rx).await {
+            Ok(Ok(result)) => result,
+            _ => {
+                self.pending.lock().await.remove(&id);
+                Err(format!("Codex {method} did not acknowledge the request. Its outcome is unknown; do not repeat it without inspecting the task."))
+            }
+        }
+    }
+    pub async fn close(&self) {
+        process::kill_tree(self.pid).await;
+        let mut child = self.child.lock().await;
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        process::signal_tree(self.pid);
+    }
+}
+
+/// Codex CLI through its JSON-RPC `app-server`.
+pub struct Codex;
+
+const NOT_SIGNED_IN: &str = "Codex is not signed in. Run codex login in your terminal, then retry from the app. heffatron2000 uses your existing local Codex login.";
+
+fn signed_in(account: &Value) -> bool {
+    !account["account"].is_null() || !account["requiresOpenaiAuth"].as_bool().unwrap_or(true)
+}
+
+#[async_trait]
+impl Harness for Codex {
+    fn info(&self) -> HarnessInfo {
+        HarnessInfo {
+            id: "codex".into(),
+            name: "Codex".into(),
+            default_executable: "codex".into(),
+            setup_hint: "Install Codex CLI 0.172.x (npm install -g @openai/codex), then run codex login in a terminal.".into(),
+        }
+    }
+    async fn version(&self, executable: &str) -> Result<String, String> {
+        version(executable).await
+    }
+    async fn account(
+        &self,
+        executable: &str,
+        cwd: &Path,
+    ) -> Result<(bool, Option<String>), String> {
+        let client = Client::start(executable, cwd).await?;
+        let account = client
+            .request("account/read", json!({"refreshToken":false}))
+            .await;
+        client.close().await;
+        let account = account?;
+        Ok((
+            signed_in(&account),
+            account["account"]["type"].as_str().map(String::from),
+        ))
+    }
+    async fn models(&self, executable: &str, cwd: &Path) -> Result<Vec<ModelOption>, String> {
+        let client = Client::start(executable, cwd).await?;
+        let result = list_models(&client).await;
+        client.close().await;
+        result
+    }
+    async fn start(
+        &self,
+        executable: &str,
+        cwd: &Path,
+        config: SessionConfig<'_>,
+    ) -> Result<Arc<dyn Session>, String> {
+        let read_only = matches!(config.mode, Mode::Review { .. });
+        let client = Client::start_with_mode(executable, cwd, read_only).await?;
+        match CodexSession::open(client.clone(), cwd, config).await {
+            Ok(session) => Ok(Arc::new(session)),
+            Err(error) => {
+                client.close().await;
+                Err(error)
+            }
+        }
+    }
+}
+
+async fn list_models(client: &Client) -> Result<Vec<ModelOption>, String> {
+    let mut models = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut cursors = HashSet::new();
+    loop {
+        // Codex 0.172.0 generated ModelListParams/ModelListResponse:
+        // request cursor/includeHidden; response data/nextCursor.
+        let response = client
+            .request("model/list", json!({"cursor":cursor,"includeHidden":false}))
+            .await?;
+        let page: ModelPage = serde_json::from_value(response)
+            .map_err(|e| format!("Invalid Codex model/list response: {e}"))?;
+        for model in page.data.into_iter().filter(|model| !model.hidden) {
+            if model.model.trim().is_empty() {
+                return Err("Codex returned an empty selectable model slug.".into());
+            }
+            models.push(ModelOption {
+                id: model.model,
+                name: model.display_name,
+                description: model.description,
+                is_default: model.is_default,
+            });
+        }
+        match page.next_cursor {
+            None => return Ok(models),
+            Some(next) => {
+                if !cursors.insert(next.clone()) {
+                    return Err("Codex model/list repeated a pagination cursor.".into());
+                }
+                cursor = Some(next);
+            }
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelPage {
+    data: Vec<CatalogModel>,
+    next_cursor: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CatalogModel {
+    model: String,
+    display_name: String,
+    description: String,
+    hidden: bool,
+    is_default: bool,
+}
+
+struct CodexSession {
+    client: Arc<Client>,
+    thread: String,
+    cwd: String,
+    model: Option<String>,
+    /// None for coding turns; the output schema for review turns.
+    schema: Option<Value>,
+    turn: Mutex<Option<String>>,
+    final_text: Mutex<String>,
+    /// Approval IDs shown to the user, mapped to their JSON-RPC request IDs.
+    pending: Mutex<HashMap<String, Value>>,
+}
+
+impl CodexSession {
+    async fn open(
+        client: Arc<Client>,
+        cwd: &Path,
+        config: SessionConfig<'_>,
+    ) -> Result<Self, String> {
+        let account = client
+            .request("account/read", json!({"refreshToken":false}))
+            .await?;
+        if !signed_in(&account) {
+            return Err(NOT_SIGNED_IN.into());
+        }
+        let cwd = cwd.to_string_lossy().to_string();
+        let (sandbox, approval) = match config.mode {
+            Mode::Coding => ("workspace-write", "on-request"),
+            Mode::Review { .. } => ("read-only", "never"),
+        };
+        let thread = if let Some(thread) = config.resume {
+            client.request("thread/resume", json!({"threadId":thread,"cwd":cwd,"model":config.model,"sandbox":sandbox,"approvalPolicy":approval})).await?;
+            thread.to_string()
+        } else {
+            let mut params =
+                json!({"cwd":cwd,"sandbox":sandbox,"approvalPolicy":approval,"model":config.model});
+            if let Mode::Review { instructions, .. } = &config.mode {
+                params["developerInstructions"] = json!(instructions);
+                params["ephemeral"] = json!(true);
+            }
+            let response = client.request("thread/start", params).await?;
+            response["thread"]["id"]
+                .as_str()
+                .ok_or("Codex did not return a thread ID")?
+                .to_string()
+        };
+        Ok(Self {
+            client,
+            thread,
+            cwd,
+            model: config.model.map(String::from),
+            schema: match config.mode {
+                Mode::Coding => None,
+                Mode::Review { schema, .. } => Some(schema),
+            },
+            turn: Mutex::new(None),
+            final_text: Mutex::new(String::new()),
+            pending: Mutex::new(HashMap::new()),
+        })
+    }
+}
+
+#[async_trait]
+impl Session for CodexSession {
+    fn thread_id(&self) -> String {
+        self.thread.clone()
+    }
+    async fn send(&self, input: &[String]) -> Result<(), String> {
+        let input: Vec<Value> = input
+            .iter()
+            .map(|text| json!({"type":"text","text":text}))
+            .collect();
+        let coding = self.schema.is_none();
+        let mut params = json!({
+            "threadId": self.thread,
+            "input": input,
+            "model": self.model,
+            "approvalPolicy": if coding {"on-request"} else {"never"},
+            "sandboxPolicy": if coding {json!({"type":"workspaceWrite","writableRoots":[self.cwd],"networkAccess":false})} else {json!({"type":"readOnly","networkAccess":false})},
+        });
+        if let Some(schema) = &self.schema {
+            params["outputSchema"] = schema.clone();
+        }
+        self.final_text.lock().await.clear();
+        let response = self.client.request("turn/start", params).await?;
+        let turn = response["turn"]["id"]
+            .as_str()
+            .ok_or("Codex did not return a turn ID")?;
+        *self.turn.lock().await = Some(turn.into());
+        Ok(())
+    }
+    async fn next_event(&self) -> Event {
+        let mut events = self.client.events.lock().await;
+        while let Some(event) = events.recv().await {
+            let Some(turn) = self.turn.lock().await.clone() else {
+                continue;
+            };
+            if let Some(event) = self.translate(&event, &turn).await {
+                return event;
+            }
+        }
+        Event::TurnEnded(TurnEnd::Disconnected)
+    }
+    async fn interrupt(&self) -> Result<(), String> {
+        let turn = self.turn.lock().await.clone();
+        if let Some(turn) = turn {
+            self.client
+                .request(
+                    "turn/interrupt",
+                    json!({"threadId":self.thread,"turnId":turn}),
+                )
+                .await?;
+        }
+        Ok(())
+    }
+    async fn respond(&self, approval_id: &str, accept: bool) -> Result<(), String> {
+        let request = self
+            .pending
+            .lock()
+            .await
+            .remove(approval_id)
+            .ok_or("This approval has already been resolved")?;
+        let decision = if accept { "accept" } else { "decline" };
+        self.client
+            .send(json!({"id":request,"result":{"decision":decision}}))
+            .await
+    }
+    async fn close(&self) {
+        self.client.close().await;
+    }
+}
+
+impl CodexSession {
+    /// Maps one app-server message to an event, or None when it is not part of this turn.
+    async fn translate(&self, event: &Value, turn: &str) -> Option<Event> {
+        let method = event["method"].as_str().unwrap_or_default();
+        let p = &event["params"];
+        if method == "margin/disconnected" || method == "margin/protocolError" {
+            return Some(Event::TurnEnded(TurnEnd::Disconnected));
+        }
+        if p["threadId"].as_str().is_some_and(|t| t != self.thread)
+            || p["turnId"].as_str().is_some_and(|t| t != turn)
+        {
+            return None;
+        }
+        let item_id =
+            |id: &Value| format!("{}:{turn}:{}", self.thread, id.as_str().unwrap_or("item"));
+        if let Some(request_id) = event.get("id") {
+            if self.schema.is_none()
+                && [
+                    "item/commandExecution/requestApproval",
+                    "item/fileChange/requestApproval",
+                ]
+                .contains(&method)
+            {
+                let key = request_id.to_string();
+                self.pending
+                    .lock()
+                    .await
+                    .insert(key.clone(), request_id.clone());
+                return Some(Event::ApprovalRequested(Approval {
+                    id: key,
+                    method: method.into(),
+                    command: display(&p["command"]),
+                    cwd: p["cwd"].as_str().unwrap_or(&self.cwd).into(),
+                    reason: p["reason"]
+                        .as_str()
+                        .unwrap_or("Codex requests your permission")
+                        .into(),
+                    details: serde_json::to_string_pretty(p).unwrap_or_default(),
+                }));
+            }
+            // Unknown capabilities are refused, never treated as generic approvals.
+            let refused = self.client.send(json!({"id":request_id,"error":{"code":-32601,"message":"heffatron2000 does not support this request in this context"}})).await;
+            return Some(match refused {
+                Ok(()) => Event::Unsupported(method.into()),
+                Err(_) => Event::TurnEnded(TurnEnd::Disconnected),
+            });
+        }
+        match method {
+            "serverRequest/resolved" => {
+                let key = p["requestId"].to_string();
+                self.pending.lock().await.remove(&key);
+                Some(Event::ApprovalResolved(key))
+            }
+            "item/agentMessage/delta" => Some(Event::AssistantDelta {
+                item: item_id(&p["itemId"]),
+                text: p["delta"].as_str().unwrap_or_default().into(),
+            }),
+            "item/commandExecution/outputDelta" => Some(Event::CommandOutput {
+                item: item_id(&p["itemId"]),
+                text: p["delta"].as_str().unwrap_or_default().into(),
+            }),
+            "item/started" | "item/completed" => {
+                let item = &p["item"];
+                let completed = method == "item/completed";
+                let id = item_id(&item["id"]);
+                match item["type"].as_str().unwrap_or_default() {
+                    "agentMessage" if completed => {
+                        let text = item["text"].as_str().unwrap_or_default().to_string();
+                        if item["phase"].as_str() != Some("commentary") {
+                            *self.final_text.lock().await = text.clone();
+                        }
+                        Some(Event::AssistantMessage { item: id, text })
+                    }
+                    "commandExecution" => {
+                        let command = display(&item["command"]);
+                        let cwd = item["cwd"].as_str().map(String::from);
+                        Some(if completed {
+                            Event::CommandCompleted {
+                                item: id,
+                                command,
+                                cwd,
+                                exit_code: item["exitCode"].as_i64().map(|n| n as i32),
+                                output: item["aggregatedOutput"].as_str().map(String::from),
+                            }
+                        } else {
+                            Event::CommandStarted {
+                                item: id,
+                                command,
+                                cwd,
+                            }
+                        })
+                    }
+                    "fileChange" => Some(Event::FileChange {
+                        summary: completed.then(|| display(&item["changes"])),
+                    }),
+                    _ => None,
+                }
+            }
+            "error" if !p["willRetry"].as_bool().unwrap_or(false) => {
+                Some(Event::TurnEnded(TurnEnd::Failed(format!(
+                    "Codex: {}",
+                    p["error"]["message"].as_str().unwrap_or("turn failed")
+                ))))
+            }
+            "turn/completed" if p["turn"]["id"].as_str() == Some(turn) => {
+                *self.turn.lock().await = None;
+                Some(Event::TurnEnded(match p["turn"]["status"].as_str() {
+                    Some("completed") => TurnEnd::Completed(self.final_text.lock().await.clone()),
+                    Some("interrupted") => TurnEnd::Interrupted,
+                    _ => TurnEnd::Failed(format!(
+                        "Codex turn failed: {}",
+                        p["turn"]["error"]["message"]
+                            .as_str()
+                            .unwrap_or("unknown error")
+                    )),
+                }))
+            }
+            _ => None,
+        }
+    }
+}

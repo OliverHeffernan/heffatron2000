@@ -143,6 +143,15 @@ describe("thread sidebar", () => {
     expect(render([{ ...task, branch: "" }])).toContain("Preparing worktree");
   });
 
+  it("labels no-project threads without a fake pending branch or scratch path", () => {
+    const task = { ...resetDemo("review").tasks[0], repoPath: "", branch: "", worktreePath: "/private/scratch/thread" };
+    const html = render([task]);
+    expect(html).toContain('class="task-project" title="No project">No project</span>');
+    expect(html).not.toContain("Preparing worktree");
+    expect(html).not.toContain('class="task-branch"');
+    expect(html).not.toContain(task.worktreePath);
+  });
+
   it("retains each status label when no completion is unread", () => {
     const task = resetDemo("review").tasks[0];
     for (const status of Object.keys(labels) as Task["status"][]) {

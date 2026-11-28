@@ -1,18 +1,19 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AppState, Branch, Diagnostics, FileEntry, MarginApi, ModelOption, ProjectBranch, Snapshot, Task, TerminalEvent } from "./types";
+import type { AppState, Branch, Diagnostics, FileEntry, HarnessInfo, MarginApi, ModelOption, ProjectBranch, Snapshot, Task, TerminalEvent } from "./types";
 import { demoApi } from "./demo";
 
 export const desktop = isTauri();
 export const desktopApi: MarginApi = {
   getState: () => invoke<AppState>("get_state"),
   diagnostics: () => invoke<Diagnostics>("diagnostics"),
-  listModels: () => invoke<ModelOption[]>("list_models"),
+  listHarnesses: () => invoke<HarnessInfo[]>("list_harnesses"),
+  listModels: (harness) => invoke<ModelOption[]>("list_models", { harness }),
   pickProject: () => invoke<string | null>("pick_project"),
   saveSettings: (settings) => invoke("save_settings", { settings }),
   listProjectBranches: (repoPath) => invoke<ProjectBranch[]>("list_project_branches", { repoPath }),
-  createTask: (repoPath, title, model = null, options) =>
-    invoke<Task>("create_task", { repoPath, title, model, ...(options ? { options } : {}) }),
+  createTask: (repoPath, title, model = null, options, harness) =>
+    invoke<Task>("create_task", { repoPath, title, model, ...(options ? { options } : {}), ...(harness ? { harness } : {}) }),
   setTaskArchived: (taskId, archived) => invoke<Task>("set_task_archived", { taskId, archived }),
   sendMessage: (taskId, text) => invoke("send_message", { taskId, text }),
   captureReview: (taskId) => invoke("capture_review", { taskId }),

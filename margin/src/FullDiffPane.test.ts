@@ -27,6 +27,17 @@ describe("initial worktree comparison reference", () => {
 });
 
 describe("worktree comparison controls", () => {
+  it("explains why no-project threads have no diff and offers no Git controls", () => {
+    const task = { ...resetDemo("review").tasks[0], repoPath: "", branch: "", snapshots: [] };
+    const html = renderToStaticMarkup(createElement(FullDiffPane, { task }));
+    expect(html).toContain("Full diff unavailable");
+    expect(html).toContain("Git comparisons require a project repository");
+    expect(html).toContain("Chat, files, and terminal remain available");
+    expect(html).not.toContain("Compare against");
+    expect(html).not.toContain("Refresh comparison");
+    expect(html).not.toContain("Diff source");
+  });
+
   it("starts with the searchable branch trigger disabled while refs load and keeps refresh available", () => {
     const html = renderToStaticMarkup(createElement(FullDiffPane, { task: resetDemo("review").tasks[0] }));
     expect(html).toContain(">Compare against</span>");

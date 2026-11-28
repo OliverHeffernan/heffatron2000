@@ -26,8 +26,15 @@ async fn diagnostics(service: State<'_, Arc<Service>>) -> Result<Diagnostics, St
     Ok(service.diagnostics().await)
 }
 #[tauri::command]
-async fn list_models(service: State<'_, Arc<Service>>) -> Result<Vec<ModelOption>, String> {
-    service.list_models().await
+fn list_harnesses(service: State<'_, Arc<Service>>) -> Vec<HarnessInfo> {
+    service.harnesses()
+}
+#[tauri::command]
+async fn list_models(
+    service: State<'_, Arc<Service>>,
+    harness: String,
+) -> Result<Vec<ModelOption>, String> {
+    service.list_models(&harness).await
 }
 #[tauri::command]
 async fn pick_project() -> Option<String> {
@@ -48,10 +55,11 @@ async fn create_task(
     title: String,
     model: Option<String>,
     options: Option<CreateTaskOptions>,
+    harness: Option<String>,
 ) -> Result<Task, String> {
     let service = service.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        service.create_task_with_options(&repo_path, &title, model, options)
+        service.create_task_with_options(&repo_path, &title, model, options, harness.as_deref())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -228,12 +236,12 @@ fn main() {
             app.manage(Terminals::new(move |event| { let _ = handle.emit("margin://terminal", event); }));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, set_task_archived, diagnostics, list_models, pick_project, save_settings, create_task, list_project_branches, send_message, capture_review, interrupt, approve, refresh_task, list_files, list_branches, compare_branch, open_terminal, write_terminal, resize_terminal, close_terminal])
+        .invoke_handler(tauri::generate_handler![get_state, set_task_archived, diagnostics, list_harnesses, list_models, pick_project, save_settings, create_task, list_project_branches, send_message, capture_review, interrupt, approve, refresh_task, list_files, list_branches, compare_branch, open_terminal, write_terminal, resize_terminal, close_terminal])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let service = window.state::<Arc<Service>>();
                 let active = service.state().map(|s| s.tasks.iter().any(|t| ["running", "reviewing", "needsApproval"].contains(&t.status.as_str()))).unwrap_or(false);
-                if active && rfd::MessageDialog::new().set_title("Stop active tasks and quit?").set_description("Quitting stops Codex processes. Local changes and conversations are kept, but active turns are not automatically replayed.").set_buttons(rfd::MessageButtons::YesNo).show() != rfd::MessageDialogResult::Yes { api.prevent_close(); }
+                if active && rfd::MessageDialog::new().set_title("Stop active tasks and quit?").set_description("Quitting stops the agent CLI processes. Local changes and conversations are kept, but active turns are not automatically replayed.").set_buttons(rfd::MessageButtons::YesNo).show() != rfd::MessageDialogResult::Yes { api.prevent_close(); }
             }
         })
         .build(tauri::generate_context!())

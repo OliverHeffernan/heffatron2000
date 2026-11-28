@@ -1,7 +1,7 @@
 #![cfg(unix)]
 use margin_core::{
-    codex::Client,
     git,
+    harness::codex::Client,
     model::{CheckoutMode, CreateTaskOptions, Settings, Task},
     service::{Action, Service},
 };
@@ -71,6 +71,150 @@ fn brief_context(request: &serde_json::Value) -> serde_json::Value {
 }
 
 #[tokio::test]
+async fn project_free_threads_keep_private_files_and_resume_chat_without_git_reviews() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let peer = root.join("codex fixture.py");
+    fs::write(&peer, include_str!("fixtures/codex.py")).unwrap();
+    fs::set_permissions(&peer, fs::Permissions::from_mode(0o755)).unwrap();
+    let data = root.join("state");
+    let service = Service::open(data.clone(), |_| {}).unwrap();
+    service
+        .save_settings(&Settings {
+            harness: "codex".into(),
+            executables: [("codex".to_string(), peer.to_string_lossy().into())].into(),
+            model: None,
+        })
+        .unwrap();
+    let task = service
+        .create_task("", "General question", Some("custom/model".into()))
+        .unwrap();
+    let other = service.create_task("", "Another question", None).unwrap();
+    assert!(task.repo_path.is_empty());
+    assert!(task.branch.is_empty());
+    assert!(task.base_commit.is_empty());
+    assert!(task.checkout_identity.is_none());
+    let workspace = service.task_worktree(&task.id).unwrap();
+    assert_eq!(
+        workspace,
+        fs::canonicalize(&data)
+            .unwrap()
+            .join("scratch")
+            .join(&task.id)
+    );
+    assert_ne!(workspace, service.task_worktree(&other.id).unwrap());
+    assert!(!workspace.join(".git").exists());
+    assert!(fs::read_dir(data.join("worktrees"))
+        .unwrap()
+        .next()
+        .is_none());
+    assert!(service
+        .create_task_with_options(
+            "",
+            "Invalid branch",
+            None,
+            Some(CreateTaskOptions {
+                branch_ref: "refs/heads/main".into(),
+                checkout_mode: CheckoutMode::New,
+            }),
+            None
+        )
+        .is_err());
+    assert!(service
+        .list_branches(&task.id)
+        .unwrap_err()
+        .contains("require a project"));
+    assert!(service
+        .compare_branch(&task.id, "refs/heads/main")
+        .unwrap_err()
+        .contains("require a project"));
+    assert!(service
+        .start(&task.id, Action::Review)
+        .unwrap_err()
+        .contains("require a project"));
+    fs::write(workspace.join("policy.ts"), "export const retries = 2;\n").unwrap();
+    let entries = margin_core::files::list(&workspace, "").unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].path, "policy.ts");
+
+    service
+        .start(&task.id, Action::Code("Help me explore an idea".into()))
+        .unwrap();
+    let pending = wait_for(&service, &task.id, |task| !task.approvals.is_empty()).await;
+    service
+        .approve(&task.id, &pending.approvals[0].id, "accept")
+        .await
+        .unwrap();
+    let finished = wait_for(&service, &task.id, |task| {
+        task.status == "idle" || task.status == "error"
+    })
+    .await;
+    assert!(finished.error.is_none(), "{:?}", finished.error);
+    assert_eq!(
+        finished.messages.last().unwrap().text,
+        "Fixture coding complete."
+    );
+    assert!(finished.snapshots.is_empty());
+    assert_eq!(finished.evidence.len(), 1);
+    assert_eq!(finished.evidence[0].exit_code, Some(0));
+    assert_eq!(finished.evidence[0].output, "1 check passed\n");
+    let requests = assert_protocol_model(root, &finished);
+    let turn = requests
+        .iter()
+        .find(|r| r["method"] == "turn/start")
+        .unwrap();
+    assert_eq!(
+        turn["params"]["sandboxPolicy"]["writableRoots"],
+        serde_json::json!([task.worktree_path])
+    );
+    let context = brief_context(turn);
+    assert_eq!(context["projectAttached"], false);
+    assert!(context["latestSnapshot"].is_null());
+    assert!(context["freshnessError"].is_null());
+    assert!(!requests
+        .iter()
+        .any(|r| r["params"].get("outputSchema").is_some()));
+    let thread_id = finished.thread_id.clone();
+    drop(service);
+
+    let service = Service::open(data, |_| {}).unwrap();
+    assert_eq!(
+        service.refresh(&task.id).unwrap().messages.len(),
+        finished.messages.len()
+    );
+    assert!(fs::read_to_string(workspace.join("policy.ts"))
+        .unwrap()
+        .contains("verified = 5"));
+    service
+        .start(&task.id, Action::Code("Continue that idea".into()))
+        .unwrap();
+    let pending = wait_for(&service, &task.id, |task| !task.approvals.is_empty()).await;
+    service
+        .approve(&task.id, &pending.approvals[0].id, "decline")
+        .await
+        .unwrap();
+    let resumed = wait_for(&service, &task.id, |task| {
+        task.status == "idle" || task.status == "error"
+    })
+    .await;
+    assert!(resumed.error.is_none(), "{:?}", resumed.error);
+    assert_eq!(resumed.thread_id, thread_id);
+    assert!(assert_protocol_model(root, &resumed)
+        .iter()
+        .any(|r| r["method"] == "thread/resume"));
+    assert!(resumed.snapshots.is_empty());
+
+    // Replacing the scratch root with a symlink must not grant access elsewhere.
+    let moved = workspace.with_extension("moved");
+    fs::rename(&workspace, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &workspace).unwrap();
+    assert!(service.task_worktree(&task.id).is_err());
+    assert!(service
+        .start(&task.id, Action::Code("Do not run".into()))
+        .is_err());
+}
+
+#[tokio::test]
 async fn shared_checkout_turns_are_serialized_even_through_project_aliases() {
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path();
@@ -91,15 +235,16 @@ async fn shared_checkout_turns_are_serialized_even_through_project_aliases() {
     let service = Service::open(root.join("state"), |_| {}).unwrap();
     service
         .save_settings(&Settings {
-            codex_path: peer.to_string_lossy().into(),
+            harness: "codex".into(),
+            executables: [("codex".to_string(), peer.to_string_lossy().into())].into(),
             model: None,
         })
         .unwrap();
     let first = service
-        .create_task_with_options(repo.to_str().unwrap(), "First", None, options())
+        .create_task_with_options(repo.to_str().unwrap(), "First", None, options(), None)
         .unwrap();
     let second = service
-        .create_task_with_options(alias.to_str().unwrap(), "Second", None, options())
+        .create_task_with_options(alias.to_str().unwrap(), "Second", None, options(), None)
         .unwrap();
     assert_eq!(first.worktree_path, second.worktree_path);
     assert_eq!(first.repo_path, second.repo_path);
@@ -116,7 +261,7 @@ async fn shared_checkout_turns_are_serialized_even_through_project_aliases() {
             .contains("Another thread is active"));
     }
     assert!(service
-        .create_task_with_options(alias.to_str().unwrap(), "Busy", None, options())
+        .create_task_with_options(alias.to_str().unwrap(), "Busy", None, options(), None)
         .unwrap_err()
         .contains("Another thread is active"));
     assert_eq!(service.task(&second.id).unwrap().status, "idle");
@@ -185,7 +330,8 @@ async fn archiving_is_reversible_durable_and_preserves_history_without_starting_
         Service::open(data.clone(), move |task| events.lock().unwrap().push(task)).unwrap();
     service
         .save_settings(&Settings {
-            codex_path: peer.to_string_lossy().into(),
+            harness: "codex".into(),
+            executables: [("codex".to_string(), peer.to_string_lossy().into())].into(),
             model: None,
         })
         .unwrap();
@@ -282,7 +428,8 @@ async fn separate_tasks_can_run_concurrently_and_a_declined_command_does_not_exe
     let service = Service::open(fixture.path().join("state"), |_| {}).unwrap();
     service
         .save_settings(&Settings {
-            codex_path: peer.to_string_lossy().into(),
+            harness: "codex".into(),
+            executables: [("codex".to_string(), peer.to_string_lossy().into())].into(),
             model: None,
         })
         .unwrap();
@@ -354,7 +501,8 @@ async fn local_sessions_preserve_revisions_approvals_evidence_and_restart_histor
     let service = Service::open(root.join("state"), |_| {}).unwrap();
     service
         .save_settings(&Settings {
-            codex_path: peer.to_string_lossy().into(),
+            harness: "codex".into(),
+            executables: [("codex".to_string(), peer.to_string_lossy().into())].into(),
             model: None,
         })
         .unwrap();
@@ -371,7 +519,8 @@ async fn local_sessions_preserve_revisions_approvals_evidence_and_restart_histor
     // Neither a later global default nor a second task changes this task's model.
     service
         .save_settings(&Settings {
-            codex_path: peer.to_string_lossy().into(),
+            harness: "codex".into(),
+            executables: [("codex".to_string(), peer.to_string_lossy().into())].into(),
             model: Some("fixture-global-default".into()),
         })
         .unwrap();
@@ -555,7 +704,8 @@ async fn ordinary_chat_handles_unavailable_and_stale_briefs_and_keeps_legacy_his
     let service = Service::open(data.clone(), |_| {}).unwrap();
     service
         .save_settings(&Settings {
-            codex_path: peer.to_string_lossy().into(),
+            harness: "codex".into(),
+            executables: [("codex".to_string(), peer.to_string_lossy().into())].into(),
             model: None,
         })
         .unwrap();
@@ -739,7 +889,8 @@ fn legacy_tasks_freeze_the_saved_default_once_without_overwriting_explicit_model
         .unwrap();
     service
         .save_settings(&Settings {
-            codex_path: "codex".into(),
+            harness: "codex".into(),
+            executables: Default::default(),
             model: Some("saved-default".into()),
         })
         .unwrap();
@@ -792,7 +943,8 @@ fn legacy_tasks_freeze_the_saved_default_once_without_overwriting_explicit_model
     assert!(service.task(&blank.id).unwrap().model.is_none());
     service
         .save_settings(&Settings {
-            codex_path: "codex".into(),
+            harness: "codex".into(),
+            executables: Default::default(),
             model: Some("later-default".into()),
         })
         .unwrap();
@@ -827,4 +979,200 @@ async fn real_codex_initializes_and_exposes_account_without_a_model_turn() {
     let thread = client.request("thread/start", serde_json::json!({"cwd":root.path(),"sandbox":"read-only","approvalPolicy":"never","ephemeral":true})).await.unwrap();
     assert!(thread["thread"]["id"].is_string());
     client.close().await;
+}
+
+#[tokio::test]
+async fn claude_code_threads_stream_ask_for_commands_resume_and_produce_briefs() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let repo = root.join("project");
+    repository(&repo);
+    let peer = root.join("claude fixture.py");
+    fs::write(&peer, include_str!("fixtures/claude.py")).unwrap();
+    fs::set_permissions(&peer, fs::Permissions::from_mode(0o755)).unwrap();
+    let service = Service::open(root.join("state"), |_| {}).unwrap();
+    service
+        .save_settings(&Settings {
+            harness: "claude".into(),
+            executables: [("claude".to_string(), peer.to_string_lossy().into())].into(),
+            model: None,
+        })
+        .unwrap();
+    let models = service.list_models("claude").await.unwrap();
+    assert_eq!(
+        serde_json::to_value(&models).unwrap(),
+        serde_json::json!([
+            {"id": "opus", "name": "Opus", "description": "Opus 5.5", "isDefault": true},
+            {"id": "haiku", "name": "Haiku", "description": "Haiku 5.5", "isDefault": false}
+        ])
+    );
+    let diagnostics = serde_json::to_value(service.diagnostics().await).unwrap();
+    let claude = diagnostics["harnesses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["id"] == "claude")
+        .unwrap();
+    assert_eq!(claude["version"], "2.1.332 (Claude Code)");
+    assert_eq!(claude["authenticated"], true);
+    assert_eq!(claude["accountLabel"], "dev@example.com");
+
+    // The settings default picks the harness; the model is passed through.
+    let task = service
+        .create_task(
+            repo.to_str().unwrap(),
+            "Verify policy",
+            Some("haiku".into()),
+        )
+        .unwrap();
+    assert_eq!(task.harness, "claude");
+    service
+        .start(&task.id, Action::Code("Add the constant".into()))
+        .unwrap();
+    let awaiting = wait_for(&service, &task.id, |t| t.status == "needsApproval").await;
+    let approval = &awaiting.approvals[0];
+    assert_eq!(approval.method, "Bash");
+    assert!(approval.command.contains("1 check passed"));
+    assert_eq!(approval.reason, "Run fixture verification");
+    assert!(
+        awaiting.snapshots.is_empty() && awaiting.evidence[0].finished_at.is_none(),
+        "The command must not be recorded as finished before approval"
+    );
+    service
+        .approve(&task.id, &approval.id, "accept")
+        .await
+        .unwrap();
+    let done = wait_for(&service, &task.id, |t| {
+        t.status == "idle" || t.status == "error"
+    })
+    .await;
+    assert_eq!(done.status, "idle", "{:?}", done.error);
+    let assistant: Vec<_> = done
+        .messages
+        .iter()
+        .filter(|m| m.role == "assistant")
+        .map(|m| m.text.as_str())
+        .collect();
+    assert_eq!(
+        assistant,
+        ["Editing the policy.", "Fixture coding complete."]
+    );
+    assert!(done
+        .messages
+        .iter()
+        .any(|m| m.role == "tool" && m.text == "File changes: Edit policy.ts"));
+    let evidence = &done.evidence[0];
+    assert_eq!(evidence.exit_code, Some(0));
+    assert_eq!(evidence.output, "1 check passed\n");
+    assert!(!evidence.stale);
+    let snapshot = done.snapshots.last().unwrap();
+    assert_eq!(evidence.snapshot_id.as_ref(), Some(&snapshot.id));
+    assert_eq!(
+        snapshot.review.as_ref().unwrap().summary,
+        "A bounded policy change"
+    );
+
+    // A second message continues the same Claude Code session.
+    service
+        .start(&task.id, Action::Code("Again".into()))
+        .unwrap();
+    let awaiting = wait_for(&service, &task.id, |t| t.status == "needsApproval").await;
+    service
+        .approve(&task.id, &awaiting.approvals[0].id, "decline")
+        .await
+        .unwrap();
+    let declined = wait_for(&service, &task.id, |t| {
+        t.status == "idle" || t.status == "error"
+    })
+    .await;
+    assert_eq!(declined.status, "idle", "{:?}", declined.error);
+    let record = declined.evidence.last().unwrap();
+    assert_eq!(record.exit_code, None);
+    assert!(record.output.contains("did not run"));
+    service.shutdown().await;
+
+    let protocol: Vec<serde_json::Value> = fs::read_to_string(root.join("claude-protocol.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let turns: Vec<_> = protocol.iter().filter(|r| r["kind"] == "turn").collect();
+    assert_eq!(turns.len(), 4, "coding, brief, coding, brief");
+    let args = |i: usize| -> Vec<&str> {
+        turns[i]["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap())
+            .collect()
+    };
+    let flag = |args: &[&str], name: &str| {
+        args.iter()
+            .position(|a| *a == name)
+            .map(|i| args[i + 1].to_string())
+    };
+    let thread = declined.thread_id.clone().unwrap();
+    assert_eq!(flag(&args(0), "--session-id"), Some(thread.clone()));
+    assert_eq!(flag(&args(0), "--model").as_deref(), Some("haiku"));
+    assert_eq!(
+        flag(&args(0), "--permission-prompt-tool").as_deref(),
+        Some("stdio")
+    );
+    assert_eq!(flag(&args(2), "--resume"), Some(thread.clone()));
+    assert_eq!(turns[2]["session"], thread);
+    // The brief runs tool-free in its own unsaved session.
+    let brief = args(1);
+    assert_eq!(flag(&brief, "--tools").as_deref(), Some(""));
+    assert!(brief.contains(&"--no-session-persistence") && brief.contains(&"--strict-mcp-config"));
+    assert!(flag(&brief, "--session-id").unwrap() != thread);
+    assert!(turns[0]["prompt"] == "Add the constant" && turns[2]["prompt"] == "Again");
+    for turn in &turns {
+        assert_eq!(turn["cwd"], task.worktree_path);
+    }
+    let decisions: Vec<_> = protocol
+        .iter()
+        .filter(|r| r["kind"] == "decision")
+        .collect();
+    assert_eq!(decisions[0]["behavior"], "allow");
+    assert!(decisions[0]["input"]["command"]
+        .as_str()
+        .unwrap()
+        .contains("check passed"));
+    assert_eq!(decisions[1]["behavior"], "deny");
+}
+
+#[test]
+fn settings_saved_by_the_single_cli_version_keep_their_codex_path() {
+    let legacy: Settings =
+        serde_json::from_value(serde_json::json!({"codexPath": "/opt/codex", "model": "m"}))
+            .unwrap();
+    assert_eq!(
+        serde_json::to_value(legacy).unwrap(),
+        serde_json::json!({"harness": "codex", "executables": {"codex": "/opt/codex"}, "model": "m"})
+    );
+    let default: Settings =
+        serde_json::from_value(serde_json::json!({"codexPath": "codex", "model": null})).unwrap();
+    assert!(default.executables.is_empty());
+}
+
+#[tokio::test]
+#[ignore = "Run explicitly with MARGIN_CLAUDE_PATH set; requires installed Claude Code, but no model invocation"]
+async fn real_claude_code_reports_models_and_account_without_a_model_turn() {
+    let root = tempfile::tempdir().unwrap();
+    let binary = std::env::var("MARGIN_CLAUDE_PATH")
+        .expect("Set MARGIN_CLAUDE_PATH to an installed Claude Code executable");
+    let service = Service::open(root.path().join("state"), |_| {}).unwrap();
+    service
+        .save_settings(&Settings {
+            harness: "claude".into(),
+            executables: [("claude".to_string(), binary)].into(),
+            model: None,
+        })
+        .unwrap();
+    let models = service.list_models("claude").await.unwrap();
+    assert!(!models.is_empty() && models.iter().all(|m| m.id != "default"));
+    let diagnostics = serde_json::to_value(service.diagnostics().await).unwrap();
+    let claude = &diagnostics["harnesses"][1];
+    assert!(claude["version"].as_str().unwrap().contains("Claude Code"));
+    assert!(claude["authenticated"].is_boolean(), "{claude}");
 }

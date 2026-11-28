@@ -33,6 +33,22 @@ describe("explicit browser demo", () => {
     await demoApi.saveSettings(original);
   });
 
+  it("stores each thread's harness and reports different simulated models per harness", async () => {
+    const [first, second] = await demoApi.listHarnesses();
+    expect(first.id).not.toBe(second.id);
+    const firstModels = (await demoApi.listModels(first.id)).map(model => model.id);
+    const secondModels = (await demoApi.listModels(second.id)).map(model => model.id);
+    expect(firstModels).not.toEqual(secondModels);
+    await expect(demoApi.listModels("unknown-harness")).rejects.toThrow("Unknown demo harness");
+    const { settings } = await demoApi.getState();
+    expect((await demoApi.createTask("/demo/project", "Default")).harness).toBe(settings.harness);
+    const chosen = await demoApi.createTask("/demo/project", "Chosen", secondModels[0], undefined, second.id);
+    expect(chosen.harness).toBe(second.id);
+    expect((await demoApi.refreshTask(chosen.id)).harness).toBe(second.id);
+    await expect(demoApi.createTask("/demo/project", "Bad", null, undefined, "unknown-harness")).rejects.toThrow("Unknown demo harness");
+    expect((await demoApi.diagnostics()).harnesses.map(item => item.id)).toEqual([first.id, second.id]);
+  });
+
   it("offers a genuinely empty starting state", async () => {
     resetDemo("empty");
     expect((await demoApi.getState()).tasks).toEqual([]);
@@ -40,6 +56,37 @@ describe("explicit browser demo", () => {
     expect(task.snapshots).toEqual([]);
     expect(task.evidence).toEqual([]);
     expect(task.messages).toEqual([]);
+  });
+
+  it("keeps no-project threads independent and chat history saved without Git artifacts", async () => {
+    const first = await demoApi.createTask("", "Scratch conversation", " demo/model ");
+    const second = await demoApi.createTask("", "Other scratch conversation");
+    expect(first.repoPath).toBe("");
+    expect(first.branch).toBe("");
+    expect(first.model).toBe("demo/model");
+    expect(first.worktreePath).toMatch(/^\/demo\/scratch\//);
+    expect(second.worktreePath).not.toBe(first.worktreePath);
+    expect(await demoApi.listProjectBranches("")).toEqual([]);
+    expect(await demoApi.listFiles(first.id, "")).toEqual([]);
+    await expect(demoApi.listBranches(first.id)).rejects.toThrow("no project");
+    await expect(demoApi.compareBranch(first.id, "refs/heads/main")).rejects.toThrow("no project");
+    await expect(demoApi.captureReview(first.id)).rejects.toThrow("no project");
+    await expect(demoApi.createTask("", "Invalid", null, { branchRef: "refs/heads/main", checkoutMode: "reuse" })).rejects.toThrow("do not support branch");
+    const turns = [demoApi.sendMessage(first.id, "Hello"), demoApi.sendMessage(second.id, "Independent")];
+    await vi.runAllTimersAsync();
+    await Promise.all(turns);
+    const saved = await demoApi.refreshTask(first.id);
+    expect(saved.worktreePath).toBe(first.worktreePath);
+    expect(saved.status).toBe("idle");
+    expect(saved.messages.map(message => message.role)).toEqual(["user", "assistant"]);
+    expect(saved.messages[0].text).toBe("Hello");
+    expect(saved.messages[1].text).not.toContain("Capture change review");
+    expect(saved.snapshots).toEqual([]);
+    expect(saved.evidence).toEqual([]);
+    expect(saved.conversations).toEqual([]);
+    expect((await demoApi.getState()).tasks.find(task => task.id === first.id)).toEqual(saved);
+    expect(await demoApi.setTaskArchived(first.id, true)).toEqual({ ...saved, archived: true });
+    expect(await demoApi.setTaskArchived(first.id, false)).toEqual(saved);
   });
 
   it("offers illustrative branch choices, isolated worktrees and existing-checkout reuse", async () => {
@@ -147,7 +194,7 @@ describe("explicit browser demo", () => {
     }
     const after = await demoApi.refreshTask(task.id);
     expect(after.messages.filter(message => message.role === "user").slice(-2).map(message => message.text)).toEqual(["Why exclude POST?", "Add HEAD coverage"]);
-    expect(after.messages.at(-1)?.text).toContain("does not run Codex");
+    expect(after.messages.at(-1)?.text).toContain(`does not run ${(await demoApi.listHarnesses()).find(harness => harness.id === task.harness)?.name}`);
     expect(after.conversations).toEqual([]);
     expect(after.snapshots).toEqual(task.snapshots);
     expect(after.evidence).toEqual(task.evidence);

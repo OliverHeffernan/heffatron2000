@@ -57,7 +57,7 @@ pub fn compare_branch(root: &Path, base_ref: &str) -> Result<Snapshot, String> {
 }
 
 pub fn command(root: &Path) -> Result<Command, String> {
-    let executable = crate::codex::executable("git")?;
+    let executable = crate::harness::executable("git")?;
     let mut cmd = Command::new(executable);
     cmd.current_dir(root)
         .args(["-c", "core.fsmonitor=false", "-c", "core.quotePath=false"]);

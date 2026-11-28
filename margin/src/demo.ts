@@ -1,4 +1,23 @@
-import type { AppState, MarginApi, Message, ProjectBranch, Snapshot, Task } from "./types";
+import type { AppState, HarnessInfo, MarginApi, Message, ModelOption, ProjectBranch, Snapshot, Task } from "./types";
+
+// Illustrative harnesses only: the browser demo never queries an installed CLI.
+const demoHarnesses: HarnessInfo[] = [
+  { id: "demo-codex", name: "Codex (demo)", defaultExecutable: "codex", setupHint: "Browser demo only. In the desktop app, install this CLI and sign in from your terminal." },
+  { id: "demo-claude", name: "Claude Code (demo)", defaultExecutable: "claude", setupHint: "Browser demo only. In the desktop app, install this CLI and sign in from your terminal." },
+];
+const demoModels: Record<string, ModelOption[]> = {
+  "demo-codex": [
+    { id: "demo/simulated-default", name: "Simulated default model", description: "Browser demo only. No installed CLI or model is queried.", isDefault: true },
+    { id: "demo/simulated-alternative", name: "Simulated alternative model", description: "Illustrative choice only. No model calls run in this demo.", isDefault: false },
+  ],
+  "demo-claude": [
+    { id: "demo/simulated-balanced", name: "Simulated balanced model", description: "Browser demo only. No installed CLI or model is queried.", isDefault: true },
+    { id: "demo/simulated-fast", name: "Simulated fast model", description: "Illustrative choice only. No model calls run in this demo.", isDefault: false },
+    { id: "demo/simulated-deep", name: "Simulated deep model", description: "Illustrative choice only. No model calls run in this demo.", isDefault: false },
+  ],
+};
+const defaultHarness = demoHarnesses[0].id;
+const demoHarnessName = (harness: string) => demoHarnesses.find(item => item.id === harness)?.name ?? harness;
 
 export type DemoExample =
   | "review"
@@ -160,6 +179,7 @@ td:last-child{color:#83cdb4}tr:last-child td:last-child{color:#efbc98}
       id: id(),
       title: "Safer request retries",
       archived: false,
+      harness: defaultHarness,
       repoPath: "/demo/atlas",
       worktreePath: "/demo/worktrees/retry-policy",
       branch: "margin/retry-policy",
@@ -216,7 +236,7 @@ td:last-child{color:#83cdb4}tr:last-child td:last-child{color:#efbc98}
 }
 let state: AppState = {
   tasks: example("review"),
-  settings: { codexPath: "codex", model: null },
+  settings: { harness: defaultHarness, executables: {}, model: null },
 };
 const listeners = new Set<(task: Task) => void>();
 const pending = new Map<string, ReturnType<typeof setTimeout>>();
@@ -234,6 +254,7 @@ function checkoutAvailable(path: string) {
   }
 }
 function projectBranches(repoPath: string): ProjectBranch[] {
+  if (!repoPath) return [];
   const branches = new Map<string, ProjectBranch>([
     ["refs/heads/main", { name: "main (illustrative)", ref: "refs/heads/main", checkoutPath: repoPath }],
     ["refs/heads/feature", { name: "feature (illustrative, no checkout)", ref: "refs/heads/feature", checkoutPath: null }],
@@ -286,10 +307,10 @@ async function terminalUnavailable(): Promise<never> {
 export const demoApi: MarginApi = {
   getState: async () => copy(state),
   listFiles: async (taskId, path) => {
-    taskFor(taskId);
+    const task = taskFor(taskId);
     const prefix = path ? `${path}/` : "";
     const entries = new Map<string, { name: string; path: string; directory: boolean }>();
-    for (const file of illustrativeFiles.filter(file => file.startsWith(prefix))) {
+    for (const file of (task.repoPath ? illustrativeFiles : []).filter(file => file.startsWith(prefix))) {
       const rest = file.slice(prefix.length);
       const name = rest.split("/")[0];
       if (name) entries.set(name, { name, path: prefix + name, directory: rest.includes("/") });
@@ -297,25 +318,27 @@ export const demoApi: MarginApi = {
     if (path && !entries.size) throw new Error("This directory is not part of the illustrative demo.");
     return [...entries.values()].sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name));
   },
-  listModels: async () => [
-    { id: "demo/simulated-default", name: "Simulated default model", description: "Browser demo only. No installed CLI or model is queried.", isDefault: true },
-    { id: "demo/simulated-alternative", name: "Simulated alternative model", description: "Illustrative choice only. No model calls run in this demo.", isDefault: false },
-  ],
+  listHarnesses: async () => copy(demoHarnesses),
+  listModels: async (harness) => {
+    const models = demoModels[harness];
+    if (!models) throw new Error(`Unknown demo harness: ${harness}`);
+    return copy(models);
+  },
   diagnostics: async () => ({
     platform: "Browser demo",
     gitVersion: null,
-    codexVersion: null,
-    authenticated: null,
-    accountLabel: null,
     error:
       "Desktop diagnostics are unavailable in the browser. No CLI is connected.",
+    harnesses: demoHarnesses.map(harness => ({ id: harness.id, name: harness.name, version: null, authenticated: null, accountLabel: null, error: "Simulated: not checked in the browser demo." })),
   }),
   pickProject: async () => null,
   saveSettings: async (settings) => {
     state.settings = copy(settings);
   },
   listProjectBranches: async (repoPath) => copy(projectBranches(repoPath)),
-  createTask: async (repoPath, title, model = null, options) => {
+  createTask: async (repoPath, title, model = null, options, harness = state.settings.harness) => {
+    if (!demoHarnesses.some(item => item.id === harness)) throw new Error(`Unknown demo harness: ${harness}`);
+    if (!repoPath && options) throw new Error("No project threads do not support branch or checkout options.");
     const chosen = options && projectBranches(repoPath).find(branch => branch.ref === options.branchRef);
     if (options && !chosen) throw new Error("Select an existing local or remote-tracking branch ref.");
     const reuse = options?.checkoutMode === "reuse";
@@ -327,9 +350,10 @@ export const demoApi: MarginApi = {
       title,
       archived: false,
       model: model?.trim() || null,
+      harness,
       repoPath,
-      worktreePath: reuse ? chosen!.checkoutPath! : `/demo/worktrees/${taskId}`,
-      branch: reuse ? chosen!.ref.slice("refs/heads/".length) : `demo/${taskId}`,
+      worktreePath: !repoPath ? `/demo/scratch/${taskId}` : reuse ? chosen!.checkoutPath! : `/demo/worktrees/${taskId}`,
+      branch: !repoPath ? "" : reuse ? chosen!.ref.slice("refs/heads/".length) : `demo/${taskId}`,
       threadId: null,
       status: "idle",
       messages: [],
@@ -363,13 +387,14 @@ export const demoApi: MarginApi = {
       task.messages.push(
         message(
           "assistant",
-          "Simulated response: your message was saved in this browser session. This demo does not run Codex. Open Change brief and use “Capture change review” to load the illustrative patch.",
+          `Simulated response: your message was saved in this browser session. This demo does not run ${demoHarnessName(task.harness)}. ` + (task.repoPath ? "Open Change brief and use “Capture change review” to load the illustrative patch." : "This no project thread uses a private scratch folder. Git reviews and diffs are unavailable."),
         ),
       );
     });
   },
   captureReview: async (taskId) => {
     const task = taskFor(taskId);
+    if (!task.repoPath) throw new Error("Git change reviews are unavailable for threads with no project.");
     if (task.archived) throw new Error("Restore this archived thread before starting a message or review.");
     checkoutAvailable(task.worktreePath);
     task.status = "reviewing";
@@ -402,11 +427,12 @@ export const demoApi: MarginApi = {
   },
   refreshTask: async (taskId) => copy(taskFor(taskId)),
   listBranches: async (taskId) => {
-    taskFor(taskId);
+    if (!taskFor(taskId).repoPath) throw new Error("Git branches are unavailable for threads with no project.");
     return copy(illustrativeBranches);
   },
   compareBranch: async (taskId, baseRef) => {
     const task = taskFor(taskId);
+    if (!task.repoPath) throw new Error("Git comparisons are unavailable for threads with no project.");
     if (!illustrativeBranches.some((branch) => branch.ref === baseRef)) {
       throw new Error("Select an illustrative demo branch.");
     }

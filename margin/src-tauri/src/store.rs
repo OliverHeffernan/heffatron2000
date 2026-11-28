@@ -26,7 +26,7 @@ impl Store {
             if ["running", "reviewing", "asking", "needsApproval"].contains(&task.status.as_str()) {
                 task.status = "interrupted".into();
                 task.approvals.clear();
-                task.error = Some("The app closed while this task was active. Inspect the worktree before continuing; no request was replayed.".into());
+                task.error = Some("The app closed while this task was active. Inspect its working folder before continuing; no request was replayed.".into());
                 store.save(&task)?;
             }
         }

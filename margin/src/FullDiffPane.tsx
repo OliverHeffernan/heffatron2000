@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { api, desktop } from "./api";
 import { SearchSelect } from "./SearchSelect";
+import { useHarnessName } from "./harnesses";
 import { GraphicalDiff, type DiffView } from "./GraphicalDiff";
 import type { Branch, Snapshot, Task } from "./types";
 
@@ -12,6 +13,7 @@ export function initialComparisonRef(branches: Branch[], taskBranch: string): st
 }
 
 export function FullDiffPane({ task }: { task: Task }) {
+  const agent = useHarnessName(task.harness);
   const saved = task.snapshots.at(-1);
   const [branches, setBranches] = useState<Branch[]>([]);
   const [base, setBase] = useState("");
@@ -25,6 +27,7 @@ export function FullDiffPane({ task }: { task: Task }) {
   const [reload, setReload] = useState(0);
   const [captured, setCaptured] = useState("");
   useEffect(() => {
+    if (!task.repoPath) return;
     let alive = true;
     setRefsLoaded(false);
     setBranchError("");
@@ -35,9 +38,9 @@ export function FullDiffPane({ task }: { task: Task }) {
       setRefsLoaded(true);
     }).catch(reason => { if (alive) setBranchError(`Could not list branches: ${String(reason)}. Refresh to retry.`); });
     return () => { alive = false; };
-  }, [task.id, task.branch, reload]);
+  }, [task.id, task.repoPath, task.branch, reload]);
   useEffect(() => {
-    if (mode !== "live") return;
+    if (!task.repoPath || mode !== "live") return;
     let alive = true;
     setComparison(undefined);
     setCaptured("");
@@ -49,10 +52,14 @@ export function FullDiffPane({ task }: { task: Task }) {
     setError("");
     void api.compareBranch(task.id, base).then(result => { if (alive) { setComparison(result); setCaptured(new Date().toLocaleTimeString()); } }).catch(reason => { if (alive) setError(reason instanceof Error ? reason.message : String(reason)); }).finally(() => { if (alive) setPending(false); });
     return () => { alive = false; };
-  }, [task.id, base, mode, refsLoaded, branches]);
+  }, [task.id, task.repoPath, base, mode, refsLoaded, branches]);
   const snapshot = mode === "saved" ? saved : comparison;
   const covered = new Set(saved?.review?.steps.flatMap(step => step.hunkIds) ?? []);
   const unexplained = saved?.hunks.filter(hunk => !covered.has(hunk.id)) ?? [];
+  if (!task.repoPath) return <div className="diff-pane pane-scroll empty">
+    <h2>Full diff unavailable</h2>
+    <p>No project is connected. Git comparisons require a project repository. Chat, files, and terminal remain available in this thread’s private scratch folder.</p>
+  </div>;
   return <div className="diff-pane pane-scroll">
     <div className="diff-controls">
       <label>Source<select aria-label="Diff source" value={mode} onChange={event => setMode(event.target.value as "live" | "saved")}><option value="live">Worktree comparison</option><option value="saved">Latest saved review</option></select></label>
@@ -64,7 +71,7 @@ export function FullDiffPane({ task }: { task: Task }) {
       </div>
     </div>
     <p className="caption">{mode === "live" ? `${desktop ? "Live worktree inspection" : "Demo worktree comparison"} · ${pending ? "reading…" : captured ? `read at ${captured}` : "not loaded"}. Not a saved review or verification. Local and cached remote refs only; no fetch. Refresh to see subsequent changes.` : saved ? `Saved review ${task.snapshots.length} · ${new Date(saved.createdAt).toLocaleString()} · base ${saved.baseCommit.slice(0, 12)}. Not live files.` : "No saved review yet."}</p>
-    {mode === "saved" && saved?.stale && <div className="banner warning">Files changed after this saved review. Capture a new review when Codex is idle.</div>}
+    {mode === "saved" && saved?.stale && <div className="banner warning">Files changed after this saved review. Capture a new review when {agent} is idle.</div>}
     {mode === "saved" && saved?.reviewError && <div className="banner error">Review generation failed: {saved.reviewError}. The patch is still available.</div>}
     {mode === "live" && (branchError || (refsLoaded && error)) && <div className="banner error" role="alert">{branchError || error}</div>}
     {snapshot && <>

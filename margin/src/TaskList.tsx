@@ -126,12 +126,12 @@ export function TaskList({
                 </>
               )}
             </span>
-            <span className="task-project" title={task.repoPath}>
-              {task.repoPath.split(/[\\/]/).filter(Boolean).at(-1) || task.repoPath}
+            <span className="task-project" title={task.repoPath || "No project"}>
+              {task.repoPath.split(/[\\/]/).filter(Boolean).at(-1) || task.repoPath || "No project"}
             </span>
-            <span className="task-branch">
+            {!!task.repoPath && <span className="task-branch">
               {task.branch || "Preparing worktree"}
-            </span>
+            </span>}
           </button>
           {onArchive && (
             <button

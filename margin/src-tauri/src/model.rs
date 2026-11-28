@@ -1,5 +1,6 @@
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 pub fn id() -> String {
@@ -172,6 +173,10 @@ pub struct Task {
     /// Frozen at creation; None means the CLI default, never the current app setting.
     #[serde(default)]
     pub model: Option<String>,
+    /// The agent CLI this thread runs on, frozen at creation.
+    #[serde(default = "default_harness")]
+    pub harness: String,
+    /// Empty for a project-free thread, whose worktree_path is a private scratch folder.
     pub repo_path: String,
     pub worktree_path: String,
     /// Frozen Git identity allows explicitly selected external checkouts, not arbitrary paths.
@@ -190,17 +195,50 @@ pub struct Task {
     pub created_at: String,
     pub base_commit: String,
 }
+fn default_harness() -> String {
+    "codex".into()
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", from = "SavedSettings")]
 pub struct Settings {
-    pub codex_path: String,
+    /// The agent CLI new threads use unless another is chosen.
+    pub harness: String,
+    /// Executable paths by harness ID; a missing entry uses the harness default.
+    pub executables: BTreeMap<String, String>,
+    /// Default model for the default harness; None is the CLI default.
     pub model: Option<String>,
 }
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            codex_path: "codex".into(),
+            harness: default_harness(),
+            executables: BTreeMap::new(),
             model: None,
+        }
+    }
+}
+/// Settings as saved by any version, including the single-CLI `codexPath` form.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedSettings {
+    #[serde(default = "default_harness")]
+    harness: String,
+    #[serde(default)]
+    executables: BTreeMap<String, String>,
+    #[serde(default)]
+    model: Option<String>,
+    codex_path: Option<String>,
+}
+impl From<SavedSettings> for Settings {
+    fn from(saved: SavedSettings) -> Self {
+        let mut executables = saved.executables;
+        if let Some(path) = saved.codex_path.filter(|p| p.trim() != "codex") {
+            executables.entry("codex".into()).or_insert(path);
+        }
+        Self {
+            harness: saved.harness,
+            executables,
+            model: saved.model,
         }
     }
 }
@@ -210,13 +248,29 @@ pub struct AppState {
     pub tasks: Vec<Task>,
     pub settings: Settings,
 }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessInfo {
+    pub id: String,
+    pub name: String,
+    pub default_executable: String,
+    pub setup_hint: String,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessDiagnostics {
+    pub id: String,
+    pub name: String,
+    pub version: Option<String>,
+    pub authenticated: Option<bool>,
+    pub account_label: Option<String>,
+    pub error: Option<String>,
+}
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Diagnostics {
     pub git_version: Option<String>,
-    pub codex_version: Option<String>,
-    pub authenticated: Option<bool>,
-    pub account_label: Option<String>,
     pub platform: String,
     pub error: Option<String>,
+    pub harnesses: Vec<HarnessDiagnostics>,
 }

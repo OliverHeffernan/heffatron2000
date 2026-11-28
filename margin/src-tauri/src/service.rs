@@ -1,13 +1,12 @@
 use crate::{
-    codex::{self, Client},
     git,
+    harness::{self, Event, Harness, Mode, Session, SessionConfig, TurnEnd},
     model::*,
     review,
     store::Store,
 };
-use serde_json::{json, Value};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -24,9 +23,7 @@ pub struct Service {
 }
 struct Runtime {
     checkout: PathBuf,
-    client: tokio::sync::Mutex<Option<Arc<Client>>>,
-    turn: tokio::sync::Mutex<Option<(String, String)>>,
-    pending: tokio::sync::Mutex<HashMap<String, Value>>,
+    session: tokio::sync::Mutex<Option<Arc<dyn Session>>>,
     cancelled: AtomicBool,
 }
 pub enum Action {
@@ -87,6 +84,17 @@ impl Service {
         self.validated_worktree(&task)
     }
     fn validated_worktree(&self, task: &Task) -> Result<PathBuf, String> {
+        if task.repo_path.is_empty() {
+            let expected = fs::canonicalize(&self.data_dir)
+                .map_err(|e| e.to_string())?
+                .join("scratch")
+                .join(&task.id);
+            let root = fs::canonicalize(&task.worktree_path).map_err(|e| e.to_string())?;
+            if root != expected || !root.is_dir() {
+                return Err("This thread's scratch folder is missing or has changed.".into());
+            }
+            return Ok(root);
+        }
         let (root, identity) = git::validate_checkout(
             Path::new(&task.repo_path),
             Path::new(&task.worktree_path),
@@ -152,20 +160,28 @@ impl Service {
             .collect()
     }
     pub fn list_branches(&self, task_id: &str) -> Result<Vec<Branch>, String> {
+        if self.task(task_id)?.repo_path.is_empty() {
+            return Err("Branch comparisons require a project.".into());
+        }
         git::list_branches(&self.task_worktree(task_id)?)
     }
     pub fn compare_branch(&self, task_id: &str, base_ref: &str) -> Result<Snapshot, String> {
         // Live inspection must not mutate saved reviews or their discussions.
+        if self.task(task_id)?.repo_path.is_empty() {
+            return Err("Branch comparisons require a project.".into());
+        }
         git::compare_branch(&self.task_worktree(task_id)?, base_ref)
     }
     pub fn save_settings(&self, settings: &Settings) -> Result<(), String> {
         if !self.active.lock().unwrap().is_empty() {
-            return Err(
-                "Wait for active tasks to finish before changing the Codex connection.".into(),
-            );
+            return Err("Wait for active tasks to finish before changing agent settings.".into());
         }
-        if settings.codex_path.trim().is_empty() {
-            return Err("Set a Codex executable path or use codex.".into());
+        harness::get(&settings.harness)?;
+        for (id, path) in &settings.executables {
+            harness::get(id)?;
+            if path.trim().is_empty() {
+                return Err("Leave an executable path unset rather than blank.".into());
+            }
         }
         self.store.lock().unwrap().save_settings(settings)
     }
@@ -186,7 +202,7 @@ impl Service {
         title: &str,
         model: Option<String>,
     ) -> Result<Task, String> {
-        self.create_task_with_options(repo_path, title, model, None)
+        self.create_task_with_options(repo_path, title, model, None, None)
     }
     pub fn create_task_with_options(
         &self,
@@ -194,20 +210,39 @@ impl Service {
         title: &str,
         model: Option<String>,
         options: Option<CreateTaskOptions>,
+        harness: Option<&str>,
     ) -> Result<Task, String> {
+        let harness = match harness {
+            Some(id) => harness::get(id)?,
+            None => harness::get(&self.store.lock().unwrap().settings()?.harness)?,
+        }
+        .info()
+        .id;
         if title.trim().is_empty() || title.len() > 200 {
             return Err("Give the task a title of 1–200 characters.".into());
         }
         let active = self.active.lock().unwrap();
         let id = id();
-        let root = git::project_root(Path::new(repo_path))?;
+        let project_free = repo_path.trim().is_empty();
+        if project_free && options.is_some() {
+            return Err("Branch and checkout options require a project.".into());
+        }
+        let root = if project_free {
+            PathBuf::new()
+        } else {
+            git::project_root(Path::new(repo_path))?
+        };
         if let Some(options) = &options {
             git::validate_branch(&root, &options.branch_ref)?;
         }
         let reuse = options
             .as_ref()
             .is_some_and(|options| matches!(options.checkout_mode, CheckoutMode::Reuse));
-        let (worktree, branch, base_commit, notice) = if reuse {
+        let (worktree, branch, base_commit, notice) = if project_free {
+            let worktree = self.data_dir.join("scratch").join(&id);
+            fs::create_dir_all(&worktree).map_err(|e| e.to_string())?;
+            (worktree, String::new(), String::new(), "No project is attached to this thread. Files and terminal commands use its private scratch folder. No Git repository or branch was created.")
+        } else if reuse {
             let reference = &options.as_ref().unwrap().branch_ref;
             let worktree = self.project_checkout(&root, reference, &self.state()?.tasks)?
                 .ok_or("No valid existing checkout is available on this local branch. Choose a new worktree instead.")?;
@@ -230,17 +265,26 @@ impl Service {
             )?;
             (worktree, branch, commit, "This thread has its own isolated Git worktree and generated branch, based on the selected branch (or the project's current commit when no branch was selected). Uncommitted edits from the original checkout are not copied. No dependencies or setup scripts were run.")
         };
-        let (worktree, checkout_identity) =
-            git::validate_checkout(&root, &worktree, &format!("refs/heads/{branch}"))?;
+        let (worktree, checkout_identity) = if project_free {
+            (
+                fs::canonicalize(&worktree).map_err(|e| e.to_string())?,
+                None,
+            )
+        } else {
+            let (worktree, identity) =
+                git::validate_checkout(&root, &worktree, &format!("refs/heads/{branch}"))?;
+            (worktree, Some(identity))
+        };
         let model = model.map(|m| m.trim().to_owned()).filter(|m| !m.is_empty());
         let task = Task {
             id,
             title: title.trim().into(),
             archived: false,
             model,
+            harness,
             repo_path: root.to_string_lossy().into(),
             worktree_path: worktree.to_string_lossy().into(),
-            checkout_identity: Some(checkout_identity),
+            checkout_identity,
             branch,
             thread_id: None,
             status: "idle".into(),
@@ -268,7 +312,9 @@ impl Service {
         Ok(())
     }
     pub fn refresh(&self, task_id: &str) -> Result<Task, String> {
-        if self.active.lock().unwrap().contains_key(task_id) {
+        if self.active.lock().unwrap().contains_key(task_id)
+            || self.task(task_id)?.repo_path.is_empty()
+        {
             return self.task(task_id);
         }
         let fingerprint = git::fingerprint(&self.task_worktree(task_id)?)?;
@@ -283,7 +329,9 @@ impl Service {
         })
     }
     pub fn start(self: &Arc<Self>, task_id: &str, action: Action) -> Result<(), String> {
-        self.task(task_id)?;
+        if self.task(task_id)?.repo_path.is_empty() && matches!(action, Action::Review) {
+            return Err("Change briefs require a project. Chat is available without one.".into());
+        }
         let status = match &action {
             Action::Code(text) => {
                 validate_input(text)?;
@@ -314,9 +362,7 @@ impl Service {
             Self::checkout_available(&active, &checkout)?;
             let runtime = Arc::new(Runtime {
                 checkout,
-                client: tokio::sync::Mutex::new(None),
-                turn: tokio::sync::Mutex::new(None),
-                pending: tokio::sync::Mutex::new(HashMap::new()),
+                session: tokio::sync::Mutex::new(None),
                 cancelled: AtomicBool::new(false),
             });
             active.insert(task_id.into(), runtime.clone());
@@ -333,63 +379,64 @@ impl Service {
         let task_id = task_id.to_string();
         tokio::spawn(async move {
             let result = service.execute(&task_id, action, &runtime).await;
-            if let Some(client) = runtime.client.lock().await.take() {
-                client.close().await;
+            if let Some(session) = runtime.session.lock().await.take() {
+                session.close().await;
             }
             let _ = service.update(&task_id, |task| {
                 task.approvals.clear();
-                if runtime.cancelled.load(Ordering::Relaxed) { task.status = "interrupted".into(); task.error = Some("Stopped. Partial changes remain in the local worktree; capture a review to inspect them.".into()); }
-                else if let Err(error) = result { task.status = "error".into(); task.error = Some(error); }
-                else { task.status = "idle".into(); }
+                if runtime.cancelled.load(Ordering::Relaxed) {
+                    task.status = "interrupted".into();
+                    task.error = Some(if task.repo_path.is_empty() {
+                        "Stopped. Files remain in this thread's private scratch folder."
+                    } else {
+                        "Stopped. Partial changes remain in the local worktree; capture a review to inspect them."
+                    }.into());
+                } else if let Err(error) = result {
+                    task.status = "error".into();
+                    task.error = Some(error);
+                } else {
+                    task.status = "idle".into();
+                }
             });
             service.active.lock().unwrap().remove(&task_id);
         });
         Ok(())
     }
+    fn executable(&self, harness: &dyn Harness) -> Result<String, String> {
+        let settings = self.store.lock().unwrap().settings()?;
+        Ok(settings
+            .executables
+            .get(&harness.info().id)
+            .cloned()
+            .unwrap_or_else(|| harness.info().default_executable))
+    }
     async fn connect(
         &self,
         task: &Task,
         runtime: &Runtime,
-        read_only: bool,
-    ) -> Result<Arc<Client>, String> {
+        mode: Mode<'_>,
+        resume: Option<&str>,
+    ) -> Result<Arc<dyn Session>, String> {
         if runtime.cancelled.load(Ordering::Relaxed) {
             return Err("Stopped".into());
         }
-        if let Some(client) = runtime.client.lock().await.take() {
-            client.close().await;
+        if let Some(session) = runtime.session.lock().await.take() {
+            session.close().await;
         }
-        let settings = self.store.lock().unwrap().settings()?;
+        let harness = harness::get(&task.harness)?;
+        let executable = self.executable(harness)?;
         let checkout = self.validated_worktree(task)?;
         if checkout != runtime.checkout {
             return Err("This thread's checkout changed while starting the turn.".into());
         }
-        let client = Client::start_with_mode(&settings.codex_path, &checkout, read_only).await?;
-        *runtime.client.lock().await = Some(client.clone());
-        let account = client
-            .request("account/read", json!({"refreshToken":false}))
-            .await?;
-        if account["account"].is_null() && account["requiresOpenaiAuth"].as_bool().unwrap_or(true) {
-            return Err("Codex is not signed in. Run codex login in your terminal, then retry from the app. heffatron2000 uses your existing local Codex login.".into());
-        }
-        Ok(client)
-    }
-    async fn new_thread(
-        &self,
-        client: &Client,
-        task: &Task,
-        read_only: bool,
-    ) -> Result<String, String> {
-        let mut params = json!({"cwd":task.worktree_path,"sandbox":if read_only {"read-only"}else{"workspace-write"},"approvalPolicy":if read_only {"never"}else{"on-request"}});
-        params["model"] = json!(task.model);
-        if read_only {
-            params["developerInstructions"] = json!(review::READ_ONLY_INSTRUCTIONS);
-            params["ephemeral"] = json!(true);
-        }
-        let response = client.request("thread/start", params).await?;
-        response["thread"]["id"]
-            .as_str()
-            .map(String::from)
-            .ok_or("Codex did not return a thread ID".into())
+        let config = SessionConfig {
+            mode,
+            model: task.model.as_deref(),
+            resume,
+        };
+        let session = harness.start(&executable, &checkout, config).await?;
+        *runtime.session.lock().await = Some(session.clone());
+        Ok(session)
     }
     async fn execute(
         &self,
@@ -403,25 +450,22 @@ impl Service {
                 self.update(task_id, |task| {
                     task.messages.push(Message::new("user", &text))
                 })?;
-                let client = self.connect(&task, runtime, false).await?;
-                let thread = if let Some(thread) = &task.thread_id {
-                    client.request("thread/resume", json!({"threadId":thread,"cwd":task.worktree_path,"model":task.model,"sandbox":"workspace-write","approvalPolicy":"on-request"})).await?;
-                    thread.clone()
-                } else {
-                    let thread = self.new_thread(&client, &task, false).await?;
-                    self.update(task_id, |task| task.thread_id = Some(thread.clone()))?;
-                    thread
-                };
+                let session = self
+                    .connect(&task, runtime, Mode::Coding, task.thread_id.as_deref())
+                    .await?;
+                if task.thread_id.is_none() {
+                    self.update(task_id, |task| task.thread_id = Some(session.thread_id()))?;
+                }
+                let context = review::coding_context(&self.task(task_id)?);
                 self.run_turn(
                     task_id,
                     runtime,
-                    &client,
-                    &thread,
-                    &text,
+                    session.as_ref(),
+                    &[context, text],
                     Destination::Coding,
                 )
                 .await?;
-                if runtime.cancelled.load(Ordering::Relaxed) {
+                if runtime.cancelled.load(Ordering::Relaxed) || task.repo_path.is_empty() {
                     return Ok(());
                 }
                 self.update(task_id, |task| task.status = "reviewing".into())?;
@@ -465,15 +509,17 @@ impl Service {
             return self.review_failed(task_id, &snapshot.id, "This patch is too large for a single explanation request. Inspect the saved full diff and omitted-file inventory.");
         }
         let result = async {
-            let client = self.connect(&task, runtime, true).await?;
-            let thread = self.new_thread(&client, &task, true).await?;
+            let mode = Mode::Review {
+                instructions: review::READ_ONLY_INSTRUCTIONS,
+                schema: review::schema(),
+            };
+            let session = self.connect(&task, runtime, mode, None).await?;
             let text = self
                 .run_turn(
                     task_id,
                     runtime,
-                    &client,
-                    &thread,
-                    &prompt,
+                    session.as_ref(),
+                    &[prompt],
                     Destination::Review,
                 )
                 .await?;
@@ -507,9 +553,8 @@ impl Service {
         &self,
         task_id: &str,
         runtime: &Runtime,
-        client: &Client,
-        thread: &str,
-        text: &str,
+        session: &dyn Session,
+        input: &[String],
         destination: Destination,
     ) -> Result<String, String> {
         if runtime.cancelled.load(Ordering::Relaxed) {
@@ -520,219 +565,110 @@ impl Service {
         if self.validated_worktree(&task)? != runtime.checkout {
             return Err("This thread's checkout changed while starting the turn.".into());
         }
-        let mut params = json!({"threadId":thread,"input":[{"type":"text","text":text}],"approvalPolicy":if coding {"on-request"}else{"never"},"sandboxPolicy": if coding {json!({"type":"workspaceWrite","writableRoots":[task.worktree_path],"networkAccess":false})}else{json!({"type":"readOnly","networkAccess":false})}});
-        if coding {
-            params["input"] = json!([
-                {"type":"text","text":review::coding_context(&task)},
-                {"type":"text","text":text}
-            ]);
-        }
-        params["model"] = json!(task.model);
-        if matches!(destination, Destination::Review) {
-            params["outputSchema"] = review::schema();
-        }
-        let response = client.request("turn/start", params).await?;
-        let turn = response["turn"]["id"]
-            .as_str()
-            .ok_or("Codex did not return a turn ID")?
-            .to_string();
-        *runtime.turn.lock().await = Some((thread.into(), turn.clone()));
+        let name = harness::get(&task.harness)?.info().name;
+        session.send(input).await?;
         if runtime.cancelled.load(Ordering::Relaxed) {
-            client
-                .request("turn/interrupt", json!({"threadId":thread,"turnId":turn}))
-                .await?;
+            session.interrupt().await?;
         }
-        let mut events = client.events.lock().await;
-        let mut final_text = String::new();
-        while let Some(event) = events.recv().await {
-            let method = event["method"].as_str().unwrap_or_default();
-            let p = &event["params"];
-            if method == "margin/disconnected" || method == "margin/protocolError" {
-                return Err("Codex disconnected. The request may have run; inspect the worktree before continuing.".into());
+        let fingerprint = || {
+            if task.repo_path.is_empty() {
+                Ok(String::new())
+            } else {
+                git::fingerprint(Path::new(&task.worktree_path))
             }
-            if p["threadId"].as_str().is_some_and(|t| t != thread) {
-                continue;
-            }
-            if p["turnId"].as_str().is_some_and(|t| t != turn) {
-                continue;
-            }
-            if let Some(request_id) = event.get("id") {
-                if coding
-                    && [
-                        "item/commandExecution/requestApproval",
-                        "item/fileChange/requestApproval",
-                    ]
-                    .contains(&method)
-                {
-                    let key = request_id.to_string();
-                    runtime
-                        .pending
-                        .lock()
-                        .await
-                        .insert(key.clone(), request_id.clone());
-                    let approval = Approval {
-                        id: key,
-                        method: method.into(),
-                        command: display(&p["command"]),
-                        cwd: p["cwd"].as_str().unwrap_or(&task.worktree_path).into(),
-                        reason: p["reason"]
-                            .as_str()
-                            .unwrap_or("Codex requests your permission")
-                            .into(),
-                        details: serde_json::to_string_pretty(p).unwrap_or_default(),
-                    };
+        };
+        loop {
+            match session.next_event().await {
+                Event::TurnEnded(end) => {
+                    return match end {
+                        TurnEnd::Completed(text) => Ok(text),
+                        TurnEnd::Interrupted => {
+                            runtime.cancelled.store(true, Ordering::Relaxed);
+                            Ok(String::new())
+                        }
+                        TurnEnd::Failed(error) => Err(error),
+                        TurnEnd::Disconnected => Err(format!("{name} disconnected. The request may have run; inspect the worktree before continuing.")),
+                    }
+                }
+                // Review turns only produce their final answer.
+                _ if !coding => {}
+                Event::AssistantDelta { item, text } => {
+                    self.update(task_id, |task| append_message(task, &item, &text, false))?;
+                }
+                Event::AssistantMessage { item, text } => {
+                    self.update(task_id, |task| append_message(task, &item, &text, true))?;
+                }
+                Event::CommandStarted { item, command, cwd } => {
+                    let fingerprint = fingerprint()?;
+                    self.update(task_id, |task| {
+                        command_record(task, &item, &command, cwd, &fingerprint, false);
+                        task.messages.push(Message::new("tool", &command));
+                    })?;
+                }
+                Event::CommandOutput { item, text } => {
+                    self.update(task_id, |task| {
+                        if let Some(record) = task.evidence.iter_mut().find(|e| e.id == item) {
+                            record.output = bounded(&format!("{}{text}", record.output), 64_000);
+                        }
+                    })?;
+                }
+                Event::CommandCompleted {
+                    item,
+                    command,
+                    cwd,
+                    exit_code,
+                    output,
+                } => {
+                    let fingerprint = fingerprint()?;
+                    self.update(task_id, |task| {
+                        let record =
+                            command_record(task, &item, &command, cwd, &fingerprint, true);
+                        record.exit_code = exit_code;
+                        if let Some(output) = output {
+                            record.output = bounded(&output, 64_000);
+                        }
+                        record.finished_at = Some(now());
+                        record.stale |= record.fingerprint != fingerprint;
+                    })?;
+                }
+                Event::FileChange { summary } => {
+                    self.update(task_id, |task| {
+                        for e in &mut task.evidence {
+                            e.stale = true;
+                        }
+                        for s in &mut task.snapshots {
+                            s.stale = true;
+                        }
+                        if let Some(summary) = summary {
+                            task.messages
+                                .push(Message::new("tool", &format!("File changes: {summary}")));
+                        }
+                    })?;
+                }
+                Event::ToolUsed { summary } => {
+                    self.update(task_id, |task| {
+                        task.messages.push(Message::new("tool", &summary))
+                    })?;
+                }
+                Event::ApprovalRequested(approval) => {
                     self.update(task_id, |task| {
                         task.status = "needsApproval".into();
                         task.approvals.push(approval);
                     })?;
-                } else {
-                    // Unknown capabilities are refused, never treated as generic approvals.
-                    client.send(json!({"id":request_id,"error":{"code":-32601,"message":"heffatron2000 does not support this request in this context"}})).await?;
-                    if coding {
-                        self.update(task_id, |task| task.messages.push(Message::new("system", &format!("Unsupported Codex request {method} was refused. Continue in Codex CLI if this task requires it."))))?;
-                    }
                 }
-                continue;
-            }
-            match method {
-                "serverRequest/resolved" => {
-                    let key = p["requestId"].to_string();
-                    runtime.pending.lock().await.remove(&key);
+                Event::ApprovalResolved(id) => {
                     self.update(task_id, |task| {
-                        task.approvals.retain(|a| a.id != key);
+                        task.approvals.retain(|a| a.id != id);
                         if task.approvals.is_empty() && task.status == "needsApproval" {
                             task.status = "running".into();
                         }
                     })?;
                 }
-                "item/agentMessage/delta" => {
-                    let delta = p["delta"].as_str().unwrap_or_default();
-                    let item_id = format!(
-                        "{thread}:{turn}:{}",
-                        p["itemId"].as_str().unwrap_or("assistant")
-                    );
-                    if !matches!(destination, Destination::Review) {
-                        self.update(task_id, |task| {
-                            append_message(task, &destination, &item_id, delta, false)
-                        })?;
-                    }
+                Event::Unsupported(request) => {
+                    self.update(task_id, |task| task.messages.push(Message::new("system", &format!("Unsupported {name} request {request} was refused. Continue in {name} directly if this task requires it."))))?;
                 }
-                "item/started" | "item/completed" => {
-                    let item = &p["item"];
-                    let completed = method == "item/completed";
-                    let item_id =
-                        format!("{thread}:{turn}:{}", item["id"].as_str().unwrap_or("item"));
-                    match item["type"].as_str().unwrap_or_default() {
-                        "agentMessage" if completed => {
-                            let text = item["text"].as_str().unwrap_or_default();
-                            if item["phase"].as_str() != Some("commentary") {
-                                final_text = text.into();
-                            }
-                            if !matches!(destination, Destination::Review) {
-                                self.update(task_id, |task| {
-                                    append_message(task, &destination, &item_id, text, true)
-                                })?;
-                            }
-                        }
-                        "commandExecution" if coding => {
-                            let fingerprint = git::fingerprint(Path::new(&task.worktree_path))?;
-                            self.update(task_id, |task| {
-                                let existing = task.evidence.iter().position(|e| e.id == item_id);
-                                let index = existing.unwrap_or_else(|| {
-                                    task.evidence.push(Evidence {
-                                        id: item_id.clone(),
-                                        command: display(&item["command"]),
-                                        cwd: item["cwd"]
-                                            .as_str()
-                                            .unwrap_or(&task.worktree_path)
-                                            .into(),
-                                        exit_code: None,
-                                        output: String::new(),
-                                        started_at: now(),
-                                        finished_at: None,
-                                        snapshot_id: None,
-                                        stale: completed,
-                                        fingerprint: fingerprint.clone(),
-                                    });
-                                    task.evidence.len() - 1
-                                });
-                                let record = &mut task.evidence[index];
-                                if completed {
-                                    record.exit_code = item["exitCode"].as_i64().map(|n| n as i32);
-                                    record.output = bounded(
-                                        item["aggregatedOutput"].as_str().unwrap_or(&record.output),
-                                        64_000,
-                                    );
-                                    record.finished_at = Some(now());
-                                    record.stale |= record.fingerprint != fingerprint;
-                                }
-                                if !completed {
-                                    task.messages
-                                        .push(Message::new("tool", &display(&item["command"])));
-                                }
-                            })?;
-                        }
-                        "fileChange" if coding => {
-                            self.update(task_id, |task| {
-                                for e in &mut task.evidence {
-                                    e.stale = true;
-                                }
-                                for s in &mut task.snapshots {
-                                    s.stale = true;
-                                }
-                                if completed {
-                                    task.messages.push(Message::new(
-                                        "tool",
-                                        &format!("File changes: {}", display(&item["changes"])),
-                                    ));
-                                }
-                            })?;
-                        }
-                        _ => {}
-                    }
-                }
-                "item/commandExecution/outputDelta" if coding => {
-                    let item_id = format!(
-                        "{thread}:{turn}:{}",
-                        p["itemId"].as_str().unwrap_or_default()
-                    );
-                    let delta = p["delta"].as_str().unwrap_or_default();
-                    self.update(task_id, |task| {
-                        if let Some(record) = task.evidence.iter_mut().find(|e| e.id == item_id) {
-                            record.output = bounded(&format!("{}{delta}", record.output), 64_000);
-                        }
-                    })?;
-                }
-                "error" => {
-                    if !p["willRetry"].as_bool().unwrap_or(false) {
-                        return Err(format!(
-                            "Codex: {}",
-                            p["error"]["message"].as_str().unwrap_or("turn failed")
-                        ));
-                    }
-                }
-                "turn/completed" if p["turn"]["id"].as_str() == Some(&turn) => {
-                    *runtime.turn.lock().await = None;
-                    match p["turn"]["status"].as_str() {
-                        Some("completed") => return Ok(final_text),
-                        Some("interrupted") => {
-                            runtime.cancelled.store(true, Ordering::Relaxed);
-                            return Ok(final_text);
-                        }
-                        _ => {
-                            return Err(format!(
-                                "Codex turn failed: {}",
-                                p["turn"]["error"]["message"]
-                                    .as_str()
-                                    .unwrap_or("unknown error")
-                            ))
-                        }
-                    }
-                }
-                _ => {}
             }
         }
-        Err("Codex stopped sending events. Inspect the worktree before continuing.".into())
     }
     pub async fn interrupt(&self, task_id: &str) -> Result<(), String> {
         let runtime = self
@@ -743,12 +679,9 @@ impl Service {
             .cloned()
             .ok_or("This task is not running")?;
         runtime.cancelled.store(true, Ordering::Relaxed);
-        let target = runtime.turn.lock().await.clone();
-        let client = runtime.client.lock().await.clone();
-        if let (Some((thread, turn)), Some(client)) = (target, client) {
-            client
-                .request("turn/interrupt", json!({"threadId":thread,"turnId":turn}))
-                .await?;
+        let session = runtime.session.lock().await.clone();
+        if let Some(session) = session {
+            session.interrupt().await?;
         }
         Ok(())
     }
@@ -771,21 +704,13 @@ impl Service {
         if decision == "accept" && self.task_worktree(task_id)? != runtime.checkout {
             return Err("This thread's checkout changed while awaiting approval.".into());
         }
-        let request = runtime
-            .pending
-            .lock()
-            .await
-            .remove(approval_id)
-            .ok_or("This approval has already been resolved")?;
-        let client = runtime
-            .client
+        let session = runtime
+            .session
             .lock()
             .await
             .clone()
-            .ok_or("Codex is disconnected")?;
-        client
-            .send(json!({"id":request,"result":{"decision":decision}}))
-            .await?;
+            .ok_or("The agent is disconnected")?;
+        session.respond(approval_id, decision == "accept").await?;
         self.update(task_id, |task| {
             task.approvals.retain(|a| a.id != approval_id);
             if task.approvals.is_empty() {
@@ -794,133 +719,71 @@ impl Service {
         })?;
         Ok(())
     }
+    pub fn harnesses(&self) -> Vec<HarnessInfo> {
+        harness::all()
+            .iter()
+            .map(|harness| harness.info())
+            .collect()
+    }
     pub async fn diagnostics(&self) -> Diagnostics {
-        let settings = match self.store.lock().unwrap().settings() {
-            Ok(s) => s,
-            Err(e) => {
-                return Diagnostics {
-                    git_version: None,
-                    codex_version: None,
-                    authenticated: None,
-                    account_label: None,
-                    platform: std::env::consts::OS.into(),
-                    error: Some(e),
-                }
-            }
-        };
         let mut d = Diagnostics {
             git_version: git::text(&self.data_dir, &["--version"]).ok(),
-            codex_version: None,
-            authenticated: None,
-            account_label: None,
             platform: std::env::consts::OS.into(),
             error: None,
+            harnesses: vec![],
         };
-        match codex::version(&settings.codex_path).await {
-            Ok(version) => {
-                d.codex_version = Some(version);
-                match Client::start(&settings.codex_path, &self.data_dir).await {
-                    Ok(client) => {
-                        match client
-                            .request("account/read", json!({"refreshToken":false}))
-                            .await
-                        {
-                            Ok(account) => {
-                                d.authenticated = Some(
-                                    !account["account"].is_null()
-                                        || !account["requiresOpenaiAuth"].as_bool().unwrap_or(true),
-                                );
-                                d.account_label =
-                                    account["account"]["type"].as_str().map(String::from);
-                            }
-                            Err(e) => d.error = Some(e),
-                        }
-                        client.close().await;
-                    }
-                    Err(e) => d.error = Some(e),
-                }
-            }
-            Err(e) => d.error = Some(e),
-        }
         if d.git_version.is_none() {
-            d.error = Some(format!(
-                "Git was not found. Install Git before creating tasks. {}",
-                d.error.unwrap_or_default()
-            ));
+            d.error = Some("Git was not found. Install Git before creating tasks.".into());
+        }
+        let cwd = match fs::canonicalize(&self.data_dir) {
+            Ok(cwd) => cwd,
+            Err(e) => {
+                d.error = Some(e.to_string());
+                return d;
+            }
+        };
+        for harness in harness::all() {
+            let info = harness.info();
+            let mut report = HarnessDiagnostics {
+                id: info.id,
+                name: info.name,
+                version: None,
+                authenticated: None,
+                account_label: None,
+                error: None,
+            };
+            let result = async {
+                let executable = self.executable(harness)?;
+                report.version = Some(harness.version(&executable).await?);
+                (report.authenticated, report.account_label) = {
+                    let (signed_in, label) = harness.account(&executable, &cwd).await?;
+                    (Some(signed_in), label)
+                };
+                Ok::<_, String>(())
+            }
+            .await;
+            report.error = result.err();
+            d.harnesses.push(report);
         }
         d
     }
-    pub async fn list_models(&self) -> Result<Vec<ModelOption>, String> {
-        let settings = self.store.lock().unwrap().settings()?;
+    pub async fn list_models(&self, harness: &str) -> Result<Vec<ModelOption>, String> {
+        let harness = harness::get(harness)?;
+        let executable = self.executable(harness)?;
         // Like diagnostics, discovery has no project context. Use the app-owned
         // directory, not a selected repository (or the executable's directory).
-        // Client resolves a configured relative CLI path before changing cwd.
         let cwd = fs::canonicalize(&self.data_dir).map_err(|e| e.to_string())?;
-        let client = Client::start(&settings.codex_path, &cwd).await?;
-        let result = async {
-            let mut models = Vec::new();
-            let mut cursor: Option<String> = None;
-            let mut cursors = HashSet::new();
-            loop {
-                // Codex 0.172.0 generated ModelListParams/ModelListResponse:
-                // request cursor/includeHidden; response data/nextCursor.
-                let response = client
-                    .request("model/list", json!({"cursor":cursor,"includeHidden":false}))
-                    .await?;
-                let page: ModelPage = serde_json::from_value(response)
-                    .map_err(|e| format!("Invalid Codex model/list response: {e}"))?;
-                for model in page.data.into_iter().filter(|model| !model.hidden) {
-                    if model.model.trim().is_empty() {
-                        return Err("Codex returned an empty selectable model slug.".into());
-                    }
-                    models.push(ModelOption {
-                        id: model.model,
-                        name: model.display_name,
-                        description: model.description,
-                        is_default: model.is_default,
-                    });
-                }
-                match page.next_cursor {
-                    None => return Ok(models),
-                    Some(next) => {
-                        if !cursors.insert(next.clone()) {
-                            return Err("Codex model/list repeated a pagination cursor.".into());
-                        }
-                        cursor = Some(next);
-                    }
-                }
-            }
-        }
-        .await;
-        client.close().await;
-        result
+        harness.models(&executable, &cwd).await
     }
     pub async fn shutdown(&self) {
         let runtimes: Vec<_> = self.active.lock().unwrap().values().cloned().collect();
         for runtime in runtimes {
             runtime.cancelled.store(true, Ordering::Relaxed);
-            if let Some(client) = runtime.client.lock().await.take() {
-                client.close().await;
+            if let Some(session) = runtime.session.lock().await.take() {
+                session.close().await;
             }
         }
     }
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ModelPage {
-    data: Vec<CatalogModel>,
-    next_cursor: Option<String>,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CatalogModel {
-    model: String,
-    display_name: String,
-    description: String,
-    hidden: bool,
-    is_default: bool,
 }
 
 fn validate_input(text: &str) -> Result<(), String> {
@@ -930,25 +793,15 @@ fn validate_input(text: &str) -> Result<(), String> {
         Ok(())
     }
 }
-fn append_message(
-    task: &mut Task,
-    destination: &Destination,
-    item_id: &str,
-    text: &str,
-    replace: bool,
-) {
-    let messages = match destination {
-        Destination::Coding => &mut task.messages,
-        Destination::Review => return,
-    };
-    if let Some(message) = messages.iter_mut().find(|m| m.id == item_id) {
+fn append_message(task: &mut Task, item_id: &str, text: &str, replace: bool) {
+    if let Some(message) = task.messages.iter_mut().find(|m| m.id == item_id) {
         message.text = if replace {
             text.into()
         } else {
             format!("{}{text}", message.text)
         };
     } else {
-        messages.push(Message {
+        task.messages.push(Message {
             id: item_id.into(),
             role: "assistant".into(),
             text: text.into(),
@@ -956,11 +809,35 @@ fn append_message(
         });
     }
 }
-fn display(value: &Value) -> String {
-    value
-        .as_str()
-        .map(String::from)
-        .unwrap_or_else(|| serde_json::to_string(value).unwrap_or_default())
+/// The evidence record for a command, created when first seen. A record first
+/// seen on completion is stale: the checkout may have changed while it ran.
+fn command_record<'a>(
+    task: &'a mut Task,
+    item: &str,
+    command: &str,
+    cwd: Option<String>,
+    fingerprint: &str,
+    completed: bool,
+) -> &'a mut Evidence {
+    let index = match task.evidence.iter().position(|e| e.id == item) {
+        Some(index) => index,
+        None => {
+            task.evidence.push(Evidence {
+                id: item.into(),
+                command: command.into(),
+                cwd: cwd.unwrap_or_else(|| task.worktree_path.clone()),
+                exit_code: None,
+                output: String::new(),
+                started_at: now(),
+                finished_at: None,
+                snapshot_id: None,
+                stale: completed,
+                fingerprint: fingerprint.into(),
+            });
+            task.evidence.len() - 1
+        }
+    };
+    &mut task.evidence[index]
 }
 fn bounded(value: &str, limit: usize) -> String {
     if value.len() <= limit {

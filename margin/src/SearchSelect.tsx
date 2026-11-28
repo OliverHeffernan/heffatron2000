@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import type { KeyboardEvent } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 import { ChevronDown, Check } from "lucide-react";
 import "./SearchSelect.css";
 
@@ -11,9 +11,15 @@ export type SearchSelectProps = {
   onChange: (value: string) => void;
   disabled?: boolean;
   placeholder?: string;
+  /** Compact footer trigger: icon and value only, label kept for assistive tech. */
+  icon?: ReactNode;
+  /** Muted text shown after the value inside the trigger. */
+  detail?: string;
+  /** Extra controls below the options, inside the popup. */
+  footer?: ReactNode;
 };
 
-export function SearchSelect({ label, value, options, onChange, disabled = false, placeholder = "Select an option…" }: SearchSelectProps) {
+export function SearchSelect({ label, value, options, onChange, disabled = false, placeholder = "Select an option…", icon, detail, footer }: SearchSelectProps) {
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -106,7 +112,7 @@ export function SearchSelect({ label, value, options, onChange, disabled = false
     if (expanded) list.current?.children[activeIndex]?.scrollIntoView({ block: "nearest" });
   }, [expanded, activeIndex, query]);
 
-  return <div className="search-select" ref={root} onBlur={event => {
+  return <div className={icon ? "search-select compact" : "search-select"} ref={root} onBlur={event => {
     // Let Tab follow DOM order (including Shift+Tab back to the trigger),
     // then dismiss. Options themselves never add extra tab stops.
     if (!event.currentTarget.contains(event.relatedTarget) || event.relatedTarget === trigger.current) setOpen(false);
@@ -117,7 +123,7 @@ export function SearchSelect({ label, value, options, onChange, disabled = false
       close(true);
     }
   }}>
-    <span className="search-select-label" id={`${id}-label`}>{label}</span>
+    <span className={icon ? "search-select-label sr-only" : "search-select-label"} id={`${id}-label`}>{label}</span>
     <button className="search-select-trigger" ref={trigger} type="button" aria-labelledby={`${id}-label ${id}-value`} aria-haspopup="listbox" aria-expanded={expanded} aria-controls={expanded ? `${id}-list` : undefined} disabled={disabled} onPointerDown={event => {
       if (expanded) event.preventDefault();
     }} onClick={() => expanded ? close(true) : show()} onKeyDown={event => {
@@ -126,7 +132,9 @@ export function SearchSelect({ label, value, options, onChange, disabled = false
         show(event.key === "ArrowUp");
       }
     }}>
-      <span id={`${id}-value`}>{selected?.label ?? (value ? `Unavailable · ${value}` : placeholder)}</span>
+      {icon}
+      <span id={`${id}-value`} title={selected?.label ?? value}>{selected?.label ?? (value ? `Unavailable · ${value}` : placeholder)}</span>
+      {detail && <span className="search-select-detail">{detail}</span>}
       <ChevronDown size={12} aria-hidden="true" />
     </button>
     {expanded && <div className="search-select-popup" ref={popup} popover="manual">
@@ -141,6 +149,7 @@ export function SearchSelect({ label, value, options, onChange, disabled = false
         </div>)}
       </div>
       {!filtered.length && <div className="search-select-empty" role="status">No matching options</div>}
+      {footer && <div className="search-select-footer">{footer}</div>}
     </div>}
   </div>;
 }

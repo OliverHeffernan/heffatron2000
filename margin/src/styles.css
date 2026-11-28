@@ -1361,31 +1361,42 @@ main > .banner { margin: 8px 12px; flex-shrink: 0; max-height: 25dvh; overflow: 
 }
 
 kbd { display: inline-block; padding: 1px 5px; border: 1px solid var(--border); border-radius: 4px; font: 10px "IBM Plex Mono", monospace; color: var(--muted); white-space: nowrap; }
-.new-task-dialog { width: 740px; }
-.new-task-dialog .modal-body { padding: 20px; }
-.task-prompt-form { display: flex; flex-direction: column; gap: 16px; }
-.task-prompt-label textarea { display: block; width: 100%; min-height: 190px; max-height: 40dvh; padding: 10px; border: 0; border-radius: 4px; background: transparent; font: 14px/1.7 "DM Sans", sans-serif; resize: vertical; }
-.task-prompt-label textarea:focus-visible { outline-offset: 3px; }
-.task-prompt-options { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 12px; align-items: end; padding-top: 16px; border-top: 1px solid var(--border); }
-.task-checkout-options { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) auto; gap: 12px; align-items: end; margin-top: 12px; }
-.task-checkout-options > * { min-width: 0; }
-.checkout-choice { font-size: 10px; color: var(--muted); }
-.checkout-choice select { display: block; margin-top: 5px; width: 100%; min-width: 0; font-size: 11px; min-height: 34px; }
-.task-checkout-options > button { min-height: 34px; font-size: 11px; }
-.checkout-description { margin-bottom: 0; font-size: 10px; }
-.task-prompt-options label, .task-prompt-options .field-label { min-width: 0; color: var(--muted); font-size: 10px; }
-.model-choice { min-width: 0; }
-.model-choice .search-select { margin-top: 5px; }
+.new-task-dialog { width: 740px; border-radius: 11px; }
+.new-task-dialog .modal-body { padding: 0; }
+.task-prompt-form { display: flex; flex-direction: column; }
+.task-prompt-label textarea { display: block; width: 100%; min-height: 190px; max-height: 50dvh; padding: 22px 22px 14px; border: 0; border-radius: 11px 11px 0 0; background: transparent; font: 14px/1.75 "DM Sans", sans-serif; resize: none; }
+.task-prompt-label textarea:focus-visible { outline: none; }
+.task-prompt-toolbar { display: flex; align-items: center; gap: 2px; padding: 8px 12px 12px; min-width: 0; }
+.task-prompt-toolbar > .search-select { flex: 0 1 auto; max-width: 220px; }
+.task-prompt-toolbar .toolbar-spacer { flex: 1; min-width: 8px; }
+.task-prompt-toolbar .task-send { flex: none; width: 32px; min-width: 32px; min-height: 32px; padding: 0; margin-left: 4px; border-radius: 7px; }
+.search-select-action { justify-content: flex-start; min-height: 30px; font-size: 12px; }
+.checkout-toggle { display: flex; gap: 4px; }
+.checkout-toggle button { flex: 1; min-height: 28px; padding: 4px 8px; font-size: 11px; border-color: transparent; color: var(--muted); }
+.checkout-toggle button[aria-pressed="true"] { border-color: var(--border); background: var(--hover); color: var(--fg); }
+.task-prompt-form > .model-load-error, .task-prompt-form > .banner, .task-prompt-form > .task-prompt-footnote, .task-prompt-form > .text-button { margin: 0 20px 12px; }
 .model-load-error { color: var(--muted); font-size: 11px; display: flex; gap: 12px; align-items: center; }
-.task-prompt-options input { width: 100%; min-width: 0; padding: 7px 9px; font-size: 11px; }
-.task-prompt-options .row { flex-wrap: nowrap; gap: 4px; }
-.task-prompt-options label > input, .task-prompt-options label > .row { margin-top: 5px; }
-.task-prompt-footnote { display: flex; justify-content: space-between; gap: 12px; color: var(--faint); font-size: 10px; flex-wrap: wrap; }
+.task-prompt-footnote { color: var(--faint); font-size: 10px; }
+.task-prompt-footnote:empty { display: none; }
+@media (max-width: 620px) {
+  .task-prompt-toolbar { flex-wrap: wrap; }
+  .task-prompt-toolbar .toolbar-spacer { display: none; }
+  .task-prompt-toolbar > .search-select { max-width: 48%; }
+}
 .appearance-settings { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; padding-bottom: 20px; margin-bottom: 20px; border-bottom: 1px solid var(--border); }
 .appearance-settings label { font-size: 12px; }
 .appearance-settings select { display: block; width: 100%; margin-top: 7px; }
-@media (max-width: 620px) {
-  .task-prompt-options { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); }
-  .task-checkout-options { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  .task-checkout-options > button { grid-column: 1 / -1; justify-self: end; }
+
+.harness-diagnostics {
+  margin-top: 22px;
+}
+.harness-diagnostics h4 {
+  margin: 0;
+  font-size: 12px;
+}
+.harness-diagnostics dl {
+  margin-top: 10px;
+}
+.harness-diagnostics > p {
+  font-size: 11px;
 }

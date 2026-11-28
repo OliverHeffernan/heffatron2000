@@ -15,7 +15,8 @@ fn fixture(script: Value) -> (tempfile::TempDir, Arc<Service>) {
     .unwrap();
     service
         .save_settings(&Settings {
-            codex_path: peer.to_string_lossy().into(),
+            harness: "codex".into(),
+            executables: [("codex".to_string(), peer.to_string_lossy().into())].into(),
             model: Some("saved-setting-not-a-catalog-default".into()),
         })
         .unwrap();
@@ -77,7 +78,7 @@ async fn discovers_visible_selectable_slugs_across_pages_and_preserves_cli_defau
         {"result": {"data": [model("hidden-default", true, true)], "nextCursor": "page-3"}},
         {"result": {"data": [model("provider/default", false, true)], "nextCursor": null}}
     ]}));
-    let models = service.list_models().await.unwrap();
+    let models = service.list_models("codex").await.unwrap();
     assert_eq!(
         serde_json::to_value(models).unwrap(),
         json!([
@@ -104,7 +105,7 @@ async fn discovers_visible_selectable_slugs_across_pages_and_preserves_cli_defau
 #[tokio::test]
 async fn empty_catalog_is_not_replaced_with_guessed_models() {
     let (root, service) = fixture(json!({"pages": [{"result": {"data": []}}]}));
-    assert!(service.list_models().await.unwrap().is_empty());
+    assert!(service.list_models("codex").await.unwrap().is_empty());
     assert_closed_and_unchanged(root.path(), &service);
 }
 
@@ -140,7 +141,7 @@ async fn discovery_errors_close_the_peer_and_never_return_a_partial_catalog() {
         (json!({"pages": ["disconnect"]}), "Codex disconnected"),
     ] {
         let (root, service) = fixture(script);
-        let error = service.list_models().await.unwrap_err();
+        let error = service.list_models("codex").await.unwrap_err();
         assert!(error.contains(expected), "Expected {expected}, got {error}");
         assert_closed_and_unchanged(root.path(), &service);
     }
@@ -152,12 +153,17 @@ async fn missing_configured_cli_is_an_error_not_a_fallback_catalog() {
     let service = Service::open(root.path().join("state"), |_| {}).unwrap();
     service
         .save_settings(&Settings {
-            codex_path: root.path().join("missing-codex").to_string_lossy().into(),
+            harness: "codex".into(),
+            executables: [(
+                "codex".to_string(),
+                root.path().join("missing-codex").to_string_lossy().into(),
+            )]
+            .into(),
             model: None,
         })
         .unwrap();
     assert!(service
-        .list_models()
+        .list_models("codex")
         .await
         .unwrap_err()
         .contains("was not found"));

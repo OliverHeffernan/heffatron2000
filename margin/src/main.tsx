@@ -2,10 +2,16 @@ import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 
 import { createRoot } from "react-dom/client";
 import {
   ArrowRight,
+  ArrowUp,
   Archive,
+  Bot,
   Check,
   CircleAlert,
+  Cpu,
+  FileText,
+  Folder,
   FolderOpen,
+  GitBranch,
   LoaderCircle,
   RefreshCw,
   Send,
@@ -24,6 +30,7 @@ import { FullDiffPane } from "./FullDiffPane";
 import { Messages, RichText } from "./Messages";
 import { SearchSelect } from "./SearchSelect";
 import { Sidebar } from "./Sidebar";
+import { harnessName, useHarnesses, useHarnessName } from "./harnesses";
 import type { FileReference } from "./fileReferences";
 import type {
   AppState,
@@ -41,13 +48,15 @@ const TerminalPane = lazy(() => import("./TerminalPane"));
 const FileExplorerPane = lazy(() => import("./FileExplorerPane").then(module => ({ default: module.FileExplorerPane })));
 const statusText: Record<Task["status"], string> = {
   idle: "Ready",
-  running: "Codex is working",
+  running: "Working",
   reviewing: "Preparing review",
   asking: "Answering question",
   needsApproval: "Approval needed",
   error: "Needs attention",
   interrupted: "Interrupted",
 };
+const statusLabel = (status: Task["status"], agent: string) =>
+  status === "running" ? `${agent} is working` : statusText[status];
 const time = (value: string) => {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
@@ -194,6 +203,7 @@ function Workspace({
   setTab: (widget: Widget) => void;
   openReference: (reference: FileReference) => void;
 }) {
+  const agent = useHarnessName(task.harness);
   const [codingDraft, setCodingDraft] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -218,6 +228,7 @@ function Workspace({
     }
   }
   async function capture() {
+    if (!task.repoPath) return;
     await run(
       () => api.captureReview(task.id),
       () => {
@@ -236,10 +247,10 @@ function Workspace({
         <div className="row between">
           <span className={`status ${task.status}`}>
             {working(task) && <LoaderCircle className="spin" size={12} />}
-            {statusText[task.status]}
+            {statusLabel(task.status, agent)}
           </span>
           <div className="row task-actions">
-          {tab === "brief" && <>
+          {tab === "brief" && !!task.repoPath && <>
           <button onClick={capture} disabled={busy}>
             <RefreshCw size={13} />
             {task.status === "reviewing"
@@ -329,7 +340,7 @@ function Workspace({
               Files changed after this snapshot. This review is preserved, not
               current verification.
               <div className="caption">
-                Refresh the review in Change brief when Codex is idle.
+                Refresh the review in Change brief when {agent} is idle.
               </div>
             </div>
           </div>
@@ -345,12 +356,17 @@ function Workspace({
             <EvidencePanel task={task} snapshot={snapshot} demo={!desktop} />
             {snapshot && <Limitations snapshot={snapshot} />}
           </>
+        ) : tab === "brief" && !task.repoPath ? (
+          <div className="empty">
+            <h2>Change brief unavailable</h2>
+            <p>No project is connected. Git change reviews require a project repository. Chat, files, and terminal remain available in this thread’s private scratch folder.</p>
+          </div>
         ) : !snapshot && tab !== "conversation" ? (
           <div className="empty">
             <div className="empty-mark">/h</div>
             <h2>A review starts with a real change.</h2>
             <p>
-              Work with Codex, then capture the worktree diff. heffatron2000 will save
+              Work with {agent}, then capture the worktree diff. heffatron2000 will save
               a change brief and the execution evidence separately.
             </p>
             <button onClick={() => setTab("conversation")}>
@@ -414,15 +430,15 @@ function Workspace({
           <div className="coding">
             {!task.messages.length && (
               <div className="empty compact">
-                What would you like to change? Give Codex a goal and how you
+                What would you like to change? Give {agent} a goal and how you
                 will know it works.
               </div>
             )}
-            <Messages messages={task.messages} label="Coding conversation" demo={!desktop} worktreePath={task.worktreePath} openFile={openReference} />
+            <Messages messages={task.messages} label="Coding conversation" demo={!desktop} agent={agent} worktreePath={task.worktreePath} openFile={openReference} />
             {working(task) && (
               <p className="activity" role="status">
                 <LoaderCircle className="spin" size={14} />
-                {statusText[task.status]} — updates appear here.
+                {statusLabel(task.status, agent)} — updates appear here.
               </p>
             )}
           </div>
@@ -433,8 +449,8 @@ function Workspace({
           value={codingDraft}
           change={setCodingDraft}
           disabled={busy}
-          label="Message Codex…"
-          action={desktop ? "Send to Codex" : "Send demo message"}
+          label={`Message ${agent}…`}
+          action={desktop ? `Send to ${agent}` : "Send demo message"}
           submit={() => {
             const text = codingDraft.trim();
             void run(() => api.sendMessage(task.id, text), () => setCodingDraft(current => current.trim() === text ? "" : current));
@@ -444,7 +460,7 @@ function Workspace({
         <span>
           {!desktop
             ? "Demo · nothing executed"
-            : "Local Codex CLI · task worktree"}{" "}
+            : task.repoPath ? `Local ${agent} CLI · task worktree` : `Local ${agent} CLI · scratch folder`}{" "}
           · Reading is not approval
         </span>
         <button
@@ -494,7 +510,7 @@ function ThreadWorkspace({ task, active, update }: { task: Task; active: boolean
 function App() {
   const [state, setState] = useState<AppState>({
     tasks: [],
-    settings: { codexPath: "codex", model: null },
+    settings: { harness: "", executables: {}, model: null },
   });
   const [selected, setSelected] = useState("");
   const [showArchived, setShowArchived] = useState(false);
@@ -672,7 +688,7 @@ function App() {
             />
             {loaded && !visibleTasks.length && (
               <p className="sidebar-empty">
-                {showArchived ? "No archived threads." : "A task gets its own branch, worktree, and conversation."}
+                {showArchived ? "No archived threads." : "Start a conversation with a project or a private scratch folder."}
               </p>
             )}
           </div>
@@ -715,7 +731,7 @@ function App() {
               </h1>}
               <p>
                 Point heffatron2000 at a Git project and start a task with your
-                existing Codex CLI. Come back to a change brief, a conversation
+                existing local agent CLI. Come back to a change brief, a conversation
                 beside the diff, and evidence you can inspect.
               </p>
               <p className="start-shortcut">Press <kbd>⌘ N</kbd> or <kbd>Ctrl N</kbd> to start a task.</p>
@@ -730,6 +746,7 @@ function App() {
         <NewTask
           tasks={state.tasks}
           defaultModel={state.settings.model}
+          defaultHarness={state.settings.harness}
           close={() => setDialog(null)}
           created={(newTask) => {
             update(newTask);
@@ -754,24 +771,31 @@ function App() {
   );
 }
 
+const noProjectValue = "\u0000no-project";
 function NewTask({
   close,
   created,
   tasks,
   defaultModel,
+  defaultHarness,
 }: {
   close: () => void;
   created: (task: Task) => void;
   tasks: Task[];
+  /** Default model for defaultHarness only. */
   defaultModel: string | null;
+  defaultHarness: string;
 }) {
-  const projects = [...new Set(tasks.map(task => task.repoPath))];
-  const recentModels = [...new Set([defaultModel, ...tasks.map(task => task.model)].filter((model): model is string => !!model))];
+  const projects = [...new Set(tasks.map(task => task.repoPath).filter(Boolean))];
+  const { harnesses, error: harnessError } = useHarnesses();
+  const [harness, setHarness] = useState(defaultHarness);
+  const recentModels = [...new Set([harness === defaultHarness ? defaultModel : null, ...tasks.filter(task => task.harness === harness).map(task => task.model)].filter((model): model is string => !!model))];
   const [models, setModels] = useState<ModelOption[]>([]);
   const [modelError, setModelError] = useState("");
   const [loadingModels, setLoadingModels] = useState(true);
   const [modelRefresh, setModelRefresh] = useState(0);
   const [path, setPath] = useState(projects[0] ?? (desktop ? "" : "/demo/my-project"));
+  const [noProject, setNoProject] = useState(false);
   const [branches, setBranches] = useState<ProjectBranch[]>([]);
   const [branchRef, setBranchRef] = useState("");
   const [checkoutMode, setCheckoutMode] = useState<"new" | "reuse">("new");
@@ -779,6 +803,14 @@ function NewTask({
   const [branchError, setBranchError] = useState("");
   const [branchRefresh, setBranchRefresh] = useState(0);
   const [model, setModel] = useState(defaultModel ?? "");
+  useEffect(() => {
+    // Fall back to the first available harness if the saved default is no longer offered.
+    if (harnesses.length && !harnesses.some(item => item.id === harness)) chooseHarness(harnesses[0].id);
+  }, [harnesses]);
+  function chooseHarness(next: string) {
+    setHarness(next);
+    setModel(next === defaultHarness ? defaultModel ?? "" : "");
+  }
   const [prompt, setPrompt] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -787,6 +819,7 @@ function NewTask({
   useEffect(() => {
     let alive = true;
     setBranches([]); setBranchRef(""); setCheckoutMode("new"); setBranchError(""); setLoadingBranches(true);
+    if (noProject) { setLoadingBranches(false); return; }
     const timer = window.setTimeout(() => {
       if (!path.trim()) { setLoadingBranches(false); return; }
       void api.listProjectBranches(path.trim()).then(result => { if (alive) setBranches(result); })
@@ -794,31 +827,34 @@ function NewTask({
         .finally(() => { if (alive) setLoadingBranches(false); });
     }, 250);
     return () => { alive = false; window.clearTimeout(timer); };
-  }, [path, branchRefresh]);
+  }, [path, branchRefresh, noProject]);
   useEffect(() => {
     let alive = true;
-    setLoadingModels(true);
+    setModels([]);
     setModelError("");
-    void api.listModels().then(result => { if (alive) setModels(result); })
+    if (!harness) { setLoadingModels(false); return; }
+    setLoadingModels(true);
+    void api.listModels(harness).then(result => { if (alive) setModels(result); })
       .catch(reason => { if (alive) setModelError(errorText(reason)); })
       .finally(() => { if (alive) setLoadingModels(false); });
     return () => { alive = false; };
-  }, [modelRefresh]);
+  }, [harness, modelRefresh]);
   const modelOptions = [
-    { value: "", label: "CLI default", description: "Use your Codex configuration" },
-    ...models.map(option => ({ value: option.id, label: option.name, description: `${option.description}${option.isDefault ? " · Codex default" : ""}` })),
+    { value: "", label: "CLI default", description: "Use your CLI configuration" },
+    ...models.map(option => ({ value: option.id, label: option.name, description: `${option.description}${option.isDefault ? " · CLI default" : ""}` })),
     ...recentModels.filter(id => !models.some(option => option.id === id)).map(id => ({ value: id, label: id, description: "Previously configured model" })),
   ];
   const chosenBranch = branches.find(branch => branch.ref === branchRef);
   const reuseUnavailable = checkoutMode === "reuse" && !chosenBranch?.checkoutPath;
+  const projectBlocked = !noProject && (!path.trim() || loadingBranches || reuseUnavailable || !!branchError);
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (busy || !prompt.trim() || !path.trim() || loadingBranches || reuseUnavailable || branchError) return;
+    if (busy || !prompt.trim() || projectBlocked) return;
     setBusy(true);
     setError(null);
     try {
       const title = prompt.trim().split(/\r?\n/, 1)[0].slice(0, 64);
-      const task = newTask ?? (await api.createTask(path.trim(), title, model.trim() || null, branchRef ? { branchRef, checkoutMode } : undefined));
+      const task = newTask ?? (await api.createTask(noProject ? "" : path.trim(), title, model.trim() || null, !noProject && branchRef ? { branchRef, checkoutMode } : undefined, harness || undefined));
       setNewTask(task);
       if (prompt.trim() && !promptSent.current) {
         await api.sendMessage(task.id, prompt.trim());
@@ -869,49 +905,38 @@ function NewTask({
               " Your task was created. Retry sending the prompt or open the task below."}
           </div>
         )}
-        <div className="task-prompt-options">
-          <label className="project-choice">Project
-            <div className="row">
-              <input aria-label="Project" list="recent-projects" required value={path} disabled={!!newTask || busy} onChange={event => setPath(event.target.value)} placeholder="Choose a project folder…" />
-              <datalist id="recent-projects">{projects.map(project => <option key={project} value={project} />)}</datalist>
-              {desktop && <button type="button" className="icon" aria-label="Choose project folder" disabled={!!newTask || busy} onClick={() => {
-                setBusy(true);
-                void api.pickProject().then(value => { if (value) setPath(value); }).catch(failure => setError(errorText(failure))).finally(() => setBusy(false));
-              }}><FolderOpen size={16} /></button>}
-            </div>
-          </label>
-          <div className="model-choice">
-            <SearchSelect label="Model" value={model} options={modelOptions} onChange={setModel} disabled={!!newTask || busy} />
-          </div>
-        </div>
-        <div className="task-checkout-options">
-          <SearchSelect label="Branch" value={branchRef} options={[
+        <div className="task-prompt-toolbar">
+          <SearchSelect label="Project" icon={noProject ? <FileText size={14} aria-hidden="true" /> : <Folder size={14} aria-hidden="true" />} value={noProject ? noProjectValue : path.trim()} options={[
+            ...[...new Set([...projects, path.trim()].filter(Boolean))].map(project => ({ value: project, label: project.split(/[\\/]/).filter(Boolean).at(-1) || project, description: project })),
+            { value: noProjectValue, label: "No project", description: "Private scratch folder · no Git branch, reviews or diffs" },
+          ]} onChange={value => { setNoProject(value === noProjectValue); if (value !== noProjectValue) setPath(value); }} disabled={!!newTask || busy} placeholder="Choose project" footer={desktop && <button type="button" className="quiet search-select-action" disabled={!!newTask || busy} onClick={() => {
+            setBusy(true);
+            void api.pickProject().then(value => { if (value) { setPath(value); setNoProject(false); } }).catch(failure => setError(errorText(failure))).finally(() => setBusy(false));
+          }}><FolderOpen size={14} />Choose another folder…</button>} />
+          {!noProject && <SearchSelect label="Branch and checkout" icon={<GitBranch size={14} aria-hidden="true" />} detail={checkoutMode === "reuse" ? "Last checkout" : "New worktree"} value={branchRef} options={[
             { value: "", label: "Current HEAD", description: "Start from the project’s current commit" },
             ...branches.map(branch => ({ value: branch.ref, label: branch.name, description: branch.checkoutPath ? `Existing checkout · ${branch.checkoutPath}` : branch.ref.startsWith("refs/remotes/") ? "Remote-tracking branch · available locally" : "Local branch · no existing checkout" })),
-          ]} onChange={value => { setBranchRef(value); setCheckoutMode("new"); }} disabled={!!newTask || busy || loadingBranches || !!branchError} />
-          <label className="checkout-choice">Checkout<select aria-label="Checkout" value={checkoutMode} disabled={!!newTask || busy} onChange={event => setCheckoutMode(event.target.value as "new" | "reuse")}>
-            <option value="new">New worktree</option>
-            <option value="reuse" disabled={!chosenBranch?.checkoutPath}>Last checkout on this branch</option>
-          </select></label>
+          ]} onChange={value => { setBranchRef(value); setCheckoutMode("new"); }} disabled={!!newTask || busy || loadingBranches || !!branchError || !path.trim()} placeholder={loadingBranches ? "Reading branches…" : branchError ? "Branches unavailable" : "Search branches…"} footer={<>
+            <div className="checkout-toggle" role="group" aria-label="Checkout">
+              <button type="button" aria-pressed={checkoutMode === "new"} onClick={() => setCheckoutMode("new")}>New worktree</button>
+              <button type="button" aria-pressed={checkoutMode === "reuse"} disabled={!chosenBranch?.checkoutPath} onClick={() => setCheckoutMode("reuse")}>Last checkout</button>
+            </div>
+          </>} />}
+          <span className="toolbar-spacer" />
+          <SearchSelect label="Agent" icon={<Bot size={14} aria-hidden="true" />} value={harness} options={harnesses.map(item => ({ value: item.id, label: item.name }))} onChange={chooseHarness} disabled={!!newTask || busy || !harnesses.length} placeholder={harnessError ? "Agents unavailable" : "Loading agents…"} />
+          <SearchSelect label="Model" icon={<Cpu size={14} aria-hidden="true" />} value={model} options={modelOptions} onChange={setModel} disabled={!!newTask || busy} />
           <button
-            className="primary"
-            disabled={busy || !path.trim() || !prompt.trim() || loadingBranches || !!branchError || reuseUnavailable}
+            className="primary task-send"
+            aria-label={newTask ? "Retry prompt" : desktop ? "Start task" : "Start demo task"}
+            title={newTask ? "Retry prompt" : "Start task"}
+            disabled={busy || !prompt.trim() || projectBlocked}
             type="submit"
           >
-            {busy ? (
-              <LoaderCircle className="spin" size={14} />
-            ) : (
-              <Send size={14} />
-            )}
-            {newTask
-              ? "Retry prompt"
-              : desktop
-                ? "Start task"
-                : "Start demo task"}
+            {busy ? <LoaderCircle className="spin" size={15} /> : <ArrowUp size={15} />}
           </button>
         </div>
-        {loadingBranches ? <p className="caption" role="status">Reading local branches…</p> : branchError ? <div className="model-load-error" role="alert"><span>Could not read branches: {branchError}</span><button type="button" className="text-button" onClick={() => setBranchRefresh(value => value + 1)}>Retry branches</button></div> : <p className="caption checkout-description">{checkoutMode === "reuse" ? `Use ${chosenBranch?.checkoutPath ?? "an existing checkout"} directly. Its uncommitted edits stay in place and the agent can change them.` : `Create an isolated task branch based on ${chosenBranch?.name ?? "current HEAD"}. Uncommitted edits are not copied.`}</p>}
-        {loadingModels && <p className="caption" role="status">Loading models from Codex…</p>}
+        {branchError && !noProject && <div className="model-load-error" role="alert"><span>Could not read branches: {branchError}</span><button type="button" className="text-button" onClick={() => setBranchRefresh(value => value + 1)}>Retry branches</button></div>}
+        {harnessError && <div className="model-load-error" role="alert"><span>Could not list agents: {harnessError}</span></div>}
         {modelError && <div className="model-load-error" role="status"><span>Could not load models: {modelError}. CLI default and previously configured choices remain available.</span><button type="button" className="text-button" onClick={() => setModelRefresh(value => value + 1)}>Retry models</button></div>}
         <div className="task-prompt-footnote">
           {!desktop && <span>Browser demo · no model or local files connected</span>}
@@ -935,13 +960,23 @@ function SettingsPanel({
   sidebarRight: boolean;
   setSidebarRight: (right: boolean) => void;
 }) {
-  const [path, setPath] = useState(settings.codexPath);
+  const { harnesses, error: harnessError } = useHarnesses();
+  const [harness, setHarness] = useState(settings.harness);
+  const [executables, setExecutables] = useState<Record<string, string>>(settings.executables);
   const [model, setModel] = useState(settings.model ?? "");
   const [diagnostics, setDiagnostics] = useState<Diagnostics | null>(null);
   const [checking, setChecking] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
+  useEffect(() => {
+    if (harnesses.length && !harnesses.some(item => item.id === harness)) chooseHarness(harnesses[0].id);
+  }, [harnesses]);
+  function chooseHarness(next: string) {
+    setHarness(next);
+    // The saved default model belongs to the saved default harness only.
+    setModel(next === settings.harness ? settings.model ?? "" : "");
+  }
   const check = useCallback(async () => {
     setChecking(true);
     try {
@@ -962,7 +997,7 @@ function SettingsPanel({
         <label>Sidebar position<select aria-label="Sidebar position" value={sidebarRight ? "right" : "left"} onChange={event => setSidebarRight(event.target.value === "right")}><option value="left">Left</option><option value="right">Right</option></select></label>
       </section>
       <p className="muted">
-        heffatron2000 uses the Codex CLI already installed on your machine. No API key
+        heffatron2000 uses the agent CLIs already installed on your machine. No API key
         or hosted runner is added here.
       </p>
       <form
@@ -972,11 +1007,13 @@ function SettingsPanel({
           setSaving(true);
           setError(null);
           setNotice("");
-          const next = { codexPath: path.trim(), model: model.trim() || null };
+          const paths = Object.fromEntries(Object.entries(executables).map(([id, value]) => [id, value.trim()] as const).filter(([, value]) => value));
+          const next: Settings = { harness, executables: paths, model: model.trim() || null };
           void api
             .saveSettings(next)
             .then(async () => {
               saved(next);
+              setExecutables(paths);
               setNotice(
                 desktop
                   ? "Settings saved."
@@ -989,20 +1026,28 @@ function SettingsPanel({
         }}
       >
         <label>
-          Codex executable
-          <input
-            autoFocus
-            required
-            value={path}
-            onChange={(event) => setPath(event.target.value)}
-            placeholder="codex"
-          />
-          <span className="caption">
-            Use an absolute path if your desktop app cannot find Codex on PATH.
-          </span>
+          Default agent
+          <select value={harness} onChange={event => chooseHarness(event.target.value)} disabled={!harnesses.length}>
+            {!harnesses.length && <option value={harness}>{harnessError ? "Agents unavailable" : "Loading agents…"}</option>}
+            {harnesses.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+          </select>
+          {harnessError && <span className="caption warning-text">Could not list agents: {harnessError}</span>}
         </label>
+        {harnesses.map(item => (
+          <label key={item.id}>
+            {item.name} executable <span className="muted">(optional)</span>
+            <input
+              value={executables[item.id] ?? ""}
+              onChange={(event) => setExecutables(current => ({ ...current, [item.id]: event.target.value }))}
+              placeholder={item.defaultExecutable}
+            />
+          </label>
+        ))}
+        {harnesses.length > 0 && <span className="caption">
+          Leave empty to find the CLI on PATH. Use an absolute path if your desktop app cannot find it.
+        </span>}
         <label>
-          Default model for new tasks <span className="muted">(optional)</span>
+          Default model for {harnessName(harnesses, harness)} <span className="muted">(optional)</span>
           <input
             value={model}
             onChange={(event) => setModel(event.target.value)}
@@ -1010,7 +1055,7 @@ function SettingsPanel({
           />
         </label>
         <div className="row">
-          <button className="primary" disabled={saving || !path.trim()}>
+          <button className="primary" disabled={saving || !harness}>
             {saving ? "Saving…" : "Save settings"}
           </button>
           <span className="caption" role="status">
@@ -1044,50 +1089,47 @@ function SettingsPanel({
               <dd>{diagnostics.platform}</dd>
               <dt>Git</dt>
               <dd>{diagnostics.gitVersion ?? "Not found / unavailable"}</dd>
-              <dt>Codex</dt>
-              <dd>{diagnostics.codexVersion ?? "Not found / unavailable"}</dd>
-              <dt>Authentication</dt>
-              <dd>
-                {diagnostics.authenticated === true ? (
-                  <>
-                    <Check size={13} />
-                    Signed in {diagnostics.accountLabel}
-                  </>
-                ) : diagnostics.authenticated === false ? (
-                  "Not signed in"
-                ) : (
-                  "Could not verify"
-                )}
-              </dd>
             </dl>
             {diagnostics.error && (
               <p className="warning-text">{diagnostics.error}</p>
             )}
-            {desktop && (
+            {desktop && !diagnostics.gitVersion && (
               <div className="setup-help">
-                {!diagnostics.gitVersion && (
-                  <p>
-                    Install Git, then reopen heffatron2000 so the desktop app picks up
-                    your PATH.
-                  </p>
-                )}
-                {!diagnostics.codexVersion && (
-                  <p>
-                    Install Codex CLI with{" "}
-                    <code>npm install -g @openai/codex@0.172.0</code>, or enter
-                    the full path to your existing executable above. Save, then
-                    check again.
-                  </p>
-                )}
-                {diagnostics.authenticated !== true && (
-                  <p>
-                    In your machine’s terminal, run{" "}
-                    <code>{path || "codex"} login</code> and finish signing in.
-                    Then check again. heffatron2000 never asks for your password.
-                  </p>
-                )}
+                <p>
+                  Install Git, then reopen heffatron2000 so the desktop app picks up
+                  your PATH.
+                </p>
               </div>
             )}
+            {diagnostics.harnesses.map(item => {
+              const hint = harnesses.find(info => info.id === item.id)?.setupHint;
+              return (
+                <section className="harness-diagnostics" key={item.id} aria-label={`${item.name} diagnostics`}>
+                  <h4>{item.name}</h4>
+                  <dl>
+                    <dt>Version</dt>
+                    <dd>{item.version ?? "Not found / unavailable"}</dd>
+                    <dt>Authentication</dt>
+                    <dd>
+                      {item.authenticated === true ? (
+                        <>
+                          <Check size={13} />
+                          Signed in {item.accountLabel}
+                        </>
+                      ) : item.authenticated === false ? (
+                        "Not signed in"
+                      ) : (
+                        "Could not verify"
+                      )}
+                    </dd>
+                  </dl>
+                  {item.error && <p className="warning-text">{item.error}</p>}
+                  {(item.error || !item.version) && hint && (
+                    <div className="setup-help"><p>{hint}</p></div>
+                  )}
+                </section>
+              );
+            })}
           </>
         )}
       </section>

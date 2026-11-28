@@ -20,10 +20,11 @@ describe("desktop bridge contract", () => {
     expect(api).toBe(desktopApi);
   });
   it("maps every method to the specified command and argument names", async () => {
-    const settings = { codexPath: "C:\\tools\\codex.cmd", model: null };
+    const settings = { harness: "harness-a", executables: { "harness-a": "C:\\tools\\agent.cmd" }, model: null };
     await api.getState();
     await api.diagnostics();
-    await api.listModels();
+    await api.listHarnesses();
+    await api.listModels("harness-a");
     await api.pickProject();
     await api.saveSettings(settings);
     await api.listProjectBranches("/repo");
@@ -47,7 +48,8 @@ describe("desktop bridge contract", () => {
     expect(mocks.invoke.mock.calls).toEqual([
       ["get_state"],
       ["diagnostics"],
-      ["list_models"],
+      ["list_harnesses"],
+      ["list_models", { harness: "harness-a" }],
       ["pick_project"],
       ["save_settings", { settings }],
       ["list_project_branches", { repoPath: "/repo" }],
@@ -76,9 +78,25 @@ describe("desktop bridge contract", () => {
   it("returns discovered models unchanged and propagates discovery errors", async () => {
     const models = [{ id: "provider/selectable-slug", name: "CLI model", description: "From the CLI", isDefault: true }];
     mocks.invoke.mockResolvedValueOnce(models);
-    expect(await api.listModels()).toEqual(models);
-    mocks.invoke.mockRejectedValueOnce(new Error("Codex model/list failed"));
-    await expect(api.listModels()).rejects.toThrow("Codex model/list failed");
+    expect(await api.listModels("harness-a")).toEqual(models);
+    mocks.invoke.mockRejectedValueOnce(new Error("model/list failed"));
+    await expect(api.listModels("harness-a")).rejects.toThrow("model/list failed");
+  });
+  it("returns the backend harness list unchanged and passes the harness to models and task creation", async () => {
+    const harnesses = [{ id: "harness-b", name: "Agent B", defaultExecutable: "agent-b", setupHint: "Install agent B." }];
+    mocks.invoke.mockResolvedValueOnce(harnesses);
+    expect(await api.listHarnesses()).toEqual(harnesses);
+    await api.listModels("harness-b");
+    await api.createTask("/repo", "With harness", "m", undefined, "harness-b");
+    await api.createTask("/repo", "Both", null, { branchRef: "refs/heads/topic", checkoutMode: "new" }, "harness-b");
+    await api.createTask("/repo", "Empty harness", null, undefined, "");
+    expect(mocks.invoke.mock.calls).toEqual([
+      ["list_harnesses"],
+      ["list_models", { harness: "harness-b" }],
+      ["create_task", { repoPath: "/repo", title: "With harness", model: "m", harness: "harness-b" }],
+      ["create_task", { repoPath: "/repo", title: "Both", model: null, options: { branchRef: "refs/heads/topic", checkoutMode: "new" }, harness: "harness-b" }],
+      ["create_task", { repoPath: "/repo", title: "Empty harness", model: null }],
+    ]);
   });
   it("passes task model choices without changing global settings", async () => {
     await api.createTask("/repo", "First", "custom/model-a");
@@ -132,12 +150,13 @@ describe("desktop bridge contract", () => {
 describe("simulated discovery and transcript fixtures", () => {
   beforeEach(() => vi.clearAllMocks());
   it("labels demo models as simulated and never queries the native CLI", async () => {
-    const models = await demoApi.listModels();
+    const [harness] = await demoApi.listHarnesses();
+    const models = await demoApi.listModels(harness.id);
     expect(models).toHaveLength(2);
     expect(models.every(model => model.id.startsWith("demo/") && model.name.includes("Simulated"))).toBe(true);
     expect(models.map(model => model.isDefault)).toEqual([true, false]);
     models[0].name = "Mutated by caller";
-    expect((await demoApi.listModels())[0].name).toBe("Simulated default model");
+    expect((await demoApi.listModels(harness.id))[0].name).toBe("Simulated default model");
     expect(mocks.invoke).not.toHaveBeenCalled();
   });
   it("provides separate simulated consecutive and single tool groups", () => {

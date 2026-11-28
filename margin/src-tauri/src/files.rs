@@ -67,8 +67,8 @@ fn with_input(root: &Path, args: &[&str], input: &[u8]) -> Result<Output, String
     })
 }
 
-/// List just one directory. Git ignore rules, including negations, are honored;
-/// tracked files remain visible even if a later ignore rule matches them.
+/// List just one directory, including project-free scratch folders.
+/// In Git checkouts, ignore rules are honored while tracked files remain visible.
 pub fn list(root: &Path, path: &str) -> Result<Vec<FileEntry>, String> {
     let (full, relative) = resolve(root, path)?;
     if !full.is_dir() {
@@ -102,7 +102,7 @@ pub fn list(root: &Path, path: &str) -> Result<Vec<FileEntry>, String> {
             directory: kind.is_dir(),
         });
     }
-    if !input.is_empty() {
+    if !input.is_empty() && root.join(".git").exists() {
         let ignored = with_input(root, &["check-ignore", "--stdin", "-z"], &input)?;
         let ignored: HashSet<&[u8]> = ignored.stdout.split(|b| *b == 0).collect();
         entries.retain(|entry| !ignored.contains(entry.path.as_bytes()));

@@ -8,10 +8,14 @@ export interface Snapshot { id: string; createdAt: string; fingerprint: string; 
 export interface Evidence { id: string; command: string; cwd: string; exitCode: number | null; output: string; startedAt: string; finishedAt: string | null; snapshotId: string | null; stale: boolean }
 export interface StepConversation { snapshotId: string; stepId: string; messages: Message[] }
 export interface Approval { id: string; method: string; command: string; cwd: string; reason: string; details: string }
-export interface Task { id: string; title: string; archived: boolean; model?: string | null; repoPath: string; worktreePath: string; branch: string; threadId: string | null; status: TaskStatus; messages: Message[]; snapshots: Snapshot[]; conversations: StepConversation[]; evidence: Evidence[]; approvals: Approval[]; error: string | null; createdAt: string }
-export interface Settings { codexPath: string; model: string | null }
+export interface Task { id: string; title: string; archived: boolean; model?: string | null; harness: string; repoPath: string; worktreePath: string; branch: string; threadId: string | null; status: TaskStatus; messages: Message[]; snapshots: Snapshot[]; conversations: StepConversation[]; evidence: Evidence[]; approvals: Approval[]; error: string | null; createdAt: string }
+/** A local agent CLI the backend can drive. The frontend treats ids as opaque. */
+export interface HarnessInfo { id: string; name: string; defaultExecutable: string; setupHint: string }
+/** harness is the default for new threads; executables maps harness id to a path (missing key = defaultExecutable); model applies to the default harness. */
+export interface Settings { harness: string; executables: Record<string, string>; model: string | null }
 export interface AppState { tasks: Task[]; settings: Settings }
-export interface Diagnostics { gitVersion: string | null; codexVersion: string | null; authenticated: boolean | null; accountLabel: string | null; platform: string; error: string | null }
+export interface HarnessDiagnostics { id: string; name: string; version: string | null; authenticated: boolean | null; accountLabel: string | null; error: string | null }
+export interface Diagnostics { gitVersion: string | null; platform: string; error: string | null; harnesses: HarnessDiagnostics[] }
 export interface Branch { name: string; ref: string }
 export interface ProjectBranch extends Branch { checkoutPath: string | null }
 export interface CreateTaskOptions { branchRef: string; checkoutMode: 'new' | 'reuse' }
@@ -24,11 +28,12 @@ export interface TerminalEvent { sessionId: string; data: number[]; exited: bool
 export interface MarginApi {
   getState(): Promise<AppState>;
   diagnostics(): Promise<Diagnostics>;
-  listModels(): Promise<ModelOption[]>;
+  listHarnesses(): Promise<HarnessInfo[]>;
+  listModels(harness: string): Promise<ModelOption[]>;
   pickProject(): Promise<string | null>;
   saveSettings(settings: Settings): Promise<void>;
   listProjectBranches(repoPath: string): Promise<ProjectBranch[]>;
-  createTask(repoPath: string, title: string, model?: string | null, options?: CreateTaskOptions): Promise<Task>;
+  createTask(repoPath: string, title: string, model?: string | null, options?: CreateTaskOptions, harness?: string): Promise<Task>;
   setTaskArchived(taskId: string, archived: boolean): Promise<Task>;
   sendMessage(taskId: string, text: string): Promise<void>;
   captureReview(taskId: string): Promise<void>;

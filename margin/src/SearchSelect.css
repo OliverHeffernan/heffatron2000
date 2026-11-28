@@ -80,3 +80,23 @@
 .search-select-empty { color: var(--muted, #a1a398); }
 .search-select-description { font-size: 11px; }
 .search-select-empty { padding: 9px 8px; }
+.search-select.compact { flex-direction: row; min-width: 0; }
+.search-select.compact .search-select-trigger {
+  justify-content: flex-start;
+  gap: 7px;
+  min-height: 30px;
+  padding: 5px 8px;
+  border-color: transparent;
+  color: var(--muted, #a1a398);
+  font-size: 12px;
+}
+.search-select.compact .search-select-trigger[aria-expanded="true"] { background: var(--hover, #272925); color: var(--fg, #e9e7df); }
+.search-select.compact .search-select-trigger > svg:last-child { color: var(--faint, #767a70); }
+.search-select-detail { flex-shrink: 0; color: var(--faint, #767a70); font-size: 10px; }
+.search-select-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 4px 3px;
+  border-top: 1px solid var(--border, #33362e);
+}
