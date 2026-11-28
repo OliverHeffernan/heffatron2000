@@ -20,7 +20,8 @@ import {
   Square,
   X,
 } from "lucide-react";
-import { api, desktop } from "./api";
+import { api, desktop, loadShortcutMap } from "./api";
+import { matchesShortcut, type ShortcutMap } from "./shortcuts";
 import { resetDemo, type DemoExample } from "./demo";
 import { EvidencePanel } from "./EvidencePanel";
 import { TaskList, working } from "./TaskList";
@@ -144,6 +145,7 @@ function Composer({
   disabled,
   label,
   action,
+  sendShortcut = "enter",
 }: {
   value: string;
   change: (value: string) => void;
@@ -151,6 +153,7 @@ function Composer({
   disabled: boolean;
   label: string;
   action: string;
+  sendShortcut?: string;
 }) {
   const inputId = React.useId();
   return (
@@ -170,7 +173,7 @@ function Composer({
         value={value}
         onChange={(event) => change(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+          if (matchesShortcut(event.nativeEvent, sendShortcut) && !event.nativeEvent.isComposing) {
             event.preventDefault();
             if (!event.repeat && !disabled && value.trim()) submit();
           }
@@ -197,12 +200,14 @@ function Workspace({
   tab,
   setTab,
   openReference,
+  shortcuts,
 }: {
   task: Task;
   update: (task: Task) => void;
   tab: Widget;
   setTab: (widget: Widget) => void;
   openReference: (reference: FileReference) => void;
+  shortcuts?: ShortcutMap;
 }) {
   const agent = useHarnessName(task.harness);
   const [codingDraft, setCodingDraft] = useState("");
@@ -452,6 +457,7 @@ function Workspace({
           disabled={busy}
           label={`Message ${agent}…`}
           action={desktop ? `Send to ${agent}` : "Send demo message"}
+          sendShortcut={shortcuts?.prompt_send}
           submit={() => {
             const text = codingDraft.trim();
             void run(() => api.sendMessage(task.id, text), () => setCodingDraft(current => current.trim() === text ? "" : current));
@@ -486,11 +492,11 @@ function Limitations({ snapshot }: { snapshot: Snapshot }) {
   ) : null;
 }
 
-function ThreadWorkspace({ task, active, update }: { task: Task; active: boolean; update: (task: Task) => void }) {
+function ThreadWorkspace({ task, active, update, mode, setMode, shortcuts }: { task: Task; active: boolean; update: (task: Task) => void; mode: string; setMode: (mode: string) => void; shortcuts?: ShortcutMap }) {
   const [visited, setVisited] = useState(active);
   useEffect(() => { if (active) setVisited(true); }, [active]);
   return <div className="thread-workspace" hidden={!active}>
-    {(visited || active) && <PaneLayout taskId={task.id} active={active} render={(widget, change, _id, file, openFile) =>
+    {(visited || active) && <PaneLayout taskId={task.id} active={active} mode={mode} setMode={setMode} shortcuts={shortcuts} render={(widget, change, _id, file, openFile) =>
       <>
         {!["conversation", "brief", "evidence"].includes(widget) && (task.approvals.length > 0 || task.error || task.status === "error") && (
           <button className="widget-attention" onClick={() => change("conversation")}>
@@ -498,7 +504,7 @@ function ThreadWorkspace({ task, active, update }: { task: Task; active: boolean
           </button>
         )}
         {["conversation", "brief", "evidence"].includes(widget) && <div className="review-widget">
-          <Workspace task={task} update={update} tab={widget} setTab={change} openReference={openFile} />
+          <Workspace task={task} update={update} tab={widget} setTab={change} openReference={openFile} shortcuts={shortcuts} />
         </div>}
         {widget === "terminal" && <Suspense fallback={<p className="caption">Loading terminal…</p>}><TerminalPane taskId={task.id} file={file} /></Suspense>}
         {widget === "diff" && <FullDiffPane task={task} />}
@@ -514,6 +520,8 @@ function App() {
     settings: { harness: "", executables: {}, model: null },
   });
   const [selected, setSelected] = useState("");
+  const [navMode, setNavMode] = useState("off");
+  const [shortcuts, setShortcuts] = useState<ShortcutMap>();
   const [showArchived, setShowArchived] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -580,6 +588,32 @@ function App() {
   // Sub-threads live inside their parent's chat, never in the sidebar.
   const threads = state.tasks.filter(item => !item.parentId);
   const visibleTasks = threads.filter(item => Boolean(item.archived) === showArchived);
+  useEffect(() => { void loadShortcutMap().then(setShortcuts).catch(failure => setError(`Could not load shortcuts.lua: ${errorText(failure)}`)); }, []);
+  useEffect(() => {
+    if (!shortcuts || !loaded || dialog) return;
+    const keydown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || document.querySelector('dialog[open]')) return;
+      const target = event.target instanceof Element ? event.target : null;
+      const typing = !!target?.closest('input, textarea, select, [contenteditable="true"]');
+      const match = (name: keyof ShortcutMap) => matchesShortcut(event, shortcuts[name]);
+      if (navMode === "off") {
+        if (!typing && match("activate")) { event.preventDefault(); event.stopPropagation(); setNavMode("threads"); document.querySelector<HTMLElement>(`[aria-current="page"]`)?.focus(); }
+        return;
+      }
+      if (navMode === "threads") {
+        if (match("back")) { event.preventDefault(); event.stopPropagation(); setNavMode("off"); return; }
+        const index = visibleTasks.findIndex(item => item.id === selected);
+        if (match("next_thread") || match("previous_thread")) {
+          event.preventDefault(); event.stopPropagation();
+          const delta = match("next_thread") ? 1 : -1;
+          const next = visibleTasks[Math.max(0, Math.min(visibleTasks.length - 1, index + delta))];
+          if (next) { setSelected(next.id); requestAnimationFrame(() => document.querySelector<HTMLElement>(`[aria-current="page"]`)?.focus()); }
+        } else if (match("enter") && selected) { event.preventDefault(); event.stopPropagation(); setNavMode("panes"); }
+      }
+    };
+    document.addEventListener("keydown", keydown, true);
+    return () => document.removeEventListener("keydown", keydown, true);
+  }, [shortcuts, loaded, dialog, navMode, visibleTasks, selected]);
   useEffect(() => {
     if (loaded && !visibleTasks.some(item => item.id === selected)) setSelected(visibleTasks[0]?.id ?? "");
   }, [loaded, state.tasks, showArchived, selected]);
@@ -723,7 +757,7 @@ function App() {
             </div>
           ) : <>
             {threads.map((item) => (
-              <ThreadWorkspace key={item.id} task={item} active={item.id === selected} update={update} />
+              <ThreadWorkspace key={item.id} task={item} active={item.id === selected} update={update} mode={navMode} setMode={setNavMode} shortcuts={shortcuts} />
             ))}
             {!visibleTasks.length && (
             <div className="welcome empty">

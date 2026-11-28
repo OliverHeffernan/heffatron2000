@@ -7,7 +7,17 @@ use margin_core::{
     terminal::Terminals,
 };
 use std::sync::Arc;
-use tauri::{Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+#[tauri::command]
+fn load_shortcuts(app: AppHandle) -> Result<String, String> {
+    let path = app.path().app_config_dir().map_err(|e| e.to_string())?.join("shortcuts.lua");
+    if !path.exists() {
+        std::fs::create_dir_all(path.parent().ok_or("Invalid config path")?).map_err(|e| e.to_string())?;
+        std::fs::write(&path, include_str!("../../shortcuts.lua")).map_err(|e| e.to_string())?;
+    }
+    std::fs::read_to_string(path).map_err(|e| e.to_string())
+}
 
 #[tauri::command]
 fn get_state(service: State<'_, Arc<Service>>) -> Result<AppState, String> {
@@ -236,7 +246,7 @@ fn main() {
             app.manage(Terminals::new(move |event| { let _ = handle.emit("margin://terminal", event); }));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, set_task_archived, diagnostics, list_harnesses, list_models, pick_project, save_settings, create_task, list_project_branches, send_message, capture_review, interrupt, approve, refresh_task, list_files, list_branches, compare_branch, open_terminal, write_terminal, resize_terminal, close_terminal])
+        .invoke_handler(tauri::generate_handler![get_state, load_shortcuts, set_task_archived, diagnostics, list_harnesses, list_models, pick_project, save_settings, create_task, list_project_branches, send_message, capture_review, interrupt, approve, refresh_task, list_files, list_branches, compare_branch, open_terminal, write_terminal, resize_terminal, close_terminal])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let service = window.state::<Arc<Service>>();

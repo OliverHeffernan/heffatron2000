@@ -2,6 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { AppState, Branch, Diagnostics, FileEntry, HarnessInfo, MarginApi, ModelOption, ProjectBranch, Snapshot, Task, TerminalEvent } from "./types";
 import { demoApi } from "./demo";
+import { defaultShortcuts, parseShortcuts, type ShortcutMap } from "./shortcuts";
 
 export const desktop = isTauri();
 export const desktopApi: MarginApi = {
@@ -33,3 +34,8 @@ export const desktopApi: MarginApi = {
     listen<Task>("margin://task", (event) => listener(event.payload)),
 };
 export const api = desktop ? desktopApi : demoApi;
+
+export async function loadShortcutMap(): Promise<ShortcutMap> {
+  if (!desktop) return defaultShortcuts;
+  return parseShortcuts(await invoke<string>("load_shortcuts"));
+}

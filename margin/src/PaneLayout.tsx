@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from "react";
 import { Braces, File, FileCode2, FileImage, FileJson2, FileText, FolderTree, GitCompareArrows, MessageSquare, PanelTopClose, Plus, ShieldCheck, Terminal, type LucideIcon } from "lucide-react";
 import type { FileReference } from "./fileReferences";
+import { matchesShortcut } from "./shortcuts";
 import "./PaneLayout.css";
 
 export type Widget = "conversation" | "brief" | "evidence" | "diff" | "terminal" | "explorer";
@@ -186,6 +187,16 @@ export function movePane(root: Layout, sourceId: string, targetId: string): Layo
   }
   return root ? swap(root) : null;
 }
+export function splitPane(root: Layout, paneId: string, edge: SplitEdge, id = crypto.randomUUID()): Layout {
+  const empty = tab("empty");
+  return replacePane(root, paneId, current => {
+    if (!("tabs" in current)) return current;
+    const added: Pane = { id, tabs: [empty], activeTab: empty.id };
+    const before = edge === "left" || edge === "top";
+    return { id: crypto.randomUUID(), axis: edge === "left" || edge === "right" ? "horizontal" : "vertical", ratio: .5,
+      first: before ? added : current, second: before ? current : added };
+  });
+}
 
 type Region = { node: LayoutNode; x: number; y: number; width: number; height: number };
 export function layoutRegions(node: Layout, x = 0, y = 0, width = 100, height = 100): Region[] {
@@ -204,7 +215,7 @@ const position = ({ x, y, width, height }: Region, body = false): CSSProperties 
 });
 type Drag = { kind: "tab" | "pane"; id: string };
 
-export function PaneLayout({ taskId, render, active = true }: { taskId: string; active?: boolean; render: (widget: Widget, change: (widget: Widget) => void, id: string, file: FileReference | undefined, openFile: (reference: FileReference) => void) => ReactNode }) {
+export function PaneLayout({ taskId, render, active = true, mode = "off", setMode = () => {}, shortcuts }: { taskId: string; active?: boolean; mode?: string; setMode?: (mode: string) => void; shortcuts?: import("./shortcuts").ShortcutMap; render: (widget: Widget, change: (widget: Widget) => void, id: string, file: FileReference | undefined, openFile: (reference: FileReference) => void) => ReactNode }) {
   const surface = useRef<HTMLDivElement>(null);
   const dragging = useRef<Drag | null>(null);
   const menuElement = useRef<HTMLDivElement>(null);
@@ -224,6 +235,84 @@ export function PaneLayout({ taskId, render, active = true }: { taskId: string; 
   const panes = regions.filter((region): region is Region & { node: Pane } => "tabs" in region.node);
   const [focusedId, setFocusedId] = useState(panes[0]?.node.id);
   const focused = panes.some(({ node }) => node.id === focusedId) ? focusedId : panes[0]?.node.id;
+  useEffect(() => {
+    if (!active || !shortcuts) return;
+    const keydown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || !shortcutsEnabled() || menu) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest('[role="menu"], [role="listbox"]')) return;
+      const match = (name: import("./shortcuts").ShortcutName) => matchesShortcut(event, shortcuts[name]);
+      if (mode === "panes") {
+        const directions = [
+          ["pane_left", "move_pane_left", "split_left", "left"], ["pane_down", "move_pane_down", "split_down", "bottom"],
+          ["pane_up", "move_pane_up", "split_up", "top"], ["pane_right", "move_pane_right", "split_right", "right"],
+        ] as const;
+        const direction = directions.find(([focus, move, split]) => match(focus) || match(move) || match(split));
+        if (direction && focused) {
+          event.preventDefault(); event.stopPropagation();
+          const [focus, move, split, edge] = direction;
+          if (match(split)) {
+            const newPaneId = crypto.randomUUID();
+            restoreFocus.current = { paneId: newPaneId };
+            setFocusedId(newPaneId);
+            setLayout(previous => splitPane(previous, focused, edge, newPaneId));
+          }
+          else if (match(move)) {
+            const region = panes.find(item => item.node.id === focused)!;
+            const cx = region.x + region.width / 2, cy = region.y + region.height / 2;
+            const candidates = panes.filter(item => item.node.id !== focused && (edge === "left" ? item.x + item.width / 2 < cx : edge === "right" ? item.x + item.width / 2 > cx : edge === "top" ? item.y + item.height / 2 < cy : item.y + item.height / 2 > cy));
+            const targetPane = candidates.sort((a,b) => Math.hypot(a.x+a.width/2-cx,a.y+a.height/2-cy)-Math.hypot(b.x+b.width/2-cx,b.y+b.height/2-cy))[0]?.node;
+            const selected = panes.find(item => item.node.id === focused)?.node;
+            if (targetPane && selected?.activeTab) {
+              restoreFocus.current = { paneId: targetPane.id, tabId: selected.activeTab };
+              setFocusedId(targetPane.id);
+              setLayout(previous => moveTab(previous, selected.activeTab!, targetPane.id));
+            }
+          } else {
+            const region = panes.find(item => item.node.id === focused)!;
+            const cx = region.x + region.width / 2, cy = region.y + region.height / 2;
+            const candidates = panes.filter(item => item.node.id !== focused && (edge === "left" ? item.x + item.width / 2 < cx : edge === "right" ? item.x + item.width / 2 > cx : edge === "top" ? item.y + item.height / 2 < cy : item.y + item.height / 2 > cy));
+            const next = candidates.sort((a,b) => Math.hypot(a.x+a.width/2-cx,a.y+a.height/2-cy)-Math.hypot(b.x+b.width/2-cx,b.y+b.height/2-cy))[0]?.node;
+            if (next) { setFocusedId(next.id); document.getElementById(`tab-${next.activeTab}`)?.focus(); }
+          }
+        } else if (match("previous_tab") || match("next_tab")) {
+          const pane = panes.find(item => item.node.id === focused)?.node;
+          if (pane) {
+            event.preventDefault(); event.stopPropagation();
+            const current = pane.tabs.findIndex(item => item.id === pane.activeTab);
+            const delta = match("previous_tab") ? -1 : 1;
+            const next = pane.tabs[(current + delta + pane.tabs.length) % pane.tabs.length];
+            if (next) { setLayout(previous => replacePane(previous, pane.id, node => "tabs" in node ? { ...node, activeTab: next.id } : node)); document.getElementById(`tab-${next.id}`)?.focus(); }
+          }
+        } else if (match("enter")) {
+          const pane = panes.find(item => item.node.id === focused)?.node;
+          const selected = pane?.tabs.find(item => item.id === pane.activeTab);
+          event.preventDefault(); event.stopPropagation();
+          setMode(selected?.widget === "conversation" ? "chat" : selected?.widget ?? "widget");
+        }
+        else if (match("back")) { event.preventDefault(); event.stopPropagation(); setMode("threads"); }
+      } else if (mode === "prompt" && match("back")) {
+        event.preventDefault(); event.stopPropagation(); setMode("chat");
+        requestAnimationFrame(() => surface.current?.querySelector<HTMLElement>(".messages")?.focus());
+      } else if (mode === "prompt" && match("prompt_send")) {
+        const composer = surface.current?.querySelector<HTMLFormElement>(".composer");
+        if (composer) { event.preventDefault(); event.stopPropagation(); composer.requestSubmit(); }
+      } else if (mode !== "panes" && mode !== "threads" && mode !== "off" && mode !== "prompt" && match("back")) { event.preventDefault(); event.stopPropagation(); setMode("panes"); }
+      else if (mode === "chat" && match("enter")) {
+        const pane = panes.find(item => item.node.id === focused)?.node;
+        const selected = pane?.tabs.find(item => item.id === pane.activeTab);
+        if (selected?.widget === "conversation") {
+          event.preventDefault(); event.stopPropagation(); setMode("prompt");
+          requestAnimationFrame(() => surface.current?.querySelector<HTMLElement>('.composer textarea')?.focus());
+        }
+      } else if (mode === "chat" && (match("chat_down") || match("chat_up"))) {
+        const scroll = surface.current?.querySelector<HTMLElement>(".workspace-scroll");
+        if (scroll) { event.preventDefault(); event.stopPropagation(); scroll.scrollBy({ top: (match("chat_down") ? 1 : -1) * Math.max(80, scroll.clientHeight * .65), behavior: "smooth" }); }
+      }
+    };
+    document.addEventListener("keydown", keydown, true);
+    return () => document.removeEventListener("keydown", keydown, true);
+  }, [active, shortcuts, mode, focused, layout, menu, panes]);
   useEffect(() => {
     try { localStorage.setItem(`margin.layout.${taskId}`, JSON.stringify(layout)); } catch { /* Session layout still works. */ }
   }, [layout, taskId]);
@@ -441,7 +530,7 @@ export function PaneLayout({ taskId, render, active = true }: { taskId: string; 
     width: targetRegion.width / (dropTarget.edge === "left" || dropTarget.edge === "right" ? 2 : 1),
     height: targetRegion.height / (dropTarget.edge === "top" || dropTarget.edge === "bottom" ? 2 : 1),
   } : null;
-  return <div className={`pane-layout tabbed-pane-layout${animating ? " pane-layout-animating" : ""}`}><div className="pane-surface" ref={surface} onDragLeave={event => {
+  return <div className={`pane-layout tabbed-pane-layout${animating ? " pane-layout-animating" : ""}`} data-navigation-mode={active ? mode : undefined}>{active && mode !== "off" && <div className="navigation-mode" role="status">{mode.toUpperCase()} <span>· {mode === "prompt" ? "Enter send · Esc back" : "Enter next · Esc back"}</span></div>}<div className="pane-surface" ref={surface} onDragLeave={event => {
     if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropTarget(null);
   }}>
     {!layout && <div className="pane-workspace-empty"><button aria-label="New tab" onClick={() => addEmpty()}>New tab <kbd>⌘T / Ctrl+T</kbd></button><label>Add widget <select aria-label="Add widget" value="" onChange={event => {

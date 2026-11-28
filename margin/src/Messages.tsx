@@ -100,7 +100,7 @@ export function Messages({ messages, label, demo = false, agent = "Assistant", w
     if (message.role === "tool" && previous?.[0].role === "tool") previous.push(message);
     else groups.push([message]);
   }
-  return <div className="messages" role="log" aria-label={label} aria-live="polite" aria-relevant="additions text">
+  return <div className="messages" role="log" tabIndex={0} aria-label={label} aria-live="polite" aria-relevant="additions text">
     {groups.map(group => group[0].role === "tool" ? <details className="tool-group" key={group[0].id}>
       <summary>{group.length} tool {group.length === 1 ? "call" : "calls"}</summary>
       <div className="tool-calls">{group.map(message => <ToolMessage key={message.id} message={message} />)}</div>
