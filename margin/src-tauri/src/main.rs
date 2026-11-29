@@ -1,13 +1,24 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use margin_core::{
+    cli::{self, ipc},
     config, files,
     model::*,
     service::{Action, Service},
     terminal::Terminals,
 };
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
+
+/// Window requests from `ht2` that the frontend has not taken yet. They queue
+/// here so a request that arrives while the app is starting is not lost.
+#[derive(Default)]
+struct CliInbox(Mutex<Vec<ipc::Request>>);
+
+#[tauri::command]
+fn take_cli_requests(inbox: State<'_, CliInbox>) -> Vec<ipc::Request> {
+    std::mem::take(&mut inbox.0.lock().unwrap())
+}
 
 /// `~/.config/heffatron2000` on every platform, so a config can be shared across machines.
 fn config_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
@@ -206,6 +217,24 @@ async fn close_terminal(
 }
 
 fn main() {
+    if let Some(args) = cli::invocation() {
+        // Release builds use the Windows GUI subsystem, which has no console of its own.
+        #[cfg(windows)]
+        {
+            extern "system" {
+                fn AttachConsole(process: u32) -> i32;
+            }
+            unsafe { AttachConsole(u32::MAX) };
+        }
+        std::process::exit(cli::main(args));
+    }
+    // Installed builds keep `ht2` on PATH; development builds use `--cli install`.
+    #[cfg(not(debug_assertions))]
+    std::thread::spawn(|| {
+        if let Ok(exe) = std::env::current_exe().and_then(std::fs::canonicalize) {
+            let _ = cli::install::install(&exe, false);
+        }
+    });
     let builder = tauri::Builder::default();
     // Tauri's macOS default menu has two native Close items with Cmd+W.
     // Remove only those items so the DOM can close the active widget instead.
@@ -263,12 +292,29 @@ fn main() {
                     }
                 });
             }
+            app.manage(CliInbox::default());
+            let (handle, data_dir, cli_service) = (app.handle().clone(), app.path().app_data_dir()?, service.clone());
+            tauri::async_runtime::spawn(async move {
+                let server = match ipc::Server::bind(&data_dir).await {
+                    Ok(server) => server,
+                    Err(error) => return eprintln!("ht2 requests are unavailable: {error}"),
+                };
+                server.run(cli_service, move |request| {
+                    handle.state::<CliInbox>().0.lock().unwrap().push(request);
+                    let _ = handle.emit("margin://cli", ());
+                    if let Some(window) = handle.get_webview_window("main") {
+                        let _ = window.unminimize();
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                    }
+                }).await;
+            });
             app.manage(service);
             let handle = app.handle().clone();
             app.manage(Terminals::new(move |event| { let _ = handle.emit("margin://terminal", event); }));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, load_config, set_task_archived, list_harnesses, list_models, pick_project, create_task, list_project_branches, send_message, capture_review, interrupt, approve, refresh_task, list_files, list_branches, compare_branch, open_terminal, write_terminal, resize_terminal, close_terminal])
+        .invoke_handler(tauri::generate_handler![get_state, load_config, set_task_archived, list_harnesses, list_models, pick_project, create_task, list_project_branches, send_message, capture_review, interrupt, approve, refresh_task, list_files, list_branches, compare_branch, open_terminal, write_terminal, resize_terminal, close_terminal, take_cli_requests])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let service = window.state::<Arc<Service>>();

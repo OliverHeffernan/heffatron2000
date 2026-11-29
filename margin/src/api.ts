@@ -1,6 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AppState, Branch, FileEntry, HarnessInfo, MarginApi, ModelOption, ProjectBranch, Snapshot, Task, TerminalEvent } from "./types";
+import type { AppState, Branch, CliRequest, FileEntry, HarnessInfo, MarginApi, ModelOption, ProjectBranch, Snapshot, Task, TerminalEvent } from "./types";
 import { demoApi } from "./demo";
 
 export const desktop = isTauri();
@@ -31,4 +31,13 @@ export const desktopApi: MarginApi = {
     listen<Task>("margin://task", (event) => listener(event.payload)),
 };
 export const api = desktop ? desktopApi : demoApi;
+
+/** Delivers `ht2` window requests, including any that arrived before the UI loaded. */
+export async function followCliRequests(listener: (request: CliRequest) => void): Promise<() => void> {
+  if (!desktop) return () => {};
+  const take = () => invoke<CliRequest[]>("take_cli_requests").then(requests => requests.forEach(listener));
+  const unlisten = await listen("margin://cli", () => { void take(); });
+  await take();
+  return unlisten;
+}
 

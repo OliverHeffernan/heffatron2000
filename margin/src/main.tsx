@@ -18,7 +18,7 @@ import {
   Square,
   X,
 } from "lucide-react";
-import { api, desktop } from "./api";
+import { api, desktop, followCliRequests } from "./api";
 import { matchesShortcut, type ShortcutMap } from "./shortcuts";
 import { resetDemo, type DemoExample } from "./demo";
 import { EvidencePanel } from "./EvidencePanel";
@@ -488,11 +488,11 @@ function Limitations({ snapshot }: { snapshot: Snapshot }) {
   ) : null;
 }
 
-function ThreadWorkspace({ task, active, update, mode, setMode, shortcuts }: { task: Task; active: boolean; update: (task: Task) => void; mode: string; setMode: (mode: string) => void; shortcuts?: ShortcutMap }) {
+function ThreadWorkspace({ task, active, update, mode, setMode, shortcuts, openRequest }: { task: Task; active: boolean; update: (task: Task) => void; mode: string; setMode: (mode: string) => void; shortcuts?: ShortcutMap; openRequest?: { file: FileReference; nonce: number } }) {
   const [visited, setVisited] = useState(active);
   useEffect(() => { if (active) setVisited(true); }, [active]);
   return <div className="thread-workspace" hidden={!active}>
-    {(visited || active) && <PaneLayout taskId={task.id} active={active} mode={mode} setMode={setMode} shortcuts={shortcuts} render={(widget, change, _id, file, openFile) =>
+    {(visited || active) && <PaneLayout taskId={task.id} active={active} mode={mode} setMode={setMode} shortcuts={shortcuts} openRequest={openRequest} render={(widget, change, _id, file, openFile) =>
       <>
         {!["conversation", "brief", "evidence"].includes(widget) && (task.approvals.length > 0 || task.error || task.status === "error") && (
           <button className="widget-attention" onClick={() => change("conversation")}>
@@ -523,6 +523,9 @@ function App() {
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dialog, setDialog] = useState<"new" | null>(null);
+  // A popup opened by `ht2`, prefilled with its project and prompt. The key remounts an open popup.
+  const [draft, setDraft] = useState<{ project: string | null; prompt: string; branch: string | null; key: number }>({ project: null, prompt: "", branch: null, key: 0 });
+  const [fileRequest, setFileRequest] = useState<{ taskId: string; file: FileReference; nonce: number } | null>(null);
   const [demoExample, setDemoExample] = useState<DemoExample>("review");
   const [boot, setBoot] = useState(0);
   const update = useCallback(
@@ -578,6 +581,30 @@ function App() {
       unlisten?.();
     };
   }, [update, boot]);
+  useEffect(() => {
+    if (!loaded) return;
+    let unlisten: (() => void) | undefined;
+    let alive = true;
+    void followCliRequests(request => {
+      if (request.command === "newPrompt") {
+        setDraft(previous => ({ project: request.project, prompt: request.prompt, branch: request.branch, key: previous.key + 1 }));
+        setDialog("new");
+        return;
+      }
+      // The backend validated the thread and file; refresh in case the thread is newer than this list.
+      void api.getState().then(next => {
+        if (!alive) return;
+        setState(next);
+        const target = next.tasks.find(item => item.id === request.taskId);
+        if (!target) return;
+        setDialog(null);
+        setShowArchived(Boolean(target.archived));
+        setSelected(target.id);
+        if (request.file) setFileRequest(previous => ({ taskId: target.id, file: { path: request.file!, ...(request.line ? { line: request.line } : {}) }, nonce: (previous?.nonce ?? 0) + 1 }));
+      }).catch(failure => { if (alive) setError(errorText(failure)); });
+    }).then(stop => { if (alive) unlisten = stop; else stop(); });
+    return () => { alive = false; unlisten?.(); };
+  }, [loaded]);
   const task = state.tasks.find((t) => t.id === selected);
   // Sub-threads live inside their parent's chat, never in the sidebar.
   const threads = state.tasks.filter(item => !item.parentId);
@@ -740,7 +767,7 @@ function App() {
             </div>
           ) : <>
             {threads.map((item) => (
-              <ThreadWorkspace key={item.id} task={item} active={item.id === selected} update={update} mode={navMode} setMode={setNavMode} shortcuts={shortcuts} />
+              <ThreadWorkspace key={item.id} task={item} active={item.id === selected} update={update} mode={navMode} setMode={setNavMode} shortcuts={shortcuts} openRequest={fileRequest?.taskId === item.id ? fileRequest : undefined} />
             ))}
             {!visibleTasks.length && (
             <div className="welcome empty">
@@ -767,11 +794,16 @@ function App() {
       </div>
       {dialog === "new" && (
         <NewTask
+          key={draft.key}
+          initialProject={draft.project}
+          initialPrompt={draft.prompt}
+          initialBranch={draft.branch}
           tasks={state.tasks}
           defaultModel={config ? config.model : state.settings.model}
           defaultHarness={config?.agent ?? state.settings.harness}
-          close={() => setDialog(null)}
+          close={() => { setDialog(null); setDraft(previous => ({ ...previous, project: null, prompt: "", branch: null })); }}
           created={(newTask) => {
+            setDraft(previous => ({ ...previous, project: null, prompt: "", branch: null }));
             update(newTask);
             setShowArchived(false);
             setSelected(newTask.id);
@@ -790,7 +822,15 @@ function NewTask({
   tasks,
   defaultModel,
   defaultHarness,
+  initialProject = null,
+  initialPrompt = "",
+  initialBranch = null,
 }: {
+  /** From `ht2`: "" chooses no project; null uses the most recent project. */
+  initialProject?: string | null;
+  initialPrompt?: string;
+  /** From `ht2`: preselect this branch ref's existing checkout once branches load. */
+  initialBranch?: string | null;
   close: () => void;
   created: (task: Task) => void;
   tasks: Task[];
@@ -806,14 +846,15 @@ function NewTask({
   const [modelError, setModelError] = useState("");
   const [loadingModels, setLoadingModels] = useState(true);
   const [modelRefresh, setModelRefresh] = useState(0);
-  const [path, setPath] = useState(projects[0] ?? (desktop ? "" : "/demo/my-project"));
-  const [noProject, setNoProject] = useState(false);
+  const [path, setPath] = useState(initialProject || (projects[0] ?? (desktop ? "" : "/demo/my-project")));
+  const [noProject, setNoProject] = useState(initialProject === "");
   const [branches, setBranches] = useState<ProjectBranch[]>([]);
   const [branchRef, setBranchRef] = useState("");
   const [checkoutMode, setCheckoutMode] = useState<"new" | "reuse">("new");
   const [loadingBranches, setLoadingBranches] = useState(true);
   const [branchError, setBranchError] = useState("");
   const [branchRefresh, setBranchRefresh] = useState(0);
+  const initialChoice = useRef(initialBranch);
   const [model, setModel] = useState(defaultModel ?? "");
   useEffect(() => {
     // Fall back to the first available harness if the saved default is no longer offered.
@@ -823,7 +864,7 @@ function NewTask({
     setHarness(next);
     setModel(next === defaultHarness ? defaultModel ?? "" : "");
   }
-  const [prompt, setPrompt] = useState("");
+  const [prompt, setPrompt] = useState(initialPrompt);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [newTask, setNewTask] = useState<Task | null>(null);
@@ -834,7 +875,13 @@ function NewTask({
     if (noProject) { setLoadingBranches(false); return; }
     const timer = window.setTimeout(() => {
       if (!path.trim()) { setLoadingBranches(false); return; }
-      void api.listProjectBranches(path.trim()).then(result => { if (alive) setBranches(result); })
+      void api.listProjectBranches(path.trim()).then(result => {
+        if (!alive) return;
+        setBranches(result);
+        const wanted = result.find(branch => branch.ref === initialChoice.current);
+        initialChoice.current = null;
+        if (wanted) { setBranchRef(wanted.ref); setCheckoutMode(wanted.checkoutPath ? "reuse" : "new"); }
+      })
         .catch(reason => { if (alive) setBranchError(errorText(reason)); })
         .finally(() => { if (alive) setLoadingBranches(false); });
     }, 250);

@@ -32,6 +32,13 @@ impl Store {
         }
         Ok(store)
     }
+    /// Reads the history without migrating it or interrupting active tasks, so it
+    /// is safe to use while the app is running.
+    pub fn open_read_only(path: &Path) -> Result<Self, String> {
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| e.to_string())?;
+        Ok(Self { conn })
+    }
     pub fn settings(&self) -> Result<Settings, String> {
         let value: Option<String> = self
             .conn

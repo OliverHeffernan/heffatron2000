@@ -45,7 +45,7 @@ fn size(cols: u16, rows: u16) -> Result<PtySize, String> {
 }
 
 // Accept an explicit search path so missing-editor tests never mutate process env.
-fn find_nvim(path: Option<&std::ffi::OsStr>, cwd: &Path) -> Result<PathBuf, String> {
+pub fn find_nvim(path: Option<&std::ffi::OsStr>, cwd: &Path) -> Result<PathBuf, String> {
     #[cfg(target_os = "macos")]
     let fallbacks = ["/opt/homebrew/bin/nvim", "/usr/local/bin/nvim"];
     #[cfg(not(target_os = "macos"))]

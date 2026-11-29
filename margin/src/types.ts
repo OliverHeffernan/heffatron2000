@@ -20,6 +20,10 @@ export interface CreateTaskOptions { branchRef: string; checkoutMode: 'new' | 'r
 export interface FileEntry { name: string; path: string; directory: boolean }
 /** id is the CLI's selectable model slug, not its internal catalog identifier. */
 export interface ModelOption { id: string; name: string; description: string; isDefault: boolean }
+/** A window request from the `ht2` command. A newPrompt project of "" means no project. */
+export type CliRequest =
+  | { command: "newPrompt"; project: string | null; prompt: string; /** Preselect this branch's existing checkout. */ branch: string | null }
+  | { command: "open"; taskId: string; file: string | null; line: number | null };
 export interface TerminalEvent { sessionId: string; data: number[]; exited: boolean; exitCode: number | null }
 
 /** Desktop commands are implemented by the Rust host. Browser preview uses explicit demo data. */

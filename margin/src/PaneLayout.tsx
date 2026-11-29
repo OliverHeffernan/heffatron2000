@@ -215,7 +215,7 @@ const position = ({ x, y, width, height }: Region, body = false): CSSProperties 
 });
 type Drag = { kind: "tab" | "pane"; id: string };
 
-export function PaneLayout({ taskId, render, active = true, mode = "threads", setMode = () => {}, shortcuts }: { taskId: string; active?: boolean; mode?: string; setMode?: (mode: string) => void; shortcuts?: import("./shortcuts").ShortcutMap; render: (widget: Widget, change: (widget: Widget) => void, id: string, file: FileReference | undefined, openFile: (reference: FileReference) => void) => ReactNode }) {
+export function PaneLayout({ taskId, render, active = true, mode = "threads", setMode = () => {}, shortcuts, openRequest }: { taskId: string; active?: boolean; mode?: string; setMode?: (mode: string) => void; shortcuts?: import("./shortcuts").ShortcutMap; /** A file to open in the focused pane; each new nonce opens it once. */ openRequest?: { file: FileReference; nonce: number }; render: (widget: Widget, change: (widget: Widget) => void, id: string, file: FileReference | undefined, openFile: (reference: FileReference) => void) => ReactNode }) {
   const surface = useRef<HTMLDivElement>(null);
   const dragging = useRef<Drag | null>(null);
   const menuElement = useRef<HTMLDivElement>(null);
@@ -235,6 +235,19 @@ export function PaneLayout({ taskId, render, active = true, mode = "threads", se
   const panes = regions.filter((region): region is Region & { node: Pane } => "tabs" in region.node);
   const [focusedId, setFocusedId] = useState(panes[0]?.node.id);
   const focused = panes.some(({ node }) => node.id === focusedId) ? focusedId : panes[0]?.node.id;
+  const opened = useRef(0);
+  useEffect(() => {
+    if (!openRequest || openRequest.nonce === opened.current || !isFileReference(openRequest.file)) return;
+    opened.current = openRequest.nonce;
+    const source = panes.find(({ node }) => node.id === focused)?.node.activeTab ?? panes[0]?.node.activeTab;
+    if (!source) {
+      const editor: WidgetTab = { ...tab("terminal"), file: { ...openRequest.file } };
+      setLayout({ id: crypto.randomUUID(), tabs: [editor], activeTab: editor.id });
+      return;
+    }
+    restoreFocus.current = { sourceTabId: source };
+    setLayout(previous => openEditorTab(previous, source, openRequest.file));
+  }, [openRequest]);
   useEffect(() => {
     if (!active || !shortcuts) return;
     const keydown = (event: KeyboardEvent) => {

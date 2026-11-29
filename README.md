@@ -62,6 +62,22 @@ Press `⌘N` / `Ctrl+N`, describe the change, and choose a Git project and optio
 
 The Branch picker lists local and cached remote-tracking refs without fetching. New worktrees start at the selected branch's committed tip, or the project's committed HEAD by default; dependencies, ignored files, local environment files, and uncommitted changes are not copied or set up. **Last checkout on this branch** is available only for an existing local checkout already on that branch. Its files are used directly, including uncommitted changes; the agent can modify them. Use only repositories and CLI configuration you trust.
 
+## The `ht2` command
+
+`ht2` is the app binary run under another name. An installed (release) build puts it on your PATH when it starts: on macOS and Linux as a symlink in `~/.local/bin`, and on Windows as an `ht2.cmd` shim in `%LOCALAPPDATA%\heffatron2000\bin`, which is added to your user PATH. An existing working `ht2` is left alone. To point `ht2` at a development build, run `margin/src-tauri/target/debug/margin --cli install`.
+
+```sh
+ht2                         # open the new-task popup for this checkout
+ht2 "fix the flaky login test"   # start a task in this checkout right away, without focusing the app
+ht2 --new-worktree "try a refactor"   # give the task its own new worktree and branch instead
+pbpaste | ht2               # open the popup with the piped text as the prompt
+ht2 - < spec.md             # start a task with the prompt from stdin
+ht2 -b origin/main -m gpt-5 -w "add tests"   # branch, model, and wait for the turn
+ht2 ls | status | cd | brief | diff | wait | open [FILE[:LINE]] | archive | config | doctor
+```
+
+By default `ht2` works in the checkout you run it from, on its current branch, like choosing **Last checkout** in the popup: the agent edits those files directly, and another thread active in the same checkout blocks it. Outside a branch (detached HEAD) it falls back to a new worktree. Run `ht2 help` for every option. Commands that only read history (`ls`, `status`, `cd`, `brief`, `diff`, `wait`) open the database read-only and work while the app is closed. Commands that change something ask the running app, starting it first if needed; a task started from a prompt starts the app in the background. The app accepts these requests on a localhost port with a random token stored in `cli.json` in its data folder, readable only by your user. `ht2` cannot answer approvals; do that in the app.
+
 ## Build packages
 
 On Windows, build an NSIS installer:
