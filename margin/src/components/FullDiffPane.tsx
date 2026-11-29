@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
-import { api, desktop } from "./api";
+import { api, desktop } from "../lib/api";
 import { SearchSelect } from "./SearchSelect";
-import { useHarnessName } from "./harnesses";
+import { useHarnessName } from "../lib/harnesses";
 import { GraphicalDiff, type DiffView } from "./GraphicalDiff";
-import type { Branch, Snapshot, Task } from "./types";
+import type { Branch, Snapshot, Task } from "../lib/types";
 
 export function initialComparisonRef(branches: Branch[], taskBranch: string): string {
   const other = branches.filter(branch => branch.ref !== `refs/heads/${taskBranch}` && branch.name !== taskBranch);

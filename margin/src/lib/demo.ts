@@ -1,8 +1,8 @@
 import type { AppState, HarnessInfo, MarginApi, Message, ModelOption, ProjectBranch, Snapshot, Task } from "./types";
 
 // Illustrative harnesses only: the browser demo never queries an installed CLI.
-import codexIcon from "../src-tauri/icons/agents/codex.svg?raw";
-import claudeIcon from "../src-tauri/icons/agents/claude.svg?raw";
+import codexIcon from "../../src-tauri/icons/agents/codex.svg?raw";
+import claudeIcon from "../../src-tauri/icons/agents/claude.svg?raw";
 
 const demoHarnesses: HarnessInfo[] = [
   { id: "demo-codex", name: "Codex (demo)", defaultExecutable: "codex", setupHint: "Browser demo only. In the desktop app, install this CLI and sign in from your terminal.", icon: codexIcon },

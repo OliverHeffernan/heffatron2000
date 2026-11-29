@@ -1,9 +1,9 @@
 import { createContext, useContext, useState } from "react";
 import { CircleAlert, LoaderCircle, ShieldAlert, Square } from "lucide-react";
-import { api } from "./api";
-import { useHarnesses } from "./harnesses";
+import { api } from "../lib/api";
+import { useHarnesses } from "../lib/harnesses";
 import { Messages } from "./Messages";
-import type { Task } from "./types";
+import type { Task } from "../lib/types";
 import "./SubThreads.css";
 
 /** Every task, so a chat can show the sub-threads its agent started. */

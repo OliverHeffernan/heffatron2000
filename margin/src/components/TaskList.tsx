@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Archive, ArchiveRestore, Check } from "lucide-react";
-import type { Task } from "./types";
+import type { Task } from "../lib/types";
 import "./TaskList.css";
 
 const storageKey = "margin.viewed-completions";

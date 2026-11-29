@@ -1,6 +1,6 @@
 import { ChevronRight, FileCode2 } from "lucide-react";
 import { Code } from "./Code";
-import type { Hunk, Snapshot } from "./types";
+import type { Hunk, Snapshot } from "../lib/types";
 import "./GraphicalDiff.css";
 
 type Line = { kind: "context" | "added" | "removed"; text: string; oldLine?: number; newLine?: number; noNewline?: boolean };

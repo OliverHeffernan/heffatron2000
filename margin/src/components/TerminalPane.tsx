@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
-import { api, desktop } from "./api";
-import type { FileReference } from "./fileReferences";
-import type { TerminalEvent } from "./types";
+import { api, desktop } from "../lib/api";
+import type { FileReference } from "../lib/fileReferences";
+import type { TerminalEvent } from "../lib/types";
 import { useTheme } from "./ThemeSettings";
 import "@xterm/xterm/css/xterm.css";
 import "./TerminalPane.css";

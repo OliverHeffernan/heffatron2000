@@ -1,8 +1,8 @@
 import { useEffect, useState, type KeyboardEvent } from "react";
 import { ChevronDown, ChevronRight, File, Folder, RefreshCw } from "lucide-react";
-import { api } from "./api";
-import type { FileReference } from "./fileReferences";
-import type { FileEntry, MarginApi } from "./types";
+import { api } from "../lib/api";
+import type { FileReference } from "../lib/fileReferences";
+import type { FileEntry, MarginApi } from "../lib/types";
 import "./FileExplorerPane.css";
 
 export function sortFileEntries(entries: FileEntry[]) {

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from "react";
 import { Braces, File, FileCode2, FileImage, FileJson2, FileText, FolderTree, GitCompareArrows, MessageSquare, PanelTopClose, Plus, ShieldCheck, Terminal, type LucideIcon } from "lucide-react";
-import type { FileReference } from "./fileReferences";
-import { matchesShortcut, navigationMode } from "./shortcuts";
+import type { FileReference } from "../lib/fileReferences";
+import { matchesShortcut, navigationMode } from "../lib/shortcuts";
 import "./PaneLayout.css";
 
 export type Widget = "conversation" | "brief" | "evidence" | "diff" | "terminal" | "explorer";
@@ -215,7 +215,7 @@ const position = ({ x, y, width, height }: Region, body = false): CSSProperties 
 });
 type Drag = { kind: "tab" | "pane"; id: string };
 
-export function PaneLayout({ taskId, render, active = true, mode = "threads", setMode = () => {}, shortcuts, openRequest }: { taskId: string; active?: boolean; mode?: string; setMode?: (mode: string) => void; shortcuts?: import("./shortcuts").ShortcutMap; /** A file to open in the focused pane; each new nonce opens it once. */ openRequest?: { file: FileReference; nonce: number }; render: (widget: Widget, change: (widget: Widget) => void, id: string, file: FileReference | undefined, openFile: (reference: FileReference) => void) => ReactNode }) {
+export function PaneLayout({ taskId, render, active = true, mode = "threads", setMode = () => {}, shortcuts, openRequest }: { taskId: string; active?: boolean; mode?: string; setMode?: (mode: string) => void; shortcuts?: import("../lib/shortcuts").ShortcutMap; /** A file to open in the focused pane; each new nonce opens it once. */ openRequest?: { file: FileReference; nonce: number }; render: (widget: Widget, change: (widget: Widget) => void, id: string, file: FileReference | undefined, openFile: (reference: FileReference) => void) => ReactNode }) {
   const surface = useRef<HTMLDivElement>(null);
   const dragging = useRef<Drag | null>(null);
   const menuElement = useRef<HTMLDivElement>(null);
@@ -254,7 +254,7 @@ export function PaneLayout({ taskId, render, active = true, mode = "threads", se
       if (event.defaultPrevented || event.isComposing || !shortcutsEnabled() || menu) return;
       const target = event.target instanceof Element ? event.target : null;
       if (target?.closest('[role="menu"], [role="listbox"], [role="combobox"]')) return;
-      const match = (name: import("./shortcuts").ShortcutName) => matchesShortcut(event, shortcuts[name]);
+      const match = (name: import("../lib/shortcuts").ShortcutName) => matchesShortcut(event, shortcuts[name]);
       // Enter on a button, link or field keeps its own meaning; tabs and the log descend.
       const control = !!target?.closest('button:not([role="tab"]), a, summary, input, select, textarea');
       const focusActiveTab = () => {

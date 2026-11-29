@@ -1,8 +1,8 @@
 import { Children, createContext, isValidElement, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import Markdown from "react-markdown";
 import { Code } from "./Code";
-import type { Message } from "./types";
-import { parseFileReference, type FileReference } from "./fileReferences";
+import type { Message } from "../lib/types";
+import { parseFileReference, type FileReference } from "../lib/fileReferences";
 import { SubThreadRow } from "./SubThreads";
 import "./Messages.css";
 

@@ -18,20 +18,20 @@ import {
   Square,
   X,
 } from "lucide-react";
-import { api, desktop, followCliRequests } from "./api";
-import { matchesShortcut, type ShortcutMap } from "./shortcuts";
-import { resetDemo, type DemoExample } from "./demo";
-import { EvidencePanel } from "./EvidencePanel";
-import { TaskList, working } from "./TaskList";
-import { ConfigProvider, useConfig } from "./ThemeSettings";
-import { PaneLayout, type Widget } from "./PaneLayout";
-import { FullDiffPane } from "./FullDiffPane";
-import { Messages, RichText } from "./Messages";
-import { SearchSelect } from "./SearchSelect";
-import { Sidebar } from "./Sidebar";
-import { AllTasks } from "./SubThreads";
-import { useHarnesses, useHarnessName } from "./harnesses";
-import type { FileReference } from "./fileReferences";
+import { api, desktop, followCliRequests } from "./lib/api";
+import { matchesShortcut, type ShortcutMap } from "./lib/shortcuts";
+import { resetDemo, type DemoExample } from "./lib/demo";
+import { EvidencePanel } from "./components/EvidencePanel";
+import { TaskList, working } from "./components/TaskList";
+import { ConfigProvider, useConfig } from "./components/ThemeSettings";
+import { PaneLayout, type Widget } from "./components/PaneLayout";
+import { FullDiffPane } from "./components/FullDiffPane";
+import { Messages, RichText } from "./components/Messages";
+import { SearchSelect } from "./components/SearchSelect";
+import { Sidebar } from "./components/Sidebar";
+import { AllTasks } from "./components/SubThreads";
+import { useHarnesses, useHarnessName } from "./lib/harnesses";
+import type { FileReference } from "./lib/fileReferences";
 import type {
   AppState,
   Hunk,
@@ -39,11 +39,11 @@ import type {
   ProjectBranch,
   Snapshot,
   Task,
-} from "./types";
+} from "./lib/types";
 import "./styles.css";
 
-const TerminalPane = lazy(() => import("./TerminalPane"));
-const FileExplorerPane = lazy(() => import("./FileExplorerPane").then(module => ({ default: module.FileExplorerPane })));
+const TerminalPane = lazy(() => import("./components/TerminalPane"));
+const FileExplorerPane = lazy(() => import("./components/FileExplorerPane").then(module => ({ default: module.FileExplorerPane })));
 const statusText: Record<Task["status"], string> = {
   idle: "Ready",
   running: "Working",

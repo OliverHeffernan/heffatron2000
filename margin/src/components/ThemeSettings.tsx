@@ -1,9 +1,9 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { desktop } from "./api";
-import { defaultShortcuts, type ShortcutMap } from "./shortcuts";
-import { themeFrom, type Config, type LoadedConfig, type Theme } from "./themes";
+import { desktop } from "../lib/api";
+import { defaultShortcuts, type ShortcutMap } from "../lib/shortcuts";
+import { themeFrom, type Config, type LoadedConfig, type Theme } from "../lib/themes";
 
 interface ConfigState { config: Config | null; theme: Theme; shortcuts: ShortcutMap; dir: string; error: string | null }
 const ConfigContext = createContext<ConfigState | null>(null);

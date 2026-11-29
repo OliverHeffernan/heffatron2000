@@ -1,5 +1,5 @@
 import { Terminal } from "lucide-react";
-import type { Snapshot, Task } from "./types";
+import type { Snapshot, Task } from "../lib/types";
 
 /** Execution facts come exclusively from the host's Evidence records. */
 export function EvidencePanel({
