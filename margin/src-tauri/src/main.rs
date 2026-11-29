@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use margin_core::{
-    files,
+    config, files,
     model::*,
     service::{Action, Service},
     terminal::Terminals,
@@ -9,19 +9,19 @@ use margin_core::{
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-#[tauri::command]
-fn load_shortcuts(app: AppHandle) -> Result<String, String> {
-    let path = app
+/// `~/.config/heffatron2000` on every platform, so a config can be shared across machines.
+fn config_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    Ok(app
         .path()
-        .app_config_dir()
+        .home_dir()
         .map_err(|e| e.to_string())?
-        .join("shortcuts.lua");
-    if !path.exists() {
-        std::fs::create_dir_all(path.parent().ok_or("Invalid config path")?)
-            .map_err(|e| e.to_string())?;
-        std::fs::write(&path, include_str!("../../shortcuts.lua")).map_err(|e| e.to_string())?;
-    }
-    std::fs::read_to_string(path).map_err(|e| e.to_string())
+        .join(".config")
+        .join("heffatron2000"))
+}
+
+#[tauri::command]
+fn load_config(app: AppHandle) -> Result<config::Loaded, String> {
+    Ok(config::read(&config_dir(&app)?))
 }
 
 #[tauri::command]
@@ -35,10 +35,6 @@ fn set_task_archived(
     archived: bool,
 ) -> Result<Task, String> {
     service.set_task_archived(&task_id, archived)
-}
-#[tauri::command]
-async fn diagnostics(service: State<'_, Arc<Service>>) -> Result<Diagnostics, String> {
-    Ok(service.diagnostics().await)
 }
 #[tauri::command]
 fn list_harnesses(service: State<'_, Arc<Service>>) -> Vec<HarnessInfo> {
@@ -58,10 +54,6 @@ async fn pick_project() -> Option<String> {
         .pick_folder()
         .await
         .map(|p| p.path().to_string_lossy().into())
-}
-#[tauri::command]
-fn save_settings(service: State<'_, Arc<Service>>, settings: Settings) -> Result<(), String> {
-    service.save_settings(&settings)
 }
 #[tauri::command]
 async fn create_task(
@@ -246,12 +238,37 @@ fn main() {
         .setup(|app| {
             let handle = app.handle().clone();
             let service = Service::open(app.path().app_data_dir()?, move |task| { let _ = handle.emit("margin://task", task); })?;
+            if let Ok(dir) = config_dir(app.handle()) {
+                service.set_config_dir(dir.clone());
+                let _ = config::ensure(&dir, &service.legacy_config_lines().unwrap_or_default());
+                if let Some(loaded) = config::read(&dir).config {
+                    service.apply_config(&loaded);
+                }
+                let service = service.clone();
+                // Rerun init.lua whenever a file in the folder is added, removed or saved.
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    let mut last = config::fingerprint(&dir);
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_millis(400));
+                        let current = config::fingerprint(&dir);
+                        if current != last {
+                            last = current;
+                            let loaded = config::read(&dir);
+                            if let Some(config) = &loaded.config {
+                                service.apply_config(config);
+                            }
+                            let _ = handle.emit("margin://config", loaded);
+                        }
+                    }
+                });
+            }
             app.manage(service);
             let handle = app.handle().clone();
             app.manage(Terminals::new(move |event| { let _ = handle.emit("margin://terminal", event); }));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, load_shortcuts, set_task_archived, diagnostics, list_harnesses, list_models, pick_project, save_settings, create_task, list_project_branches, send_message, capture_review, interrupt, approve, refresh_task, list_files, list_branches, compare_branch, open_terminal, write_terminal, resize_terminal, close_terminal])
+        .invoke_handler(tauri::generate_handler![get_state, load_config, set_task_archived, list_harnesses, list_models, pick_project, create_task, list_project_branches, send_message, capture_review, interrupt, approve, refresh_task, list_files, list_branches, compare_branch, open_terminal, write_terminal, resize_terminal, close_terminal])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let service = window.state::<Arc<Service>>();

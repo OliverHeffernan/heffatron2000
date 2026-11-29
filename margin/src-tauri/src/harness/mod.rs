@@ -5,7 +5,10 @@
 use crate::model::{Approval, HarnessInfo, ModelOption};
 use async_trait::async_trait;
 use serde_json::Value;
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 pub mod claude;
 pub mod codex;
@@ -28,6 +31,8 @@ pub struct SessionConfig<'a> {
     pub model: Option<&'a str>,
     /// A thread ID from an earlier session of this harness to continue.
     pub resume: Option<&'a str>,
+    /// Folders outside the checkout that coding turns may also edit, such as the app's config.
+    pub writable: &'a [PathBuf],
 }
 
 /// What happened during a turn, in terms the app understands. Item IDs are

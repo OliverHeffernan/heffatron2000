@@ -1002,34 +1002,6 @@ dialog::backdrop {
 .stack label > .row {
   flex-wrap: nowrap;
 }
-.diagnostics {
-  margin-top: 28px;
-  padding-top: 22px;
-  border-top: 1px solid var(--border);
-}
-.diagnostics h3 {
-  margin: 0;
-}
-.diagnostics button {
-  font-size: 11px;
-}
-.diagnostics dl {
-  margin-top: 22px;
-}
-.diagnostics > p,
-.setup-help {
-  font-size: 11px;
-}
-.setup-help {
-  margin-top: 20px;
-  padding: 13px;
-  background: var(--panel);
-  border-radius: 5px;
-  color: var(--muted);
-}
-.setup-help p:last-child {
-  margin: 0;
-}
 @media (min-width: 1600px) {
   .content,
   .task-header,
@@ -1383,20 +1355,4 @@ kbd { display: inline-block; padding: 1px 5px; border: 1px solid var(--border); 
   .task-prompt-toolbar .toolbar-spacer { display: none; }
   .task-prompt-toolbar > .search-select { max-width: 48%; }
 }
-.appearance-settings { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; padding-bottom: 20px; margin-bottom: 20px; border-bottom: 1px solid var(--border); }
-.appearance-settings label { font-size: 12px; }
-.appearance-settings select { display: block; width: 100%; margin-top: 7px; }
 
-.harness-diagnostics {
-  margin-top: 22px;
-}
-.harness-diagnostics h4 {
-  margin: 0;
-  font-size: 12px;
-}
-.harness-diagnostics dl {
-  margin-top: 10px;
-}
-.harness-diagnostics > p {
-  font-size: 11px;
-}

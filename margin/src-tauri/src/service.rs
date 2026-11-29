@@ -19,6 +19,10 @@ pub struct Service {
     store: Mutex<Store>,
     active: Mutex<HashMap<String, Arc<Runtime>>>,
     data_dir: PathBuf,
+    /// The app's Lua config folder, which coding turns may edit when the user asks.
+    config_dir: std::sync::OnceLock<PathBuf>,
+    /// Agent settings from init.lua; they replace the saved settings once loaded.
+    configured: Mutex<Option<Settings>>,
     emit: Arc<dyn Fn(Task) + Send + Sync>,
 }
 struct Runtime {
@@ -47,11 +51,57 @@ impl Service {
             store: Mutex::new(store),
             active: Mutex::new(HashMap::new()),
             data_dir,
+            config_dir: std::sync::OnceLock::new(),
+            configured: Mutex::new(None),
             emit: Arc::new(emit),
         }))
     }
+    /// Lets agents see and edit the app's config folder. Set once at startup.
+    pub fn set_config_dir(&self, dir: PathBuf) {
+        let _ = self.config_dir.set(dir);
+    }
     pub fn state(&self) -> Result<AppState, String> {
-        self.store.lock().unwrap().state()
+        let mut state = self.store.lock().unwrap().state()?;
+        state.settings = self.settings()?;
+        Ok(state)
+    }
+    fn settings(&self) -> Result<Settings, String> {
+        if let Some(settings) = self.configured.lock().unwrap().clone() {
+            return Ok(settings);
+        }
+        self.store.lock().unwrap().settings()
+    }
+    /// Uses the agent settings from a successful init.lua run. Running turns keep
+    /// their session; the next turn or new thread uses the new values.
+    pub fn apply_config(&self, config: &crate::config::Config) {
+        *self.configured.lock().unwrap() = Some(Settings {
+            harness: config
+                .agent
+                .clone()
+                .unwrap_or_else(|| Settings::default().harness),
+            executables: config.executables.clone(),
+            model: config.model.clone(),
+        });
+    }
+    /// init.lua lines that keep the agent settings saved by older versions.
+    pub fn legacy_config_lines(&self) -> Result<String, String> {
+        let saved = self.store.lock().unwrap().settings()?;
+        let quote = |s: &str| serde_json::to_string(s).unwrap_or_default();
+        let mut lines = String::new();
+        if saved.harness != Settings::default().harness {
+            lines += &format!("heffatron.agent = {}\n", quote(&saved.harness));
+        }
+        if let Some(model) = &saved.model {
+            lines += &format!("heffatron.model = {}\n", quote(model));
+        }
+        for (id, path) in &saved.executables {
+            lines += &format!("heffatron.executables.{id} = {}\n", quote(path));
+        }
+        Ok(if lines.is_empty() {
+            lines
+        } else {
+            format!("\n-- Carried over from the old Settings panel.\n{lines}")
+        })
     }
     pub fn task(&self, id: &str) -> Result<Task, String> {
         self.store.lock().unwrap().task(id)
@@ -225,7 +275,7 @@ impl Service {
     ) -> Result<Task, String> {
         let harness = match harness {
             Some(id) => harness::get(id)?,
-            None => harness::get(&self.store.lock().unwrap().settings()?.harness)?,
+            None => harness::get(&self.settings()?.harness)?,
         }
         .info()
         .id;
@@ -409,7 +459,7 @@ impl Service {
         Ok(())
     }
     fn executable(&self, harness: &dyn Harness) -> Result<String, String> {
-        let settings = self.store.lock().unwrap().settings()?;
+        let settings = self.settings()?;
         Ok(settings
             .executables
             .get(&harness.info().id)
@@ -439,6 +489,11 @@ impl Service {
             mode,
             model: task.model.as_deref(),
             resume,
+            writable: self
+                .config_dir
+                .get()
+                .map(std::slice::from_ref)
+                .unwrap_or_default(),
         };
         let session = harness.start(&executable, &checkout, config).await?;
         *runtime.session.lock().await = Some(session.clone());
@@ -468,7 +523,11 @@ impl Service {
                     .into_iter()
                     .filter(|t| t.parent_id.as_deref() == Some(task_id))
                     .collect();
-                let context = review::coding_context(&self.task(task_id)?, &sub_threads);
+                let context = review::coding_context(
+                    &self.task(task_id)?,
+                    &sub_threads,
+                    self.config_dir.get().map(PathBuf::as_path),
+                );
                 let answer = self
                     .run_turn(
                         task_id,

@@ -24,26 +24,6 @@ export function navigationMode(target: Element): string | null {
   return widget === "conversation" ? "chat" : widget ?? null;
 }
 
-const names = Object.keys(defaultShortcuts) as ShortcutName[];
-// Deliberately accept a plain Lua return table of string bindings, never execute config code.
-export function parseShortcuts(source: string): ShortcutMap {
-  const body = source.replace(/--[^\n]*/g, "");
-  if (!/^\s*return\s*\{[\s\S]*\}\s*;?\s*$/.test(body)) throw new Error("shortcuts.lua must return a table of string bindings");
-  const result = { ...defaultShortcuts };
-  const table = body.slice(body.indexOf("{") + 1, body.lastIndexOf("}"));
-  for (const entry of table.matchAll(/([a-z_]+)\s*=\s*(["'])(.*?)\2\s*,?/gs)) {
-    const key = entry[1] as ShortcutName;
-    if (names.includes(key)) {
-      const binding = entry[3].trim().toLowerCase();
-      if (!binding || !/^(?:(?:ctrl|control|shift|alt|meta|cmd)\+)*(?:[a-z0-9]|space|enter|escape|esc|tab|up|down|left|right)$/.test(binding)) {
-        throw new Error(`Invalid shortcut for ${key}: ${entry[3]}`);
-      }
-      result[key] = binding;
-    }
-  }
-  return result;
-}
-
 export function matchesShortcut(event: KeyboardEvent, shortcut: string): boolean {
   const parts = shortcut.toLowerCase().split("+");
   const key = (event.key === " " ? "space" : event.key).toLowerCase();

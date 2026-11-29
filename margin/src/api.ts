@@ -1,17 +1,14 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AppState, Branch, Diagnostics, FileEntry, HarnessInfo, MarginApi, ModelOption, ProjectBranch, Snapshot, Task, TerminalEvent } from "./types";
+import type { AppState, Branch, FileEntry, HarnessInfo, MarginApi, ModelOption, ProjectBranch, Snapshot, Task, TerminalEvent } from "./types";
 import { demoApi } from "./demo";
-import { defaultShortcuts, parseShortcuts, type ShortcutMap } from "./shortcuts";
 
 export const desktop = isTauri();
 export const desktopApi: MarginApi = {
   getState: () => invoke<AppState>("get_state"),
-  diagnostics: () => invoke<Diagnostics>("diagnostics"),
   listHarnesses: () => invoke<HarnessInfo[]>("list_harnesses"),
   listModels: (harness) => invoke<ModelOption[]>("list_models", { harness }),
   pickProject: () => invoke<string | null>("pick_project"),
-  saveSettings: (settings) => invoke("save_settings", { settings }),
   listProjectBranches: (repoPath) => invoke<ProjectBranch[]>("list_project_branches", { repoPath }),
   createTask: (repoPath, title, model = null, options, harness) =>
     invoke<Task>("create_task", { repoPath, title, model, ...(options ? { options } : {}), ...(harness ? { harness } : {}) }),
@@ -35,7 +32,3 @@ export const desktopApi: MarginApi = {
 };
 export const api = desktop ? desktopApi : demoApi;
 
-export async function loadShortcutMap(): Promise<ShortcutMap> {
-  if (!desktop) return defaultShortcuts;
-  return parseShortcuts(await invoke<string>("load_shortcuts"));
-}

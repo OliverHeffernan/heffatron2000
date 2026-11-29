@@ -1,0 +1,42 @@
+-- heffatron2000 config. This file runs on startup and again whenever any file in
+-- this folder changes. Each run starts from the built-in defaults, so removing a
+-- line removes its setting.
+--
+-- API
+--   heffatron.scheme = "dark" | "light"      base for any colour left unset
+--   heffatron.colors.<name> = "#rrggbb"      interface and syntax colours
+--   heffatron.terminal.<name> = "#rrggbb"    terminal palette
+--   heffatron.keymap.set(action, key)        e.g. heffatron.keymap.set("terminal_back", "shift+escape")
+--   heffatron.agent = "codex" | "claude"     default agent for new threads
+--   heffatron.model = "name"                 default model for that agent
+--   heffatron.executables.<agent> = "path"   CLI executable when not on PATH
+--   heffatron.sidebar = "left" | "right"
+--   heffatron.config_dir                     this folder
+--   require("themes.dark") / dofile("x.lua") load other files from this folder
+--
+-- Unknown names and invalid values are errors reported with their file and line;
+-- the last working config stays active until they are fixed.
+--
+-- Colours: bg panel code hover fg muted faint border accent green red warning
+--   focus input-focus syntax-keyword syntax-string syntax-number syntax-function
+--   syntax-comment
+-- Terminal: background foreground cursor selectionBackground black red green
+--   yellow blue magenta cyan white brightBlack brightRed brightGreen brightYellow
+--   brightBlue brightMagenta brightCyan brightWhite
+-- Keymap actions: next_thread previous_thread enter back pane_left pane_down
+--   pane_up pane_right move_pane_left move_pane_down move_pane_up move_pane_right
+--   split_left split_down split_up split_right previous_tab next_tab chat_down
+--   chat_up prompt_send terminal_back
+-- Keys: modifiers ctrl, shift, alt, meta (cmd) joined with +, then a letter,
+--   digit, space, enter, escape, tab, up, down, left or right.
+
+-- Active theme. Other themes are in themes/; copy one to make your own.
+require("themes.dark")
+
+-- Agents. heffatron.agent and heffatron.model are the defaults for new threads;
+-- leave them unset to use the first agent and the CLI's own default model.
+-- heffatron.agent = "claude"
+-- heffatron.model = "opus"
+-- heffatron.executables.codex = "/full/path/to/codex"   -- when it is not on PATH
+
+-- heffatron.sidebar = "right"

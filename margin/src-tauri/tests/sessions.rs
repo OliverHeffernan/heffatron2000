@@ -998,6 +998,8 @@ async fn claude_code_threads_stream_ask_for_commands_resume_and_produce_briefs()
             model: None,
         })
         .unwrap();
+    let config_dir = root.join("config");
+    service.set_config_dir(config_dir.clone());
     let models = service.list_models("claude").await.unwrap();
     assert_eq!(
         serde_json::to_value(&models).unwrap(),
@@ -1119,6 +1121,11 @@ async fn claude_code_threads_stream_ask_for_commands_resume_and_produce_briefs()
         Some("stdio")
     );
     assert_eq!(flag(&args(2), "--resume"), Some(thread.clone()));
+    // Coding turns may edit the app's config folder and are told how; briefs stay read-only.
+    assert_eq!(flag(&args(0), "--add-dir").as_deref(), config_dir.to_str());
+    assert!(!args(1).contains(&"--add-dir"));
+    let context = turns[0]["context"].as_str().unwrap();
+    assert!(context.contains(&format!("Config folder: {}.", config_dir.display())));
     assert_eq!(turns[2]["session"], thread);
     // The brief runs tool-free in its own unsaved session.
     let brief = args(1);

@@ -44,51 +44,15 @@ const light: Theme = {
   },
   terminal: { ...dark.terminal, background: "#faf9f5", foreground: "#292c26", cursor: "#4c653c", selectionBackground: "#d3ddc9" },
 };
-// iceColdTheme leaves Normal transparent and defines no ANSI palette. Surfaces
-// adapt its CursorLine/NormalFloat colours; ANSI defaults remain Margin's.
-const iceCold: Theme = {
-  id: "ice-cold", name: "iceColdTheme", scheme: "dark",
-  colors: {
-    bg: "#07080d", panel: "#16202d", code: "#07080d", hover: "#16202d", fg: "#ffffff", muted: "#7b9fcb",
-    faint: "#606060", border: "#283d55", accent: "#77f1fc", green: "#42ffad", red: "#ff5370", warning: "#fce094",
-    focus: "#93d8fc", "input-focus": "#4371aa", "syntax-keyword": "#77f1fc", "syntax-string": "#fc996f",
-    "syntax-number": "#e0e2ea", "syntax-function": "#42ffad", "syntax-comment": "#606060",
-  },
-  terminal: { ...dark.terminal, background: "#07080d", foreground: "#ffffff", cursor: "#ffffff", selectionBackground: "#4f5258" },
-};
-export const builtInThemes: Theme[] = [dark, light, iceCold];
-export interface ThemePreferences { selected: string; custom: Theme[] }
-export const themeStorageKey = "margin.themes";
-export const isColor = (value: unknown): value is string => typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value);
-export function validCustomTheme(value: unknown): value is Theme {
-  if (!value || typeof value !== "object") return false;
-  const theme = value as Theme;
-  return typeof theme.id === "string" && /^custom-[\w-]+$/.test(theme.id)
-    && typeof theme.name === "string" && !!theme.name.trim() && theme.name.trim().length <= 80
-    && (theme.scheme === "dark" || theme.scheme === "light")
-    && !!theme.colors && Object.keys(colorLabels).every(key => isColor(theme.colors[key as keyof Theme["colors"]]))
-    && !!theme.terminal && Object.keys(terminalLabels).every(key => isColor(theme.terminal[key as keyof Theme["terminal"]]));
-}
-export function readThemePreferences(raw: string | null, legacy: string | null): ThemePreferences {
-  const fallback = { selected: legacy === "light" ? "light" : "dark", custom: [] };
-  try {
-    const value: unknown = JSON.parse(raw ?? "null");
-    if (!value || typeof value !== "object" || !("custom" in value) || !Array.isArray(value.custom)) return fallback;
-    const ids = new Set<string>();
-    const custom = value.custom.filter((theme): theme is Theme => {
-      if (!validCustomTheme(theme) || ids.has(theme.id)) return false;
-      ids.add(theme.id);
-      return true;
-    });
-    const selected = "selected" in value && [...builtInThemes, ...custom].some(theme => theme.id === value.selected) ? String(value.selected) : fallback.selected;
-    return { selected, custom };
-  } catch { return fallback; }
-}
-export function saveCustomTheme(preferences: ThemePreferences, theme: Theme): ThemePreferences {
-  if (!validCustomTheme(theme)) throw new Error("Give the theme a name and use six-digit hex colours, such as #82aaff.");
-  const saved = { ...theme, name: theme.name.trim() };
-  return { selected: saved.id, custom: [...preferences.custom.filter(item => item.id !== saved.id), saved] };
-}
-export function deleteCustomTheme(preferences: ThemePreferences, id: string): ThemePreferences {
-  return { selected: preferences.selected === id ? "dark" : preferences.selected, custom: preferences.custom.filter(theme => theme.id !== id) };
+export const builtInThemes: Theme[] = [dark, light];
+
+/** What init.lua set; see src-tauri/src/config.rs. */
+export interface Config { scheme: "dark" | "light"; agent: string | null; model: string | null; executables: Record<string, string>; sidebar: "left" | "right"; colors: Record<string, string>; terminal: Record<string, string>; keymap: Record<string, string> }
+export interface LoadedConfig { dir: string; config: Config | null; error: string | null }
+
+/** The built-in theme for the config's scheme, with the colours it set on top. */
+export function themeFrom(config: Config | null): Theme {
+  const base = config?.scheme === "light" ? light : dark;
+  if (!config) return base;
+  return { id: "config", name: "init.lua", scheme: base.scheme, colors: { ...base.colors, ...config.colors }, terminal: { ...base.terminal, ...config.terminal } };
 }

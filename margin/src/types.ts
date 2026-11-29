@@ -14,8 +14,6 @@ export interface HarnessInfo { id: string; name: string; defaultExecutable: stri
 /** harness is the default for new threads; executables maps harness id to a path (missing key = defaultExecutable); model applies to the default harness. */
 export interface Settings { harness: string; executables: Record<string, string>; model: string | null }
 export interface AppState { tasks: Task[]; settings: Settings }
-export interface HarnessDiagnostics { id: string; name: string; version: string | null; authenticated: boolean | null; accountLabel: string | null; error: string | null }
-export interface Diagnostics { gitVersion: string | null; platform: string; error: string | null; harnesses: HarnessDiagnostics[] }
 export interface Branch { name: string; ref: string }
 export interface ProjectBranch extends Branch { checkoutPath: string | null }
 export interface CreateTaskOptions { branchRef: string; checkoutMode: 'new' | 'reuse' }
@@ -27,11 +25,9 @@ export interface TerminalEvent { sessionId: string; data: number[]; exited: bool
 /** Desktop commands are implemented by the Rust host. Browser preview uses explicit demo data. */
 export interface MarginApi {
   getState(): Promise<AppState>;
-  diagnostics(): Promise<Diagnostics>;
   listHarnesses(): Promise<HarnessInfo[]>;
   listModels(harness: string): Promise<ModelOption[]>;
   pickProject(): Promise<string | null>;
-  saveSettings(settings: Settings): Promise<void>;
   listProjectBranches(repoPath: string): Promise<ProjectBranch[]>;
   createTask(repoPath: string, title: string, model?: string | null, options?: CreateTaskOptions, harness?: string): Promise<Task>;
   setTaskArchived(taskId: string, archived: boolean): Promise<Task>;

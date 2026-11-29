@@ -360,17 +360,7 @@ export const demoApi: MarginApi = {
     if (!models) throw new Error(`Unknown demo harness: ${harness}`);
     return copy(models);
   },
-  diagnostics: async () => ({
-    platform: "Browser demo",
-    gitVersion: null,
-    error:
-      "Desktop diagnostics are unavailable in the browser. No CLI is connected.",
-    harnesses: demoHarnesses.map(harness => ({ id: harness.id, name: harness.name, version: null, authenticated: null, accountLabel: null, error: "Simulated: not checked in the browser demo." })),
-  }),
   pickProject: async () => null,
-  saveSettings: async (settings) => {
-    state.settings = copy(settings);
-  },
   listProjectBranches: async (repoPath) => copy(projectBranches(repoPath)),
   createTask: async (repoPath, title, model = null, options, harness = state.settings.harness) => {
     if (!demoHarnesses.some(item => item.id === harness)) throw new Error(`Unknown demo harness: ${harness}`);

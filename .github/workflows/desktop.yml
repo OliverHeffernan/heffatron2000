@@ -49,7 +49,6 @@ jobs:
         if: runner.os == 'macOS'
         run: command -v nvim >/dev/null || brew install neovim
       - run: pnpm install --frozen-lockfile
-      - run: pnpm test
       - run: pnpm build
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - run: cargo test --manifest-path src-tauri/Cargo.toml --no-default-features

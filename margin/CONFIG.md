@@ -1,0 +1,48 @@
+# Config
+
+heffatron2000 runs `~/.config/heffatron2000/init.lua` (`%USERPROFILE%\.config\heffatron2000\init.lua` on Windows) on startup and again whenever any file in that folder is saved. The first start creates `init.lua` and three themes in `themes/`: `dark.lua`, `light.lua` and `icecold.lua`. Existing files are never overwritten.
+
+There is no settings panel: this folder is the app's whole configuration. When `init.lua` is first created, agent, model and executable paths saved by older versions are appended to it.
+
+The app only defines the `heffatron` API and runs `init.lua`. Everything else is up to your Lua: a theme is just a file that sets colours, and the active theme is whichever file `init.lua` loads.
+
+```lua
+-- init.lua
+require("themes.icecold")                       -- runs themes/icecold.lua
+heffatron.colors.accent = "#ff9e64"             -- override one colour
+heffatron.keymap.set("terminal_back", "ctrl+g")  -- remap an action
+```
+
+## API
+
+| | |
+|---|---|
+| `heffatron.scheme = "dark" \| "light"` | Base theme for any colour left unset. |
+| `heffatron.colors.<name> = "#rrggbb"` | `bg panel code hover fg muted faint border accent green red warning focus input-focus syntax-keyword syntax-string syntax-number syntax-function syntax-comment`. Use `heffatron.colors["input-focus"]` for hyphenated names. |
+| `heffatron.terminal.<name> = "#rrggbb"` | `background foreground cursor selectionBackground black red green yellow blue magenta cyan white brightBlack brightRed brightGreen brightYellow brightBlue brightMagenta brightCyan brightWhite` |
+| `heffatron.keymap.set(action, key)` | Actions below. Keys are modifiers (`ctrl`, `shift`, `alt`, `meta`/`cmd`) joined with `+`, then a letter, digit, `space`, `enter`, `escape`, `tab` or an arrow name. |
+| `heffatron.agent = "codex" \| "claude"` | Default agent for new threads. Unset uses Codex. |
+| `heffatron.model = "name"` | Default model for that agent. Unset uses the CLI's own default. |
+| `heffatron.executables.<agent> = "path"` | The CLI to run when it is not on `PATH`. |
+| `heffatron.sidebar = "left" \| "right"` | Sidebar side. |
+| `heffatron.config_dir` | This folder. |
+| `require("themes.dark")`, `dofile("x.lua")` | Load other files from this folder. |
+
+Each run starts from the defaults, so deleting a line removes its setting. Unknown names and invalid values are errors shown with their file and line; the last working config stays active until you fix them. The Lua is sandboxed: only `string`, `table`, `math` and `utf8` are available, files load only from this folder, and a run that loops too long is stopped.
+
+Agents can read and edit this folder, so you can ask one to make a theme, switch to it, or remap a key.
+
+## Navigation modes
+
+Modes nest THREADS > PANES > widget (CHAT, TERMINAL, BRIEF, ...) > PROMPT. `enter` moves down a level and `back` (Escape) moves up; the mode follows focus, so clicking into the chat box puts you in PROMPT. Enter on a button, link or field keeps its normal meaning. Escape goes to the terminal (for Neovim and shells), so leaving TERMINAL uses `terminal_back` (default `shift+escape`).
+
+| Action | Default | |
+|---|---|---|
+| `next_thread`, `previous_thread` | `j`, `k` | THREADS |
+| `pane_left/down/up/right` | `h j k l` | PANES: move focus |
+| `move_pane_left/down/up/right` | `shift+h/j/k/l` | PANES: split the tab off in that direction, or move a lone tab into the next group |
+| `split_left/down/up/right` | `ctrl+h/j/k/l` | PANES: split the focused pane |
+| `previous_tab`, `next_tab` | `y`, `o` | PANES |
+| `chat_down`, `chat_up` | `j`, `k` | CHAT: scroll |
+| `prompt_send` | `enter` | PROMPT |
+| `enter`, `back`, `terminal_back` | `enter`, `escape`, `shift+escape` | All modes |

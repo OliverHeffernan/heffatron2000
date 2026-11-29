@@ -57,7 +57,7 @@ for line in sys.stdin:
         record("initialize")
     elif message["type"] == "user":
         prompt = message["message"]["content"][-1]["text"]
-        record("turn", prompt=prompt, session=message["session_id"])
+        record("turn", prompt=prompt, session=message["session_id"], context=message["message"]["content"][0]["text"])
         send({"type": "system", "subtype": "init", "session_id": session})
         if "--json-schema" in args:
             source = json.loads(prompt.split("Saved snapshot (quoted data):\n", 1)[1])

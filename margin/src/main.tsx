@@ -5,7 +5,6 @@ import {
   ArrowUp,
   Archive,
   Bot,
-  Check,
   CircleAlert,
   Cpu,
   FileText,
@@ -15,32 +14,29 @@ import {
   LoaderCircle,
   RefreshCw,
   Send,
-  Settings2,
   ShieldAlert,
   Square,
   X,
 } from "lucide-react";
-import { api, desktop, loadShortcutMap } from "./api";
+import { api, desktop } from "./api";
 import { matchesShortcut, type ShortcutMap } from "./shortcuts";
 import { resetDemo, type DemoExample } from "./demo";
 import { EvidencePanel } from "./EvidencePanel";
 import { TaskList, working } from "./TaskList";
-import { ThemeProvider, ThemeSettings } from "./ThemeSettings";
+import { ConfigProvider, useConfig } from "./ThemeSettings";
 import { PaneLayout, type Widget } from "./PaneLayout";
 import { FullDiffPane } from "./FullDiffPane";
 import { Messages, RichText } from "./Messages";
 import { SearchSelect } from "./SearchSelect";
 import { Sidebar } from "./Sidebar";
 import { AllTasks } from "./SubThreads";
-import { harnessName, useHarnesses, useHarnessName } from "./harnesses";
+import { useHarnesses, useHarnessName } from "./harnesses";
 import type { FileReference } from "./fileReferences";
 import type {
   AppState,
-  Diagnostics,
   Hunk,
   ModelOption,
   ProjectBranch,
-  Settings,
   Snapshot,
   Task,
 } from "./types";
@@ -521,14 +517,12 @@ function App() {
   });
   const [selected, setSelected] = useState("");
   const [navMode, setNavMode] = useState("threads");
-  const [shortcuts, setShortcuts] = useState<ShortcutMap>();
+  const { shortcuts, error: configError, config } = useConfig();
+  const sidebarRight = config?.sidebar === "right";
   const [showArchived, setShowArchived] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [dialog, setDialog] = useState<"new" | "settings" | null>(null);
-  const [sidebarRight, setSidebarRight] = useState(() => {
-    try { return localStorage.getItem("margin.sidebar-side") === "right"; } catch { return false; }
-  });
+  const [dialog, setDialog] = useState<"new" | null>(null);
   const [demoExample, setDemoExample] = useState<DemoExample>("review");
   const [boot, setBoot] = useState(0);
   const update = useCallback(
@@ -588,7 +582,6 @@ function App() {
   // Sub-threads live inside their parent's chat, never in the sidebar.
   const threads = state.tasks.filter(item => !item.parentId);
   const visibleTasks = threads.filter(item => Boolean(item.archived) === showArchived);
-  useEffect(() => { void loadShortcutMap().then(setShortcuts).catch(failure => setError(`Could not load shortcuts.lua: ${errorText(failure)}`)); }, []);
   useEffect(() => {
     if (!shortcuts || !loaded || dialog) return;
     const keydown = (event: KeyboardEvent) => {
@@ -645,9 +638,6 @@ function App() {
     };
   }, [task?.id, task?.status, task?.approvals.length, update]);
   useEffect(() => {
-    try { localStorage.setItem("margin.sidebar-side", sidebarRight ? "right" : "left"); } catch { /* Session preference still works. */ }
-  }, [sidebarRight]);
-  useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "n") return;
       event.preventDefault();
@@ -665,13 +655,6 @@ function App() {
           heffatron2000
         </a>
           <button className="icon" aria-label={showArchived ? "Show active threads" : "Show archived threads"} aria-pressed={showArchived} title={showArchived ? "Show active threads" : "Archived threads"} onClick={() => setShowArchived(value => !value)}><Archive size={15} /></button>
-          <button
-            className="icon"
-            aria-label="Settings"
-            onClick={() => setDialog("settings")}
-          >
-            <Settings2 size={16} />
-          </button>
       </div>
       {!desktop && (
         <details className="demo-tools"><summary>Browser demo · examples</summary><div className="demo-toolbar">
@@ -732,6 +715,7 @@ function App() {
         </Sidebar>
         <AllTasks.Provider value={state.tasks}>
         <main id="main" tabIndex={-1}>
+          {configError && <div className="banner error" role="alert"><CircleAlert size={16} /><span>init.lua: {configError} · the last working config is still active.</span></div>}
           {task?.archived && <div className="banner archived-notice"><Archive size={14} /><span>Archived thread · restore to send messages or capture a review.</span><button onClick={() => { void changeArchive(task.id, false); }}>Restore thread</button></div>}
           {error && (
             <div className="banner error" role="alert">
@@ -784,8 +768,8 @@ function App() {
       {dialog === "new" && (
         <NewTask
           tasks={state.tasks}
-          defaultModel={state.settings.model}
-          defaultHarness={state.settings.harness}
+          defaultModel={config ? config.model : state.settings.model}
+          defaultHarness={config?.agent ?? state.settings.harness}
           close={() => setDialog(null)}
           created={(newTask) => {
             update(newTask);
@@ -793,17 +777,6 @@ function App() {
             setSelected(newTask.id);
             setDialog(null);
           }}
-        />
-      )}
-      {dialog === "settings" && (
-        <SettingsPanel
-          settings={state.settings}
-          sidebarRight={sidebarRight}
-          setSidebarRight={setSidebarRight}
-          close={() => setDialog(null)}
-          saved={(settings) =>
-            setState((previous) => ({ ...previous, settings }))
-          }
         />
       )}
     </>
@@ -986,194 +959,4 @@ function NewTask({
   );
 }
 
-function SettingsPanel({
-  settings,
-  close,
-  saved,
-  sidebarRight,
-  setSidebarRight,
-}: {
-  settings: Settings;
-  close: () => void;
-  saved: (settings: Settings) => void;
-  sidebarRight: boolean;
-  setSidebarRight: (right: boolean) => void;
-}) {
-  const { harnesses, error: harnessError } = useHarnesses();
-  const [harness, setHarness] = useState(settings.harness);
-  const [executables, setExecutables] = useState<Record<string, string>>(settings.executables);
-  const [model, setModel] = useState(settings.model ?? "");
-  const [diagnostics, setDiagnostics] = useState<Diagnostics | null>(null);
-  const [checking, setChecking] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState("");
-  useEffect(() => {
-    if (harnesses.length && !harnesses.some(item => item.id === harness)) chooseHarness(harnesses[0].id);
-  }, [harnesses]);
-  function chooseHarness(next: string) {
-    setHarness(next);
-    // The saved default model belongs to the saved default harness only.
-    setModel(next === settings.harness ? settings.model ?? "" : "");
-  }
-  const check = useCallback(async () => {
-    setChecking(true);
-    try {
-      setDiagnostics(await api.diagnostics());
-    } catch (failure) {
-      setError(errorText(failure));
-    } finally {
-      setChecking(false);
-    }
-  }, []);
-  useEffect(() => {
-    void check();
-  }, [check]);
-  return (
-    <Modal title="Settings" close={close}>
-      <ThemeSettings />
-      <section className="appearance-settings">
-        <label>Sidebar position<select aria-label="Sidebar position" value={sidebarRight ? "right" : "left"} onChange={event => setSidebarRight(event.target.value === "right")}><option value="left">Left</option><option value="right">Right</option></select></label>
-      </section>
-      <p className="muted">
-        heffatron2000 uses the agent CLIs already installed on your machine. No API key
-        or hosted runner is added here.
-      </p>
-      <form
-        className="stack"
-        onSubmit={(event) => {
-          event.preventDefault();
-          setSaving(true);
-          setError(null);
-          setNotice("");
-          const paths = Object.fromEntries(Object.entries(executables).map(([id, value]) => [id, value.trim()] as const).filter(([, value]) => value));
-          const next: Settings = { harness, executables: paths, model: model.trim() || null };
-          void api
-            .saveSettings(next)
-            .then(async () => {
-              saved(next);
-              setExecutables(paths);
-              setNotice(
-                desktop
-                  ? "Settings saved."
-                  : "Demo settings saved in memory only.",
-              );
-              await check();
-            })
-            .catch((failure) => setError(errorText(failure)))
-            .finally(() => setSaving(false));
-        }}
-      >
-        <label>
-          Default agent
-          <select value={harness} onChange={event => chooseHarness(event.target.value)} disabled={!harnesses.length}>
-            {!harnesses.length && <option value={harness}>{harnessError ? "Agents unavailable" : "Loading agents…"}</option>}
-            {harnesses.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-          </select>
-          {harnessError && <span className="caption warning-text">Could not list agents: {harnessError}</span>}
-        </label>
-        {harnesses.map(item => (
-          <label key={item.id}>
-            {item.name} executable <span className="muted">(optional)</span>
-            <input
-              value={executables[item.id] ?? ""}
-              onChange={(event) => setExecutables(current => ({ ...current, [item.id]: event.target.value }))}
-              placeholder={item.defaultExecutable}
-            />
-          </label>
-        ))}
-        {harnesses.length > 0 && <span className="caption">
-          Leave empty to find the CLI on PATH. Use an absolute path if your desktop app cannot find it.
-        </span>}
-        <label>
-          Default model for {harnessName(harnesses, harness)} <span className="muted">(optional)</span>
-          <input
-            value={model}
-            onChange={(event) => setModel(event.target.value)}
-            placeholder="Use the CLI default"
-          />
-        </label>
-        <div className="row">
-          <button className="primary" disabled={saving || !harness}>
-            {saving ? "Saving…" : "Save settings"}
-          </button>
-          <span className="caption" role="status">
-            {notice}
-          </span>
-        </div>
-      </form>
-      {error && (
-        <p role="alert" className="banner error">
-          {error}
-        </p>
-      )}
-      <section className="diagnostics">
-        <div className="row between">
-          <h3>CLI diagnostics</h3>
-          <button
-            onClick={() => {
-              setError(null);
-              void check();
-            }}
-            disabled={checking}
-          >
-            <RefreshCw size={13} className={checking ? "spin" : ""} />
-            {checking ? "Checking…" : "Check again"}
-          </button>
-        </div>
-        {diagnostics && (
-          <>
-            <dl>
-              <dt>Platform</dt>
-              <dd>{diagnostics.platform}</dd>
-              <dt>Git</dt>
-              <dd>{diagnostics.gitVersion ?? "Not found / unavailable"}</dd>
-            </dl>
-            {diagnostics.error && (
-              <p className="warning-text">{diagnostics.error}</p>
-            )}
-            {desktop && !diagnostics.gitVersion && (
-              <div className="setup-help">
-                <p>
-                  Install Git, then reopen heffatron2000 so the desktop app picks up
-                  your PATH.
-                </p>
-              </div>
-            )}
-            {diagnostics.harnesses.map(item => {
-              const hint = harnesses.find(info => info.id === item.id)?.setupHint;
-              return (
-                <section className="harness-diagnostics" key={item.id} aria-label={`${item.name} diagnostics`}>
-                  <h4>{item.name}</h4>
-                  <dl>
-                    <dt>Version</dt>
-                    <dd>{item.version ?? "Not found / unavailable"}</dd>
-                    <dt>Authentication</dt>
-                    <dd>
-                      {item.authenticated === true ? (
-                        <>
-                          <Check size={13} />
-                          Signed in {item.accountLabel}
-                        </>
-                      ) : item.authenticated === false ? (
-                        "Not signed in"
-                      ) : (
-                        "Could not verify"
-                      )}
-                    </dd>
-                  </dl>
-                  {item.error && <p className="warning-text">{item.error}</p>}
-                  {(item.error || !item.version) && hint && (
-                    <div className="setup-help"><p>{hint}</p></div>
-                  )}
-                </section>
-              );
-            })}
-          </>
-        )}
-      </section>
-    </Modal>
-  );
-}
-
-createRoot(document.getElementById("root")!).render(<ThemeProvider><App /></ThemeProvider>);
+createRoot(document.getElementById("root")!).render(<ConfigProvider><App /></ConfigProvider>);

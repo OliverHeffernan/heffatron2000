@@ -104,16 +104,22 @@ impl Harness for Claude {
         let coding = matches!(config.mode, Mode::Coding);
         let mut args: Vec<String> = Vec::new();
         match &config.mode {
-            Mode::Coding => args.extend(
-                // Edits inside the checkout proceed; commands and other risky tools ask the app.
-                [
-                    "--permission-prompt-tool",
-                    "stdio",
-                    "--permission-mode",
-                    "acceptEdits",
-                ]
-                .map(String::from),
-            ),
+            Mode::Coding => {
+                // Edits inside the checkout (and extra writable folders) proceed;
+                // commands and other risky tools ask the app.
+                args.extend(
+                    [
+                        "--permission-prompt-tool",
+                        "stdio",
+                        "--permission-mode",
+                        "acceptEdits",
+                    ]
+                    .map(String::from),
+                );
+                for dir in config.writable {
+                    args.extend(["--add-dir".into(), dir.to_string_lossy().to_string()]);
+                }
+            }
             Mode::Review {
                 instructions,
                 schema,

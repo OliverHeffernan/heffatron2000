@@ -6,7 +6,6 @@
   "scripts": {
     "dev": "rsbuild dev",
     "build": "tsc -b && vite build",
-    "test": "vitest run",
     "tauri": "tauri",
     "desktop": "tauri dev",
     "desktop:build": "tauri build",
@@ -31,8 +30,7 @@
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^5.0.0",
     "typescript": "~5.9.3",
-    "vite": "^7.3.0",
-    "vitest": "^4.0.0"
+    "vite": "^7.3.0"
   },
   "packageManager": "pnpm@10.12.1"
 }

@@ -270,7 +270,13 @@ export function PaneLayout({ taskId, render, active = true, mode = "threads", se
             const candidates = panes.filter(item => item.node.id !== focused && (edge === "left" ? item.x + item.width / 2 < cx : edge === "right" ? item.x + item.width / 2 > cx : edge === "top" ? item.y + item.height / 2 < cy : item.y + item.height / 2 > cy));
             const targetPane = candidates.sort((a,b) => Math.hypot(a.x+a.width/2-cx,a.y+a.height/2-cy)-Math.hypot(b.x+b.width/2-cx,b.y+b.height/2-cy))[0]?.node;
             const selected = panes.find(item => item.node.id === focused)?.node;
-            if (targetPane && selected?.activeTab) {
+            if (selected?.activeTab && selected.tabs.length > 1) {
+              // A tab with siblings splits off in that direction, like dropping it on that edge.
+              const newPaneId = crypto.randomUUID();
+              restoreFocus.current = { paneId: newPaneId, tabId: selected.activeTab };
+              setFocusedId(newPaneId);
+              setLayout(previous => splitTab(previous, selected.activeTab!, selected.id, edge, newPaneId));
+            } else if (targetPane && selected?.activeTab) {
               restoreFocus.current = { paneId: targetPane.id, tabId: selected.activeTab };
               setFocusedId(targetPane.id);
               setLayout(previous => moveTab(previous, selected.activeTab!, targetPane.id));

@@ -377,6 +377,8 @@ struct CodexSession {
     client: Arc<Client>,
     thread: String,
     cwd: String,
+    /// The checkout and any extra folders coding turns may write.
+    writable: Vec<String>,
     model: Option<String>,
     /// None for coding turns; the output schema for review turns.
     schema: Option<Value>,
@@ -399,6 +401,13 @@ impl CodexSession {
             return Err(NOT_SIGNED_IN.into());
         }
         let cwd = cwd.to_string_lossy().to_string();
+        let mut writable = vec![cwd.clone()];
+        writable.extend(
+            config
+                .writable
+                .iter()
+                .map(|p| p.to_string_lossy().to_string()),
+        );
         let (sandbox, approval) = match config.mode {
             Mode::Coding => ("workspace-write", "on-request"),
             Mode::Review { .. } => ("read-only", "never"),
@@ -423,6 +432,7 @@ impl CodexSession {
             client,
             thread,
             cwd,
+            writable,
             model: config.model.map(String::from),
             schema: match config.mode {
                 Mode::Coding => None,
@@ -451,7 +461,7 @@ impl Session for CodexSession {
             "input": input,
             "model": self.model,
             "approvalPolicy": if coding {"on-request"} else {"never"},
-            "sandboxPolicy": if coding {json!({"type":"workspaceWrite","writableRoots":[self.cwd],"networkAccess":false})} else {json!({"type":"readOnly","networkAccess":false})},
+            "sandboxPolicy": if coding {json!({"type":"workspaceWrite","writableRoots":self.writable,"networkAccess":false})} else {json!({"type":"readOnly","networkAccess":false})},
         });
         if let Some(schema) = &self.schema {
             params["outputSchema"] = schema.clone();
