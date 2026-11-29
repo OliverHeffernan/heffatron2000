@@ -138,7 +138,10 @@ async fn project_free_threads_keep_private_files_and_resume_chat_without_git_rev
     assert_eq!(entries[0].path, "policy.ts");
 
     service
-        .start(&task.id, Action::Code("Help me explore an idea".into()))
+        .start(
+            &task.id,
+            Action::Code("Help me explore an idea".into(), vec![]),
+        )
         .unwrap();
     let pending = wait_for(&service, &task.id, |task| !task.approvals.is_empty()).await;
     service
@@ -186,7 +189,7 @@ async fn project_free_threads_keep_private_files_and_resume_chat_without_git_rev
         .unwrap()
         .contains("verified = 5"));
     service
-        .start(&task.id, Action::Code("Continue that idea".into()))
+        .start(&task.id, Action::Code("Continue that idea".into(), vec![]))
         .unwrap();
     let pending = wait_for(&service, &task.id, |task| !task.approvals.is_empty()).await;
     service
@@ -210,8 +213,194 @@ async fn project_free_threads_keep_private_files_and_resume_chat_without_git_rev
     std::os::unix::fs::symlink(&moved, &workspace).unwrap();
     assert!(service.task_worktree(&task.id).is_err());
     assert!(service
-        .start(&task.id, Action::Code("Do not run".into()))
+        .start(&task.id, Action::Code("Do not run".into(), vec![]))
         .is_err());
+}
+
+async fn steer_running_turn(harness: &str, fixture: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let peer = root.join(format!("{harness} fixture.py"));
+    fs::write(&peer, fixture).unwrap();
+    fs::set_permissions(&peer, fs::Permissions::from_mode(0o755)).unwrap();
+    let service = Service::open(root.join("state"), |_| {}).unwrap();
+    service
+        .save_settings(&Settings {
+            harness: harness.into(),
+            executables: [(harness.to_string(), peer.to_string_lossy().into())].into(),
+            model: None,
+        })
+        .unwrap();
+    let task = service.create_task("", "Steering", None).unwrap();
+    assert!(service
+        .steer(&task.id, "Too early".into(), vec![])
+        .await
+        .unwrap_err()
+        .contains("No turn is running"));
+    service
+        .start(&task.id, Action::Code("WAIT_FOR_STEER".into(), vec![]))
+        .unwrap();
+    // The turn accepts steering once the agent's session is connected.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while let Err(error) = service
+        .steer(&task.id, "focus on the tests".into(), vec![])
+        .await
+    {
+        assert!(tokio::time::Instant::now() < deadline, "{error}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let finished = wait_for(&service, &task.id, |task| task.status != "running").await;
+    assert_eq!(finished.status, "idle", "{:?}", finished.error);
+    let texts: Vec<(&str, &str)> = finished
+        .messages
+        .iter()
+        .filter(|m| m.role == "user" || m.role == "assistant")
+        .map(|m| (m.role.as_str(), m.text.as_str()))
+        .collect();
+    assert_eq!(texts.first(), Some(&("user", "WAIT_FOR_STEER")));
+    assert!(texts.contains(&("user", "focus on the tests")), "{texts:?}");
+    assert_eq!(
+        texts.last(),
+        Some(&("assistant", "Steered: focus on the tests"))
+    );
+}
+
+#[tokio::test]
+async fn codex_turns_take_steered_messages_and_later_turns_use_a_switched_model() {
+    steer_running_turn("codex", include_str!("fixtures/codex.py")).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let peer = root.join("codex fixture.py");
+    fs::write(&peer, include_str!("fixtures/codex.py")).unwrap();
+    fs::set_permissions(&peer, fs::Permissions::from_mode(0o755)).unwrap();
+    let service = Service::open(root.join("state"), |_| {}).unwrap();
+    service
+        .save_settings(&Settings {
+            harness: "codex".into(),
+            executables: [("codex".to_string(), peer.to_string_lossy().into())].into(),
+            model: None,
+        })
+        .unwrap();
+    let task = service
+        .create_task("", "Switch model", Some("first-model".into()))
+        .unwrap();
+    for (model, prompt) in [(Some("first-model"), "One"), (Some("second-model"), "Two")] {
+        let updated = service
+            .set_task_model(&task.id, model.map(|m| format!("  {m} ")))
+            .unwrap();
+        assert_eq!(updated.model.as_deref(), model);
+        service
+            .start(&task.id, Action::Code(prompt.into(), vec![]))
+            .unwrap();
+        let pending = wait_for(&service, &task.id, |task| !task.approvals.is_empty()).await;
+        service
+            .approve(&task.id, &pending.approvals[0].id, "decline")
+            .await
+            .unwrap();
+        wait_for(&service, &task.id, |task| task.status == "idle").await;
+    }
+    let models: Vec<serde_json::Value> = fs::read_to_string(root.join("protocol.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|request| request["method"] == "turn/start")
+        .map(|request| request["params"]["model"].clone())
+        .collect();
+    assert_eq!(models, ["first-model", "second-model"]);
+    let cleared = service.set_task_model(&task.id, Some(" ".into())).unwrap();
+    assert_eq!(cleared.model, None);
+}
+
+#[tokio::test]
+async fn claude_code_steered_messages_that_start_their_own_turn_finish_in_the_same_run() {
+    steer_running_turn("claude", include_str!("fixtures/claude.py")).await;
+}
+
+#[tokio::test]
+async fn attachments_are_saved_outside_the_checkout_and_sent_to_the_agent() {
+    use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+    use margin_core::model::NewAttachment;
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let peer = root.join("codex fixture.py");
+    fs::write(&peer, include_str!("fixtures/codex.py")).unwrap();
+    fs::set_permissions(&peer, fs::Permissions::from_mode(0o755)).unwrap();
+    let data = root.join("state");
+    let service = Service::open(data.clone(), |_| {}).unwrap();
+    service
+        .save_settings(&Settings {
+            harness: "codex".into(),
+            executables: [("codex".to_string(), peer.to_string_lossy().into())].into(),
+            model: None,
+        })
+        .unwrap();
+    let task = service.create_task("", "Attachments", None).unwrap();
+    let attach = |name: &str, mime_type: &str, data: &[u8]| NewAttachment {
+        name: name.into(),
+        mime_type: mime_type.into(),
+        data: BASE64.encode(data),
+    };
+    let too_many = vec![attach("a.txt", "text/plain", b"a"); 11];
+    assert!(service
+        .start(&task.id, Action::Code("Too many".into(), too_many))
+        .is_err());
+    let files = vec![
+        attach("../../screen shot.png", "image/png", b"\x89PNG fixture"),
+        attach("notes.txt", "text/plain", b"remember this"),
+    ];
+    service
+        .start(&task.id, Action::Code("What do these show?".into(), files))
+        .unwrap();
+    let pending = wait_for(&service, &task.id, |task| !task.approvals.is_empty()).await;
+    service
+        .approve(&task.id, &pending.approvals[0].id, "decline")
+        .await
+        .unwrap();
+    let finished = wait_for(&service, &task.id, |task| task.status == "idle").await;
+
+    let sent = finished.messages.iter().find(|m| m.role == "user").unwrap();
+    assert_eq!(sent.text, "What do these show?");
+    let names: Vec<&str> = sent.attachments.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, ["screen shot.png", "notes.txt"]);
+    let folder = fs::canonicalize(data.join("attachments").join(&task.id)).unwrap();
+    let workspace = service.task_worktree(&task.id).unwrap();
+    for attachment in &sent.attachments {
+        let path = fs::canonicalize(&attachment.path).unwrap();
+        assert!(path.starts_with(&folder), "{path:?} is outside {folder:?}");
+        assert!(!path.starts_with(&workspace));
+    }
+    assert_eq!(
+        fs::read(&sent.attachments[1].path).unwrap(),
+        b"remember this"
+    );
+    assert_eq!(sent.attachments[1].size, 13);
+
+    let turn = fs::read_to_string(root.join("protocol.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|request| request["method"] == "turn/start")
+        .unwrap();
+    let input = turn["params"]["input"].as_array().unwrap();
+    // Context, the list of files, the image, then the user's words last.
+    assert_eq!(input.len(), 4);
+    let listing = input[1]["text"].as_str().unwrap();
+    assert!(listing.contains(&sent.attachments[1].path), "{listing}");
+    assert!(listing.contains(&sent.attachments[0].path), "{listing}");
+    assert_eq!(input[2]["type"], "localImage");
+    assert_eq!(input[2]["path"], sent.attachments[0].path.as_str());
+    assert_eq!(input[3]["text"], "What do these show?");
+    let roots = turn["params"]["sandboxPolicy"]["writableRoots"]
+        .as_array()
+        .unwrap();
+    let readable = data.join("attachments").join(&task.id);
+    assert!(
+        roots
+            .iter()
+            .any(|r| r == readable.to_string_lossy().as_ref()),
+        "{roots:?}"
+    );
 }
 
 #[tokio::test]
@@ -252,9 +441,9 @@ async fn shared_checkout_turns_are_serialized_even_through_project_aliases() {
         .create_task(repo.to_str().unwrap(), "Independent", None)
         .unwrap();
     service
-        .start(&first.id, Action::Code("WAIT_FOR_INTERRUPT".into()))
+        .start(&first.id, Action::Code("WAIT_FOR_INTERRUPT".into(), vec![]))
         .unwrap();
-    for action in [Action::Code("Overlap".into()), Action::Review] {
+    for action in [Action::Code("Overlap".into(), vec![]), Action::Review] {
         assert!(service
             .start(&second.id, action)
             .unwrap_err()
@@ -276,7 +465,10 @@ async fn shared_checkout_turns_are_serialized_even_through_project_aliases() {
     service.interrupt(&first.id).await.unwrap();
     wait_for(&service, &first.id, |t| t.status == "interrupted").await;
     service
-        .start(&second.id, Action::Code("Continue after stop".into()))
+        .start(
+            &second.id,
+            Action::Code("Continue after stop".into(), vec![]),
+        )
         .unwrap();
     let awaiting = wait_for(&service, &second.id, |t| {
         t.status == "needsApproval" || t.status == "error"
@@ -340,7 +532,7 @@ async fn archiving_is_reversible_durable_and_preserves_history_without_starting_
         .unwrap();
     assert!(!task.archived);
     service
-        .start(&task.id, Action::Code("Update policy".into()))
+        .start(&task.id, Action::Code("Update policy".into(), vec![]))
         .unwrap();
     assert!(service
         .set_task_archived(&task.id, true)
@@ -365,12 +557,33 @@ async fn archiving_is_reversible_durable_and_preserves_history_without_starting_
     let worktree = Path::new(&task.worktree_path);
     fs::write(worktree.join("untracked.txt"), "keep unsaved work\n").unwrap();
     let patch = git::text(worktree, &["diff"]).unwrap();
+    // Archiving removes the thread's own worktree, so it refuses to drop uncommitted work.
+    assert!(service
+        .set_task_archived(&task.id, true)
+        .unwrap_err()
+        .contains("uncommitted changes"));
+    assert!(!service.task(&task.id).unwrap().archived);
+    assert_eq!(git::text(worktree, &["diff"]).unwrap(), patch);
+    assert!(worktree.join("untracked.txt").exists());
+    git::output(worktree, &["add", "-A"]).unwrap();
+    git::output(worktree, &["commit", "-m", "Thread work"]).unwrap();
+    let committed = git::text(worktree, &["rev-parse", "HEAD"]).unwrap();
     let archived = service.set_task_archived(&task.id, true).unwrap();
+    assert!(!worktree.exists());
+    assert_eq!(
+        git::text(
+            &repo,
+            &["rev-parse", &format!("refs/heads/{}", task.branch)]
+        )
+        .unwrap(),
+        committed,
+        "The branch outlives the worktree"
+    );
     let mut expected = serde_json::to_value(&ready).unwrap();
     expected["archived"] = serde_json::json!(true);
     assert_eq!(serde_json::to_value(&archived).unwrap(), expected);
     assert!(updates.lock().unwrap().last().unwrap().archived);
-    for action in [Action::Code("Must not run".into()), Action::Review] {
+    for action in [Action::Code("Must not run".into(), vec![]), Action::Review] {
         assert!(service
             .start(&task.id, action)
             .unwrap_err()
@@ -383,15 +596,21 @@ async fn archiving_is_reversible_durable_and_preserves_history_without_starting_
         expected
     );
     assert!(service.state().unwrap().tasks[0].archived);
-    assert_eq!(git::text(worktree, &["diff"]).unwrap(), patch);
-    assert_eq!(
-        fs::read_to_string(worktree.join("untracked.txt")).unwrap(),
-        "keep unsaved work\n"
-    );
+    // Viewing an archived thread must not fail on its missing worktree.
+    assert!(service.refresh(&task.id).unwrap().archived);
+    // Restoring checks the branch out again, with the same Git identity.
     let restored = service.set_task_archived(&task.id, false).unwrap();
     assert_eq!(
         serde_json::to_value(restored).unwrap(),
         serde_json::to_value(&ready).unwrap()
+    );
+    assert_eq!(
+        git::text(worktree, &["rev-parse", "HEAD"]).unwrap(),
+        committed
+    );
+    assert_eq!(
+        fs::read_to_string(worktree.join("untracked.txt")).unwrap(),
+        "keep unsaved work\n"
     );
     drop(service);
     let service = Service::open(data, |_| {}).unwrap();
@@ -402,7 +621,10 @@ async fn archiving_is_reversible_durable_and_preserves_history_without_starting_
         "Archive/restore must not call Codex"
     );
     service
-        .start(&task.id, Action::Code("Continue restored thread".into()))
+        .start(
+            &task.id,
+            Action::Code("Continue restored thread".into(), vec![]),
+        )
         .unwrap();
     let awaiting = wait_for(&service, &task.id, |t| t.status == "needsApproval").await;
     service
@@ -415,6 +637,33 @@ async fn archiving_is_reversible_durable_and_preserves_history_without_starting_
     .await;
     assert_eq!(ready.status, "idle", "{:?}", ready.error);
     service.shutdown().await;
+
+    fs::write(
+        repo.join("dirty.txt"),
+        "uncommitted in the original checkout\n",
+    )
+    .unwrap();
+    let reference = git::text(&repo, &["symbolic-ref", "HEAD"]).unwrap();
+    let current = service
+        .create_task_with_options(
+            repo.to_str().unwrap(),
+            "Work in the current checkout",
+            None,
+            Some(CreateTaskOptions {
+                branch_ref: reference,
+                checkout_mode: CheckoutMode::Reuse,
+            }),
+            None,
+        )
+        .unwrap();
+    assert!(
+        service
+            .set_task_archived(&current.id, true)
+            .unwrap()
+            .archived
+    );
+    assert!(repo.join("dirty.txt").exists());
+    assert!(service.set_task_archived(&current.id, false).is_ok());
 }
 
 #[tokio::test]
@@ -452,7 +701,7 @@ async fn separate_tasks_can_run_concurrently_and_a_declined_command_does_not_exe
     assert!(service.state().unwrap().settings.model.is_none());
     for task in [&first, &second] {
         service
-            .start(&task.id, Action::Code("Update policy".into()))
+            .start(&task.id, Action::Code("Update policy".into(), vec![]))
             .unwrap();
     }
     let awaiting_first = wait_for(&service, &first.id, |t| t.status == "needsApproval").await;
@@ -525,7 +774,7 @@ async fn local_sessions_preserve_revisions_approvals_evidence_and_restart_histor
         })
         .unwrap();
     service
-        .start(&task.id, Action::Code("Update the policy".into()))
+        .start(&task.id, Action::Code("Update the policy".into(), vec![]))
         .unwrap();
     let awaiting = wait_for(&service, &task.id, |t| t.status == "needsApproval").await;
     assert!(
@@ -555,7 +804,10 @@ async fn local_sessions_preserve_revisions_approvals_evidence_and_restart_histor
         "export const retries = 2;\n"
     );
     service
-        .start(&task.id, Action::Code("Why this limit? Adjust it.".into()))
+        .start(
+            &task.id,
+            Action::Code("Why this limit? Adjust it.".into(), vec![]),
+        )
         .unwrap();
     let awaiting = wait_for(&service, &task.id, |t| t.status == "needsApproval").await;
     service
@@ -596,7 +848,7 @@ async fn local_sessions_preserve_revisions_approvals_evidence_and_restart_histor
     // Exercise resumed coding and review after a process/store restart as well.
     for id in [&task.id, &second.id] {
         restored
-            .start(id, Action::Code("Continue after restart".into()))
+            .start(id, Action::Code("Continue after restart".into(), vec![]))
             .unwrap();
         let awaiting = wait_for(&restored, id, |t| t.status == "needsApproval").await;
         restored
@@ -675,7 +927,10 @@ async fn local_sessions_preserve_revisions_approvals_evidence_and_restart_histor
         && r["params"].get("outputSchema").is_none()));
     assert_protocol_model(root, &restored.task(&second.id).unwrap());
     restored
-        .start(&second.id, Action::Code("WAIT_FOR_INTERRUPT".into()))
+        .start(
+            &second.id,
+            Action::Code("WAIT_FOR_INTERRUPT".into(), vec![]),
+        )
         .unwrap();
     wait_for(&restored, &second.id, |t| {
         t.messages.iter().any(|m| m.role == "user")
@@ -775,7 +1030,7 @@ async fn ordinary_chat_handles_unavailable_and_stale_briefs_and_keeps_legacy_his
         }
         let prompt = "  Why did this change?\nKeep my words intact: café.  ";
         service
-            .start(&task.id, Action::Code(prompt.into()))
+            .start(&task.id, Action::Code(prompt.into(), vec![]))
             .unwrap();
         let awaiting = wait_for(&service, &task.id, |t| {
             t.status == "needsApproval" || t.status == "error"
@@ -1029,7 +1284,7 @@ async fn claude_code_threads_stream_ask_for_commands_resume_and_produce_briefs()
         .unwrap();
     assert_eq!(task.harness, "claude");
     service
-        .start(&task.id, Action::Code("Add the constant".into()))
+        .start(&task.id, Action::Code("Add the constant".into(), vec![]))
         .unwrap();
     let awaiting = wait_for(&service, &task.id, |t| t.status == "needsApproval").await;
     let approval = &awaiting.approvals[0];
@@ -1076,7 +1331,7 @@ async fn claude_code_threads_stream_ask_for_commands_resume_and_produce_briefs()
 
     // A second message continues the same Claude Code session.
     service
-        .start(&task.id, Action::Code("Again".into()))
+        .start(&task.id, Action::Code("Again".into(), vec![]))
         .unwrap();
     let awaiting = wait_for(&service, &task.id, |t| t.status == "needsApproval").await;
     service
@@ -1209,7 +1464,7 @@ async fn agents_start_sub_threads_in_their_own_worktrees_and_see_their_results()
         )
         .unwrap();
     service
-        .start(&parent.id, Action::Code("SPAWN_SUB_THREADS".into()))
+        .start(&parent.id, Action::Code("SPAWN_SUB_THREADS".into(), vec![]))
         .unwrap();
     let children = tokio::time::timeout(Duration::from_secs(20), async {
         loop {
@@ -1269,7 +1524,7 @@ async fn agents_start_sub_threads_in_their_own_worktrees_and_see_their_results()
 
     // The parent's next turn sees each sub-thread's status, branch and answer.
     service
-        .start(&parent.id, Action::Code("QUICK merged.txt".into()))
+        .start(&parent.id, Action::Code("QUICK merged.txt".into(), vec![]))
         .unwrap();
     wait_for(&service, &parent.id, |t| {
         t.status == "idle" && t.messages.iter().any(|m| m.text.contains("merged.txt"))

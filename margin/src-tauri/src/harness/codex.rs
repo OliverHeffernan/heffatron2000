@@ -1,4 +1,4 @@
-use super::{display, process, Event, Harness, Mode, Session, SessionConfig, TurnEnd};
+use super::{display, process, Event, Harness, Input, Mode, Session, SessionConfig, TurnEnd};
 use crate::model::{Approval, HarnessInfo, ModelOption};
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -450,11 +450,8 @@ impl Session for CodexSession {
     fn thread_id(&self) -> String {
         self.thread.clone()
     }
-    async fn send(&self, input: &[String]) -> Result<(), String> {
-        let input: Vec<Value> = input
-            .iter()
-            .map(|text| json!({"type":"text","text":text}))
-            .collect();
+    async fn send(&self, input: &[Input]) -> Result<(), String> {
+        let input = input_json(input);
         let coding = self.schema.is_none();
         let mut params = json!({
             "threadId": self.thread,
@@ -473,6 +470,13 @@ impl Session for CodexSession {
             .ok_or("Codex did not return a turn ID")?;
         *self.turn.lock().await = Some(turn.into());
         Ok(())
+    }
+    async fn steer(&self, input: &[Input]) -> Result<(), String> {
+        let turn = self.turn.lock().await.clone();
+        let turn = turn.ok_or("No turn is running to steer. Send the message instead.")?;
+        let params =
+            json!({"threadId":self.thread,"input":input_json(input),"expectedTurnId":turn});
+        self.client.request("turn/steer", params).await.map(|_| ())
     }
     async fn next_event(&self) -> Event {
         let mut events = self.client.events.lock().await;
@@ -635,4 +639,14 @@ impl CodexSession {
             _ => None,
         }
     }
+}
+
+fn input_json(input: &[Input]) -> Vec<Value> {
+    input
+        .iter()
+        .map(|part| match part {
+            Input::Text(text) => json!({"type":"text","text":text}),
+            Input::Image { path, .. } => json!({"type":"localImage","path":path}),
+        })
+        .collect()
 }

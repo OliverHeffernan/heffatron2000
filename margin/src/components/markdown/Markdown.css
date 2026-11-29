@@ -1,0 +1,2 @@
+.markdown .file-reference { display: inline; min-height: 0; padding: 0; border: 0; border-radius: 2px; color: var(--focus); font: inherit; text-align: left; text-decoration: underline; text-underline-offset: 3px; vertical-align: baseline; overflow-wrap: anywhere; }
+.markdown .file-reference:hover { background: transparent; color: var(--fg); }

@@ -40,6 +40,8 @@ fn lua_drives_themes_keymaps_and_files_and_each_run_starts_fresh() {
         heffatron.scheme = "light"
         heffatron.terminal.brightBlue = "#123456"
         heffatron.keymap.set("terminal_back", "Ctrl+G")
+        heffatron.keymap.set("chat_top", "Shift+K  g")
+        heffatron.keymap.set("chat_search", "?")
         for _, action in ipairs({"pane_left", "pane_right"}) do heffatron.keymap.set(action, "alt+" .. action:sub(-1)) end
         assert(heffatron.config_dir ~= nil and io == nil and os == nil and load == nil)
         "##,
@@ -52,6 +54,8 @@ fn lua_drives_themes_keymaps_and_files_and_each_run_starts_fresh() {
     assert_eq!(config.terminal["brightBlue"], "#123456");
     assert_eq!(config.keymap["terminal_back"], "ctrl+g");
     assert_eq!(config.keymap["pane_right"], "alt+t");
+    assert_eq!(config.keymap["chat_top"], "shift+k  g");
+    assert_eq!(config.keymap["chat_search"], "?");
     // Removing a line removes the setting on the next run.
     fs::write(dir.join("init.lua"), "heffatron.colors.fg = \"#ffffff\"").unwrap();
     let config = config::load(dir).unwrap();
@@ -91,6 +95,10 @@ fn mistakes_are_reported_with_their_file_and_line_and_files_stay_in_the_folder()
         (
             "heffatron.keymap.set('back', 'hyper+q')",
             "invalid key \"hyper+q\" for back",
+        ),
+        (
+            "heffatron.keymap.set('chat_top', 'g hyper+g')",
+            "invalid key \"g hyper+g\" for chat_top",
         ),
         ("heffatron.scheme = 'blue'", "must be \"dark\" or \"light\""),
         ("heffatron.colors = {}", "heffatron.colors cannot be set"),

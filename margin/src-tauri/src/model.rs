@@ -71,6 +71,9 @@ pub struct Message {
     pub role: String,
     pub text: String,
     pub created_at: String,
+    /// Files the user attached to this message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
 }
 impl Message {
     pub fn new(role: &str, text: &str) -> Self {
@@ -79,8 +82,34 @@ impl Message {
             role: role.into(),
             text: text.into(),
             created_at: now(),
+            attachments: Vec::new(),
         }
     }
+}
+
+/// A file attached to a chat message, saved in the app's data folder outside the checkout.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Attachment {
+    pub name: String,
+    pub path: String,
+    pub mime_type: String,
+    pub size: u64,
+}
+impl Attachment {
+    /// Whether the agent CLIs accept this file as an image input.
+    pub fn is_image(&self) -> bool {
+        ["image/png", "image/jpeg", "image/gif", "image/webp"].contains(&self.mime_type.as_str())
+    }
+}
+
+/// A file the user is attaching, as sent by the app: its contents are base64.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewAttachment {
+    pub name: String,
+    pub mime_type: String,
+    pub data: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

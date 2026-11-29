@@ -16,6 +16,7 @@ if "--version" in sys.argv:
 lock = threading.Lock()
 approvals = {}
 turns = {}
+steers = {}
 
 def send(message):
     with lock:
@@ -39,6 +40,10 @@ def run(params, turn, cancelled):
         subprocess.run(["git", "add", name], check=True)
         subprocess.run(["git", "commit", "-qm", f"Add {name}"], check=True)
         answer = f"Wrote and committed {name}."
+    elif coding and "WAIT_FOR_STEER" in prompt:
+        steer = steers[turn]
+        steer["ready"].wait(15)
+        answer = "Steered: " + steer["text"]
     elif coding:
         if "WAIT_FOR_INTERRUPT" in prompt:
             cancelled.wait(15)
@@ -85,7 +90,7 @@ for line in sys.stdin:
     params = message.get("params", {})
     if "id" not in message:
         continue
-    if method in ("thread/start", "thread/resume", "turn/start"):
+    if method in ("thread/start", "thread/resume", "turn/start", "turn/steer"):
         # Outside the worktree so recording cannot affect snapshots or evidence.
         with Path(__file__).with_name("protocol.jsonl").open("a") as protocol:
             protocol.write(json.dumps({"cwd": os.getcwd(), "method": method, "params": params}) + "\n")
@@ -106,9 +111,18 @@ for line in sys.stdin:
         turn = str(uuid.uuid4())
         cancelled = threading.Event()
         turns[turn] = cancelled
+        steers[turn] = {"ready": threading.Event(), "text": None}
         send({"id": message["id"], "result": {"turn": {"id": turn, "status": "inProgress"}}})
         threading.Thread(target=run, args=(params, turn, cancelled), daemon=True).start()
         continue
+    elif method == "turn/steer":
+        steer = steers.get(params["expectedTurnId"])
+        if not steer or steer["ready"].is_set():
+            send({"id": message["id"], "error": {"code": -32600, "message": "no active turn to steer"}})
+            continue
+        steer["text"] = params["input"][-1]["text"]
+        steer["ready"].set()
+        result = {"turnId": params["expectedTurnId"]}
     elif method == "turn/interrupt":
         turns[params["turnId"]].set()
     send({"id": message["id"], "result": result})

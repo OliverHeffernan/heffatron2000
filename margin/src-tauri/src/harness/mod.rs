@@ -35,6 +35,16 @@ pub struct SessionConfig<'a> {
     pub writable: &'a [PathBuf],
 }
 
+/// One part of a turn's input.
+pub enum Input {
+    Text(String),
+    /// An image file the model should see, such as a screenshot.
+    Image {
+        path: PathBuf,
+        mime_type: String,
+    },
+}
+
 /// What happened during a turn, in terms the app understands. Item IDs are
 /// unique across turns of the same thread.
 pub enum Event {
@@ -108,7 +118,9 @@ pub trait Session: Send + Sync {
     /// Persist this to continue the conversation in a later session.
     fn thread_id(&self) -> String;
     /// Starts a turn with the given input parts, in order.
-    async fn send(&self, input: &[String]) -> Result<(), String>;
+    async fn send(&self, input: &[Input]) -> Result<(), String>;
+    /// Adds the user's input to the running turn, which reads it as soon as it can.
+    async fn steer(&self, input: &[Input]) -> Result<(), String>;
     /// The next event of the current turn.
     async fn next_event(&self) -> Event;
     async fn interrupt(&self) -> Result<(), String>;

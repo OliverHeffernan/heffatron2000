@@ -65,17 +65,26 @@ export function parseFileReference(href: string, worktreePath: string): FileRefe
   if (!(windows || root.startsWith("/"))) return null;
 
   const parts = path.split("/");
-  const rootParts = root.split("/").filter(part => part !== "" && part !== ".");
-  if (parts.some(part => part === ".." || part.toLowerCase() === ".git") || rootParts.includes("..")) return null;
-  const normalized = parts.filter(part => part !== "" && part !== ".");
+  const rootParts = root.split("/").filter((part) => part !== "" && part !== ".");
+  if (
+    parts.some((part) => part === ".." || part.toLowerCase() === ".git") ||
+    rootParts.includes("..")
+  )
+    return null;
+  const normalized = parts.filter((part) => part !== "" && part !== ".");
   const absolute = absoluteWindows || path.startsWith("/");
   let relative: string[];
   if (absolute) {
     if (absoluteWindows !== windows) return null;
     if (normalized.length <= rootParts.length) return null;
-    if (!rootParts.every((part, index) => windows
-      ? part.toLowerCase() === normalized[index]?.toLowerCase()
-      : part === normalized[index])) return null;
+    if (
+      !rootParts.every((part, index) =>
+        windows
+          ? part.toLowerCase() === normalized[index]?.toLowerCase()
+          : part === normalized[index],
+      )
+    )
+      return null;
     relative = normalized.slice(rootParts.length);
   } else {
     // A bare title or fragment is not a file reference. Directory separators or
@@ -84,5 +93,9 @@ export function parseFileReference(href: string, worktreePath: string): FileRefe
     relative = normalized;
   }
   if (!relative.length || path.endsWith("/")) return null;
-  return { path: relative.join("/"), ...(line === undefined ? {} : { line }), ...(endLine === undefined ? {} : { endLine }) };
+  return {
+    path: relative.join("/"),
+    ...(line === undefined ? {} : { line }),
+    ...(endLine === undefined ? {} : { endLine }),
+  };
 }

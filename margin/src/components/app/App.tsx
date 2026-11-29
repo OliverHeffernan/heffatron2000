@@ -1,0 +1,199 @@
+import { useEffect, useState } from "react";
+import { LoaderCircle } from "lucide-react";
+import { useAppState } from "../../hooks/useAppState";
+import { useCliRequests } from "../../hooks/useCliRequests";
+import { useNewTaskShortcut } from "../../hooks/useNewTaskShortcut";
+import { useTaskRefresh } from "../../hooks/useTaskRefresh";
+import { useThreadNavigation } from "../../hooks/useThreadNavigation";
+import { AllTasks } from "../../lib/allTasks";
+import { api, desktop } from "../../lib/api";
+import { resetDemo, type DemoExample } from "../../lib/demo";
+import type { FileReference } from "../../lib/fileReferences";
+import { errorText, statusText } from "../../lib/format";
+import type { CliRequest, Task } from "../../lib/types";
+import { useConfig } from "../ConfigProvider";
+import { NewTask } from "../new-task/NewTask";
+import { DemoTools } from "../sidebar/DemoTools";
+import { ModeIndicator } from "../sidebar/ModeIndicator";
+import { Sidebar } from "../sidebar/Sidebar";
+import { TaskList } from "../sidebar/TaskList";
+import { ThreadWorkspace } from "../workspace/ThreadWorkspace";
+import { ArchivedNotice } from "./ArchivedNotice";
+import { ConfigError } from "./ConfigError";
+import { ErrorBanner } from "./ErrorBanner";
+import { Welcome } from "./Welcome";
+
+/** What the new-task popup starts with. `ht2` fills it in; the key remounts an open popup. */
+interface Draft {
+  project: string | null;
+  prompt: string;
+  branch: string | null;
+  key: number;
+}
+const blankDraft = { project: null, prompt: "", branch: null };
+
+/** A file `ht2 open` asked to show; each new nonce opens it once. */
+interface FileRequest {
+  taskId: string;
+  file: FileReference;
+  nonce: number;
+}
+
+export function App() {
+  const { state, setState, update, loaded, error, setError, reconnect } = useAppState();
+  const { shortcuts, error: configError, config } = useConfig();
+  const [selected, setSelected] = useState("");
+  const [navMode, setNavMode] = useState("threads");
+  const [showArchived, setShowArchived] = useState(false);
+  const [newTaskOpen, setNewTaskOpen] = useState(false);
+  const [draft, setDraft] = useState<Draft>({ ...blankDraft, key: 0 });
+  const [fileRequest, setFileRequest] = useState<FileRequest | null>(null);
+  const sidebarRight = config?.sidebar === "right";
+  const task = state.tasks.find((item) => item.id === selected);
+  // Sub-threads live inside their parent's chat, never in the sidebar.
+  const threads = state.tasks.filter((item) => !item.parentId);
+  const visibleTasks = threads.filter((item) => Boolean(item.archived) === showArchived);
+
+  useThreadNavigation({
+    shortcuts,
+    enabled: loaded && !newTaskOpen,
+    mode: navMode,
+    threads: visibleTasks,
+    selected,
+    select: setSelected,
+  });
+  useTaskRefresh(task, update, setError);
+  useNewTaskShortcut(loaded, () => setNewTaskOpen(true));
+  useCliRequests(loaded, handleCliRequest);
+  useEffect(() => {
+    // Keep a visible thread selected as threads arrive, are archived, or the view changes.
+    if (loaded && !visibleTasks.some((item) => item.id === selected)) {
+      setSelected(visibleTasks[0]?.id ?? "");
+    }
+  }, [loaded, state.tasks, showArchived, selected]);
+
+  function handleCliRequest(request: CliRequest) {
+    if (request.command === "newPrompt") {
+      const { project, prompt, branch } = request;
+      setDraft((previous) => ({ project, prompt, branch, key: previous.key + 1 }));
+      setNewTaskOpen(true);
+      return;
+    }
+    // The backend validated the thread and file; reload in case the thread is newer than this list.
+    void api
+      .getState()
+      .then((next) => {
+        setState(next);
+        const target = next.tasks.find((item) => item.id === request.taskId);
+        if (!target) return;
+        setNewTaskOpen(false);
+        setShowArchived(Boolean(target.archived));
+        setSelected(target.id);
+        if (!request.file) return;
+        const file = { path: request.file, ...(request.line ? { line: request.line } : {}) };
+        setFileRequest((previous) => ({
+          taskId: target.id,
+          file,
+          nonce: (previous?.nonce ?? 0) + 1,
+        }));
+      })
+      .catch((failure) => setError(errorText(failure)));
+  }
+  async function changeArchive(id: string, archived: boolean) {
+    try {
+      update(await api.setTaskArchived(id, archived));
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  }
+  function loadDemo(example: DemoExample) {
+    const next = resetDemo(example);
+    setState(next);
+    setSelected(next.tasks[0]?.id ?? "");
+    setError(null);
+  }
+  function closeNewTask(created?: Task) {
+    setDraft((previous) => ({ ...previous, ...blankDraft }));
+    setNewTaskOpen(false);
+    if (!created) return;
+    update(created);
+    setShowArchived(false);
+    setSelected(created.id);
+  }
+
+  return (
+    <>
+      <div className={`app-layout${sidebarRight ? " sidebar-right" : ""}`}>
+        <Sidebar right={sidebarRight}>
+          {!desktop && <DemoTools load={loadDemo} />}
+          <div className="task-list">
+            <TaskList
+              tasks={threads}
+              selected={selected}
+              select={setSelected}
+              viewing={loaded && !newTaskOpen}
+              labels={statusText}
+              archivedView={showArchived}
+              onArchive={(id, archived) => void changeArchive(id, archived)}
+            />
+            {loaded && !visibleTasks.length && (
+              <p className="sidebar-empty">
+                {showArchived
+                  ? "No archived threads."
+                  : "Start a conversation with a project or a private scratch folder."}
+              </p>
+            )}
+          </div>
+          <ModeIndicator mode={navMode} />
+        </Sidebar>
+        <AllTasks.Provider value={state.tasks}>
+          <main id="main" tabIndex={-1}>
+            {configError && <ConfigError error={configError} />}
+            {task?.archived && (
+              <ArchivedNotice restore={() => void changeArchive(task.id, false)} />
+            )}
+            {error && (
+              <ErrorBanner error={error} reconnect={reconnect} dismiss={() => setError(null)} />
+            )}
+            {!loaded && (
+              <div className="empty">
+                <LoaderCircle className="spin" size={22} />
+                <p>Opening your workspace…</p>
+              </div>
+            )}
+            {loaded && (
+              <>
+                {threads.map((item) => (
+                  <ThreadWorkspace
+                    key={item.id}
+                    task={item}
+                    active={item.id === selected}
+                    update={update}
+                    mode={navMode}
+                    setMode={setNavMode}
+                    shortcuts={shortcuts}
+                    openRequest={fileRequest?.taskId === item.id ? fileRequest : undefined}
+                  />
+                ))}
+                {!visibleTasks.length && <Welcome archived={showArchived} />}
+              </>
+            )}
+          </main>
+        </AllTasks.Provider>
+      </div>
+      {newTaskOpen && (
+        <NewTask
+          key={draft.key}
+          initialProject={draft.project}
+          initialPrompt={draft.prompt}
+          initialBranch={draft.branch}
+          tasks={state.tasks}
+          defaultModel={config ? config.model : state.settings.model}
+          defaultHarness={config?.agent ?? state.settings.harness}
+          close={() => closeNewTask()}
+          created={closeNewTask}
+        />
+      )}
+    </>
+  );
+}

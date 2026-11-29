@@ -10,15 +10,18 @@ let loading: Promise<HarnessInfo[]> | null = null;
 export function loadHarnesses(): Promise<HarnessInfo[]> {
   if (cached) return Promise.resolve(cached);
   loading ??= api.listHarnesses().then(
-    result => (cached = result),
-    failure => { loading = null; throw failure; },
+    (result) => (cached = result),
+    (failure) => {
+      loading = null;
+      throw failure;
+    },
   );
   return loading;
 }
 
 /** Display name for a harness id, falling back to the id itself. */
 export function harnessName(harnesses: HarnessInfo[], id: string | null | undefined): string {
-  return harnesses.find(harness => harness.id === id)?.name || id || "the agent";
+  return harnesses.find((harness) => harness.id === id)?.name || id || "the agent";
 }
 
 export function useHarnesses(): { harnesses: HarnessInfo[]; error: string | null } {
@@ -27,9 +30,15 @@ export function useHarnesses(): { harnesses: HarnessInfo[]; error: string | null
   useEffect(() => {
     let alive = true;
     void loadHarnesses()
-      .then(result => { if (alive) setHarnesses(result); })
-      .catch(failure => { if (alive) setError(failure instanceof Error ? failure.message : String(failure)); });
-    return () => { alive = false; };
+      .then((result) => {
+        if (alive) setHarnesses(result);
+      })
+      .catch((failure) => {
+        if (alive) setError(failure instanceof Error ? failure.message : String(failure));
+      });
+    return () => {
+      alive = false;
+    };
   }, []);
   return { harnesses, error };
 }

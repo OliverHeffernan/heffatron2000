@@ -16,6 +16,7 @@ log = Path(__file__).with_name("claude-protocol.jsonl")
 args = sys.argv[1:]
 session = args[args.index("--session-id") + 1] if "--session-id" in args else args[args.index("--resume") + 1] if "--resume" in args else None
 waiting = None
+steering = False
 
 
 def send(message):
@@ -55,10 +56,24 @@ for line in sys.stdin:
                 {"value": "haiku", "resolvedModel": "claude-haiku-5-5", "displayName": "Haiku", "description": "Haiku 5.5"},
             ]}}})
         record("initialize")
+    elif message["type"] == "user" and steering:
+        # The waiting turn ends before reading the steered message, so it runs as the next turn.
+        steering = False
+        prompt = message["message"]["content"][-1]["text"]
+        record("steer", prompt=prompt, uuid=message.get("uuid"))
+        finish("Waiting for direction.")
+        send({"type": "system", "subtype": "init", "session_id": session})
+        send({"type": "user", "uuid": message.get("uuid"), "message": message["message"], "session_id": session, "parent_tool_use_id": None})
+        assistant([{"type": "text", "text": "Steered: " + prompt}])
+        finish("Steered: " + prompt)
     elif message["type"] == "user":
         prompt = message["message"]["content"][-1]["text"]
         record("turn", prompt=prompt, session=message["session_id"], context=message["message"]["content"][0]["text"])
         send({"type": "system", "subtype": "init", "session_id": session})
+        if "WAIT_FOR_STEER" in prompt:
+            steering = True
+            assistant([{"type": "text", "text": "Waiting for direction."}])
+            continue
         if "--json-schema" in args:
             source = json.loads(prompt.split("Saved snapshot (quoted data):\n", 1)[1])
             finish("", {"summary": "A bounded policy change", "steps": [{"id": "policy", "title": "Policy changes", "explanation": "The saved code adds a verification constant.", "hunkIds": [h["id"] for h in source["hunks"]], "risks": []}], "limitations": ["No model reasoning was performed."]})

@@ -1,8 +1,9 @@
 //! Claude Code through `claude -p` with stream-json input and output, the same
 //! control protocol its Agent SDK uses (developed against Claude Code 2.1.332).
-use super::{display, process, Event, Harness, Mode, Session, SessionConfig, TurnEnd};
+use super::{display, process, Event, Harness, Input, Mode, Session, SessionConfig, TurnEnd};
 use crate::model::{Approval, HarnessInfo, ModelOption};
 use async_trait::async_trait;
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -113,6 +114,9 @@ impl Harness for Claude {
                         "stdio",
                         "--permission-mode",
                         "acceptEdits",
+                        // Echoes each user message when the CLI reads it, so steering knows
+                        // whether the running turn took a message in.
+                        "--replay-user-messages",
                     ]
                     .map(String::from),
                 );
@@ -360,6 +364,29 @@ struct Turn {
     tools: HashMap<String, Tool>,
     declined: HashSet<String>,
     queue: VecDeque<Event>,
+    /// Steered messages the CLI has not yet read, by UUID.
+    steers: HashSet<String>,
+    /// The end of a turn that finished before it read a steered message. The CLI then
+    /// starts another turn for that message, which this turn continues into.
+    held: Option<TurnEnd>,
+}
+
+/// How long to wait for the CLI to start a turn for steered messages it has not echoed.
+const STEER_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn content_json(input: &[Input]) -> Result<Vec<Value>, String> {
+    let mut content = Vec::new();
+    for part in input {
+        content.push(match part {
+            Input::Text(text) => json!({"type":"text","text":text}),
+            Input::Image { path, mime_type } => {
+                let bytes = std::fs::read(path)
+                    .map_err(|e| format!("Could not read attachment {}: {e}", path.display()))?;
+                json!({"type":"image","source":{"type":"base64","media_type":mime_type,"data":BASE64.encode(bytes)}})
+            }
+        });
+    }
+    Ok(content)
 }
 
 struct ClaudeSession {
@@ -377,11 +404,8 @@ impl Session for ClaudeSession {
     fn thread_id(&self) -> String {
         self.thread.clone()
     }
-    async fn send(&self, input: &[String]) -> Result<(), String> {
-        let content: Vec<Value> = input
-            .iter()
-            .map(|text| json!({"type":"text","text":text}))
-            .collect();
+    async fn send(&self, input: &[Input]) -> Result<(), String> {
+        let content = content_json(input)?;
         *self.turn.lock().await = Turn {
             active: true,
             ..Turn::default()
@@ -390,12 +414,45 @@ impl Session for ClaudeSession {
             .send(json!({"type":"user","message":{"role":"user","content":content},"parent_tool_use_id":null,"session_id":self.thread}))
             .await
     }
+    async fn steer(&self, input: &[Input]) -> Result<(), String> {
+        let content = content_json(input)?;
+        let id = uuid::Uuid::new_v4().to_string();
+        {
+            let mut turn = self.turn.lock().await;
+            if !turn.active {
+                return Err("The turn has already finished. Send the message instead.".into());
+            }
+            turn.steers.insert(id.clone());
+        }
+        self.process
+            .send(json!({"type":"user","uuid":id,"message":{"role":"user","content":content},"parent_tool_use_id":null,"session_id":self.thread}))
+            .await
+    }
     async fn next_event(&self) -> Event {
         loop {
-            if let Some(event) = self.turn.lock().await.queue.pop_front() {
-                return event;
-            }
-            let frame = self.process.events.lock().await.recv().await;
+            let holding = {
+                let mut turn = self.turn.lock().await;
+                if let Some(event) = turn.queue.pop_front() {
+                    return event;
+                }
+                turn.held.is_some()
+            };
+            let receive = async { self.process.events.lock().await.recv().await };
+            let frame = if holding {
+                match tokio::time::timeout(STEER_WAIT, receive).await {
+                    Ok(frame) => frame,
+                    Err(_) => {
+                        // No turn started for the steered messages, so the CLI read them
+                        // in the turn that just ended.
+                        let mut turn = self.turn.lock().await;
+                        turn.active = false;
+                        turn.steers.clear();
+                        return Event::TurnEnded(turn.held.take().unwrap());
+                    }
+                }
+            } else {
+                receive.await
+            };
             let Some(frame) = frame else {
                 return Event::TurnEnded(TurnEnd::Disconnected);
             };
@@ -511,7 +568,15 @@ impl ClaudeSession {
                     }
                 }
             }
+            "system" if frame["subtype"] == "init" && turn.held.is_some() => {
+                // The CLI started a turn for the steered messages; continue into it.
+                turn.held = None;
+                turn.steers.clear();
+            }
             "user" => {
+                if let Some(id) = frame["uuid"].as_str() {
+                    turn.steers.remove(id);
+                }
                 for block in frame["message"]["content"].as_array().into_iter().flatten() {
                     if block["type"] != "tool_result" {
                         continue;
@@ -630,8 +695,12 @@ impl ClaudeSession {
                         }
                     ))
                 };
-                turn.active = false;
-                turn.queue.push_back(Event::TurnEnded(end));
+                if !turn.steers.is_empty() && !turn.interrupted {
+                    turn.held = Some(end);
+                } else {
+                    turn.active = false;
+                    turn.queue.push_back(Event::TurnEnded(end));
+                }
             }
             _ => {}
         }

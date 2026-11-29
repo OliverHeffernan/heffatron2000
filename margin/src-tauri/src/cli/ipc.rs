@@ -221,7 +221,7 @@ fn start(
         .collect();
     let task =
         service.create_task_with_options(project, &title, model, options, agent.as_deref())?;
-    service.start(&task.id, Action::Code(prompt.trim().into()))?;
+    service.start(&task.id, Action::Code(prompt.trim().into(), Vec::new()))?;
     service.task(&task.id)
 }
 

@@ -1,10 +1,11 @@
 use crate::{
     git,
-    harness::{self, Event, Harness, Mode, Session, SessionConfig, TurnEnd},
+    harness::{self, Event, Harness, Input, Mode, Session, SessionConfig, TurnEnd},
     model::*,
     review,
     store::Store,
 };
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use std::{
     collections::HashMap,
     fs,
@@ -31,7 +32,8 @@ struct Runtime {
     cancelled: AtomicBool,
 }
 pub enum Action {
-    Code(String),
+    /// A chat message and the files attached to it.
+    Code(String, Vec<NewAttachment>),
     Review,
 }
 #[derive(Clone)]
@@ -106,6 +108,46 @@ impl Service {
     pub fn task(&self, id: &str) -> Result<Task, String> {
         self.store.lock().unwrap().task(id)
     }
+    /// Chooses the model for the thread's next turns. None uses the CLI's default.
+    pub fn set_task_model(&self, task_id: &str, model: Option<String>) -> Result<Task, String> {
+        let model = model
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty());
+        if self.task(task_id)?.archived {
+            return Err("Restore this archived thread before changing its model.".into());
+        }
+        self.update(task_id, |task| task.model = model)
+    }
+    /// Sends a message into the thread's running coding turn, which reads it as soon as it can.
+    pub async fn steer(
+        &self,
+        task_id: &str,
+        text: String,
+        files: Vec<NewAttachment>,
+    ) -> Result<(), String> {
+        validate_input(&text, &files)?;
+        let runtime = self.active.lock().unwrap().get(task_id).cloned();
+        let runtime = runtime.ok_or("No turn is running to steer. Send the message instead.")?;
+        if self.task(task_id)?.status != "running" {
+            return Err("Only a running coding turn can be steered.".into());
+        }
+        let session = runtime.session.lock().await.clone();
+        let session = session.ok_or("The agent is still starting. Try again in a moment.")?;
+        let attachments = self.save_attachments(task_id, &files)?;
+        let input = message_input(&text, &attachments);
+        // Recorded first so the agent's reply, which can arrive at once, follows it.
+        let message = Message {
+            attachments,
+            ..Message::new("user", &text)
+        };
+        let id = message.id.clone();
+        self.update(task_id, |task| task.messages.push(message))?;
+        if let Err(error) = session.steer(&input).await {
+            self.update(task_id, |task| task.messages.retain(|m| m.id != id))?;
+            return Err(error);
+        }
+        Ok(())
+    }
     pub fn set_task_archived(&self, task_id: &str, archived: bool) -> Result<Task, String> {
         let task = {
             // Serialize with start so an archive cannot race a newly reserved turn.
@@ -122,12 +164,87 @@ impl Service {
                     "Stop or finish this thread and resolve approvals before archiving it.".into(),
                 );
             }
+            if archived != task.archived && self.owns_worktree(&task) {
+                // Another active thread may be working in this thread's worktree.
+                let shared = store.state()?.tasks.iter().any(|other| {
+                    other.id != task.id
+                        && !other.archived
+                        && other.worktree_path == task.worktree_path
+                });
+                if archived && !shared {
+                    self.remove_worktree(&task)?;
+                } else if !archived {
+                    task.checkout_identity = Some(self.restore_worktree(&task)?);
+                }
+            }
             task.archived = archived;
             store.save(&task)?;
             task
         };
         (self.emit)(task.clone());
         Ok(task)
+    }
+    /// Whether the thread made its own worktree and branch, rather than working in
+    /// an existing checkout. Only such worktrees are removed when it is archived.
+    fn owns_worktree(&self, task: &Task) -> bool {
+        let Ok(managed) = fs::canonicalize(self.data_dir.join("worktrees")) else {
+            return false;
+        };
+        !task.repo_path.is_empty()
+            && task.branch == format!("margin/task-{}", &task.id[..8.min(task.id.len())])
+            && Path::new(&task.worktree_path) == managed.join(&task.id)
+    }
+    /// Removes an archived thread's worktree and keeps its branch, so restoring it
+    /// can check the branch out again. Uncommitted work would be lost, so it refuses.
+    fn remove_worktree(&self, task: &Task) -> Result<(), String> {
+        let worktree = Path::new(&task.worktree_path);
+        if !worktree.exists() {
+            return Ok(());
+        }
+        let changes = git::text(
+            worktree,
+            &["status", "--porcelain", "--untracked-files=all"],
+        )?;
+        if !changes.is_empty() {
+            return Err(format!(
+                "This thread's worktree has uncommitted changes. Commit them to {} or discard them, then archive it. Archiving removes the worktree and keeps the branch.",
+                task.branch
+            ));
+        }
+        git::output(
+            Path::new(&task.repo_path),
+            &["worktree", "remove", &task.worktree_path],
+        )?;
+        Ok(())
+    }
+    /// Checks out a restored thread's branch again in its worktree folder.
+    fn restore_worktree(&self, task: &Task) -> Result<CheckoutIdentity, String> {
+        let repo = Path::new(&task.repo_path);
+        let reference = format!("refs/heads/{}", task.branch);
+        if !Path::new(&task.worktree_path).exists() {
+            if git::text(repo, &["rev-parse", "--verify", "-q", &reference]).is_err() {
+                return Err(format!(
+                    "The branch {} was deleted, so this thread's worktree cannot be restored.",
+                    task.branch
+                ));
+            }
+            // Forget the folder if it was deleted by hand, so it can be added again.
+            git::output(repo, &["worktree", "prune"])?;
+            let hooks = self.data_dir.join("disabled-hooks");
+            fs::create_dir_all(&hooks).map_err(|e| e.to_string())?;
+            git::output(
+                repo,
+                &[
+                    "-c",
+                    &format!("core.hooksPath={}", hooks.display()),
+                    "worktree",
+                    "add",
+                    &task.worktree_path,
+                    &task.branch,
+                ],
+            )?;
+        }
+        Ok(git::validate_checkout(repo, Path::new(&task.worktree_path), &reference)?.1)
     }
     pub fn task_worktree(&self, task_id: &str) -> Result<PathBuf, String> {
         let task = self.task(task_id)?;
@@ -374,8 +491,11 @@ impl Service {
         Ok(())
     }
     pub fn refresh(&self, task_id: &str) -> Result<Task, String> {
+        // An archived thread may no longer have a worktree to compare against.
+        let task = self.task(task_id)?;
         if self.active.lock().unwrap().contains_key(task_id)
-            || self.task(task_id)?.repo_path.is_empty()
+            || task.repo_path.is_empty()
+            || task.archived
         {
             return self.task(task_id);
         }
@@ -395,8 +515,8 @@ impl Service {
             return Err("Change briefs require a project. Chat is available without one.".into());
         }
         let status = match &action {
-            Action::Code(text) => {
-                validate_input(text)?;
+            Action::Code(text, files) => {
+                validate_input(text, files)?;
                 "running"
             }
             Action::Review => "reviewing",
@@ -424,6 +544,17 @@ impl Service {
             active.insert(task_id.into(), runtime.clone());
             runtime
         };
+        let attachments = match &action {
+            Action::Code(_, files) => self.save_attachments(task_id, files),
+            Action::Review => Ok(Vec::new()),
+        };
+        let attachments = match attachments {
+            Ok(saved) => saved,
+            Err(error) => {
+                self.active.lock().unwrap().remove(task_id);
+                return Err(error);
+            }
+        };
         if let Err(error) = self.update(task_id, |task| {
             task.status = status.into();
             task.error = None;
@@ -434,7 +565,9 @@ impl Service {
         let service = self.clone();
         let task_id = task_id.to_string();
         tokio::spawn(async move {
-            let result = service.execute(&task_id, action, &runtime).await;
+            let result = service
+                .execute(&task_id, action, attachments, &runtime)
+                .await;
             if let Some(session) = runtime.session.lock().await.take() {
                 session.close().await;
             }
@@ -457,6 +590,50 @@ impl Service {
             service.active.lock().unwrap().remove(&task_id);
         });
         Ok(())
+    }
+    fn attachments_dir(&self, task_id: &str) -> PathBuf {
+        self.data_dir.join("attachments").join(task_id)
+    }
+    /// Saves a message's attachments in their own folder under the thread's attachments.
+    fn save_attachments(
+        &self,
+        task_id: &str,
+        files: &[NewAttachment],
+    ) -> Result<Vec<Attachment>, String> {
+        if files.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut decoded = Vec::new();
+        for file in files {
+            let bytes = BASE64
+                .decode(&file.data)
+                .map_err(|_| format!("Attachment \"{}\" could not be read.", file.name))?;
+            if bytes.len() > MAX_ATTACHMENT_BYTES {
+                return Err(format!(
+                    "Attachment \"{}\" is larger than 20 MB.",
+                    file.name
+                ));
+            }
+            decoded.push((file, bytes));
+        }
+        let folder = self.attachments_dir(task_id).join(id());
+        fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        let mut saved = Vec::new();
+        for (index, (file, bytes)) in decoded.into_iter().enumerate() {
+            let name = attachment_name(&file.name);
+            let mut path = folder.join(&name);
+            if path.exists() {
+                path = folder.join(format!("{index}-{name}"));
+            }
+            fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+            saved.push(Attachment {
+                name,
+                path: path.to_string_lossy().into(),
+                mime_type: file.mime_type.clone(),
+                size: bytes.len() as u64,
+            });
+        }
+        Ok(saved)
     }
     fn executable(&self, harness: &dyn Harness) -> Result<String, String> {
         let settings = self.settings()?;
@@ -485,15 +662,17 @@ impl Service {
         if checkout != runtime.checkout {
             return Err("This thread's checkout changed while starting the turn.".into());
         }
+        let mut writable: Vec<PathBuf> = self.config_dir.get().cloned().into_iter().collect();
+        // Lets the agent read files attached to this thread's messages.
+        let attachments = self.attachments_dir(&task.id);
+        if attachments.is_dir() {
+            writable.push(attachments);
+        }
         let config = SessionConfig {
             mode,
             model: task.model.as_deref(),
             resume,
-            writable: self
-                .config_dir
-                .get()
-                .map(std::slice::from_ref)
-                .unwrap_or_default(),
+            writable: &writable,
         };
         let session = harness.start(&executable, &checkout, config).await?;
         *runtime.session.lock().await = Some(session.clone());
@@ -503,14 +682,17 @@ impl Service {
         self: &Arc<Self>,
         task_id: &str,
         action: Action,
+        attachments: Vec<Attachment>,
         runtime: &Runtime,
     ) -> Result<(), String> {
         let task = self.task(task_id)?;
         match action {
-            Action::Code(text) => {
-                self.update(task_id, |task| {
-                    task.messages.push(Message::new("user", &text))
-                })?;
+            Action::Code(text, _) => {
+                let message = Message {
+                    attachments: attachments.clone(),
+                    ..Message::new("user", &text)
+                };
+                self.update(task_id, |task| task.messages.push(message))?;
                 let session = self
                     .connect(&task, runtime, Mode::Coding, task.thread_id.as_deref())
                     .await?;
@@ -533,7 +715,7 @@ impl Service {
                         task_id,
                         runtime,
                         session.as_ref(),
-                        &[context, text],
+                        &coding_input(context, &text, &attachments),
                         Destination::Coding,
                     )
                     .await?;
@@ -592,7 +774,7 @@ impl Service {
                     self.update(&parent.id, |task| {
                         task.messages.push(Message::new("subthread", &child.id))
                     })?;
-                    self.start(&child.id, Action::Code(request.prompt))
+                    self.start(&child.id, Action::Code(request.prompt, Vec::new()))
                 });
             if let Err(error) = started {
                 note(format!(
@@ -647,7 +829,7 @@ impl Service {
                     task_id,
                     runtime,
                     session.as_ref(),
-                    &[prompt],
+                    &[Input::Text(prompt)],
                     Destination::Review,
                 )
                 .await?;
@@ -682,7 +864,7 @@ impl Service {
         task_id: &str,
         runtime: &Runtime,
         session: &dyn Session,
-        input: &[String],
+        input: &[Input],
         destination: Destination,
     ) -> Result<String, String> {
         if runtime.cancelled.load(Ordering::Relaxed) {
@@ -914,12 +1096,66 @@ impl Service {
     }
 }
 
-fn validate_input(text: &str) -> Result<(), String> {
-    if text.trim().is_empty() || text.len() > 100_000 {
+const MAX_ATTACHMENTS: usize = 10;
+const MAX_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
+
+fn validate_input(text: &str, files: &[NewAttachment]) -> Result<(), String> {
+    if files.len() > MAX_ATTACHMENTS {
+        Err(format!(
+            "Attach at most {MAX_ATTACHMENTS} files to a message."
+        ))
+    } else if (text.trim().is_empty() && files.is_empty()) || text.len() > 100_000 {
         Err("Enter a message between 1 and 100,000 bytes.".into())
     } else {
         Ok(())
     }
+}
+/// A file name that is safe to save: no folders, separators or control characters.
+fn attachment_name(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let clean: String = base
+        .chars()
+        .filter(|c| !c.is_control() && *c != ':')
+        .collect();
+    let clean = clean.trim();
+    if clean.is_empty() || clean == "." || clean == ".." {
+        "attachment".into()
+    } else {
+        clean.into()
+    }
+}
+/// The parts of a coding turn: context, the attached files, then the user's message last.
+fn coding_input(context: String, text: &str, attachments: &[Attachment]) -> Vec<Input> {
+    let mut input = vec![Input::Text(context)];
+    input.extend(message_input(text, attachments));
+    input
+}
+/// A user message as agent input: its attached files, then its text last.
+fn message_input(text: &str, attachments: &[Attachment]) -> Vec<Input> {
+    let mut input = Vec::new();
+    if !attachments.is_empty() {
+        let list: Vec<String> = attachments
+            .iter()
+            .map(|file| format!("- {} ({}): {}", file.name, file.mime_type, file.path))
+            .collect();
+        input.push(Input::Text(format!(
+            "The user attached these files to their message. They are saved outside the checkout; read them from these paths:\n{}",
+            list.join("\n")
+        )));
+    }
+    for file in attachments.iter().filter(|file| file.is_image()) {
+        input.push(Input::Image {
+            path: PathBuf::from(&file.path),
+            mime_type: file.mime_type.clone(),
+        });
+    }
+    let text = if text.trim().is_empty() {
+        "See the attached files."
+    } else {
+        text
+    };
+    input.push(Input::Text(text.into()));
+    input
 }
 fn append_message(task: &mut Task, item_id: &str, text: &str, replace: bool) {
     if let Some(message) = task.messages.iter_mut().find(|m| m.id == item_id) {
@@ -934,6 +1170,7 @@ fn append_message(task: &mut Task, item_id: &str, text: &str, replace: bool) {
             role: "assistant".into(),
             text: text.into(),
             created_at: now(),
+            attachments: Vec::new(),
         });
     }
 }

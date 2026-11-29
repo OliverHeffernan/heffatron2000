@@ -20,7 +20,7 @@ heffatron.keymap.set("terminal_back", "ctrl+g")  -- remap an action
 | `heffatron.scheme = "dark" \| "light"` | Base theme for any colour left unset. |
 | `heffatron.colors.<name> = "#rrggbb"` | `bg panel code hover fg muted faint border accent green red warning focus input-focus syntax-keyword syntax-string syntax-number syntax-function syntax-comment`. Use `heffatron.colors["input-focus"]` for hyphenated names. |
 | `heffatron.terminal.<name> = "#rrggbb"` | `background foreground cursor selectionBackground black red green yellow blue magenta cyan white brightBlack brightRed brightGreen brightYellow brightBlue brightMagenta brightCyan brightWhite` |
-| `heffatron.keymap.set(action, key)` | Actions below. Keys are modifiers (`ctrl`, `shift`, `alt`, `meta`/`cmd`) joined with `+`, then a letter, digit, `space`, `enter`, `escape`, `tab` or an arrow name. |
+| `heffatron.keymap.set(action, key)` | Actions below. Keys are modifiers (`ctrl`, `shift`, `alt`, `meta`/`cmd`) joined with `+`, then a letter, digit, symbol (such as `/` or `?`), `space`, `enter`, `escape`, `tab` or an arrow name. Separate keys with spaces for a sequence, such as `"g g"`. |
 | `heffatron.agent = "codex" \| "claude"` | Default agent for new threads. Unset uses Codex. |
 | `heffatron.model = "name"` | Default model for that agent. Unset uses the CLI's own default. |
 | `heffatron.executables.<agent> = "path"` | The CLI to run when it is not on `PATH`. |
@@ -34,7 +34,7 @@ Agents can read and edit this folder, so you can ask one to make a theme, switch
 
 ## Navigation modes
 
-Modes nest THREADS > PANES > widget (CHAT, TERMINAL, BRIEF, ...) > PROMPT. `enter` moves down a level and `back` (Escape) moves up; the mode follows focus, so clicking into the chat box puts you in PROMPT. Enter on a button, link or field keeps its normal meaning. Escape goes to the terminal (for Neovim and shells), so leaving TERMINAL uses `terminal_back` (default `shift+escape`).
+Modes nest THREADS > PANES > widget (CHAT, TERMINAL, BRIEF, ...) > PROMPT. `enter` moves down a level and `back` (Escape) moves up; the mode follows focus, so clicking into the chat box puts you in PROMPT. Enter on a button, link or field keeps its normal meaning. Escape goes to the terminal (for Neovim and shells), so leaving TERMINAL uses `terminal_back` (default `shift+escape`). The current mode is shown at the bottom of the sidebar.
 
 | Action | Default | |
 |---|---|---|
@@ -44,5 +44,9 @@ Modes nest THREADS > PANES > widget (CHAT, TERMINAL, BRIEF, ...) > PROMPT. `ente
 | `split_left/down/up/right` | `ctrl+h/j/k/l` | PANES: split the focused pane |
 | `previous_tab`, `next_tab` | `y`, `o` | PANES |
 | `chat_down`, `chat_up` | `j`, `k` | CHAT: scroll |
+| `chat_half_down`, `chat_half_up` | `d`, `u` | CHAT: scroll half a screen |
+| `chat_top`, `chat_bottom` | `g g`, `shift+g` | CHAT: jump to the start or end |
+| `chat_search`, `chat_search_backward` | `/`, `?` | CHAT: search forward or backward (SEARCH mode). Enter jumps to the match, Escape cancels; capitals make it case-sensitive |
+| `chat_next_match`, `chat_previous_match` | `n`, `shift+n` | CHAT: repeat the last search in the same or opposite direction |
 | `prompt_send` | `enter` | PROMPT |
 | `enter`, `back`, `terminal_back` | `enter`, `escape`, `shift+escape` | All modes |

@@ -1,39 +1,90 @@
-import type { AppState, HarnessInfo, MarginApi, Message, ModelOption, ProjectBranch, Snapshot, Task } from "./types";
+import type {
+  AppState,
+  HarnessInfo,
+  MarginApi,
+  Message,
+  ModelOption,
+  NewAttachment,
+  ProjectBranch,
+  Snapshot,
+  Task,
+} from "./types";
 
 // Illustrative harnesses only: the browser demo never queries an installed CLI.
 import codexIcon from "../../src-tauri/icons/agents/codex.svg?raw";
 import claudeIcon from "../../src-tauri/icons/agents/claude.svg?raw";
 
 const demoHarnesses: HarnessInfo[] = [
-  { id: "demo-codex", name: "Codex (demo)", defaultExecutable: "codex", setupHint: "Browser demo only. In the desktop app, install this CLI and sign in from your terminal.", icon: codexIcon },
-  { id: "demo-claude", name: "Claude Code (demo)", defaultExecutable: "claude", setupHint: "Browser demo only. In the desktop app, install this CLI and sign in from your terminal.", icon: claudeIcon },
+  {
+    id: "demo-codex",
+    name: "Codex (demo)",
+    defaultExecutable: "codex",
+    setupHint:
+      "Browser demo only. In the desktop app, install this CLI and sign in from your terminal.",
+    icon: codexIcon,
+  },
+  {
+    id: "demo-claude",
+    name: "Claude Code (demo)",
+    defaultExecutable: "claude",
+    setupHint:
+      "Browser demo only. In the desktop app, install this CLI and sign in from your terminal.",
+    icon: claudeIcon,
+  },
 ];
 const demoModels: Record<string, ModelOption[]> = {
   "demo-codex": [
-    { id: "demo/simulated-default", name: "Simulated default model", description: "Browser demo only. No installed CLI or model is queried.", isDefault: true },
-    { id: "demo/simulated-alternative", name: "Simulated alternative model", description: "Illustrative choice only. No model calls run in this demo.", isDefault: false },
+    {
+      id: "demo/simulated-default",
+      name: "Simulated default model",
+      description: "Browser demo only. No installed CLI or model is queried.",
+      isDefault: true,
+    },
+    {
+      id: "demo/simulated-alternative",
+      name: "Simulated alternative model",
+      description: "Illustrative choice only. No model calls run in this demo.",
+      isDefault: false,
+    },
   ],
   "demo-claude": [
-    { id: "demo/simulated-balanced", name: "Simulated balanced model", description: "Browser demo only. No installed CLI or model is queried.", isDefault: true },
-    { id: "demo/simulated-fast", name: "Simulated fast model", description: "Illustrative choice only. No model calls run in this demo.", isDefault: false },
-    { id: "demo/simulated-deep", name: "Simulated deep model", description: "Illustrative choice only. No model calls run in this demo.", isDefault: false },
+    {
+      id: "demo/simulated-balanced",
+      name: "Simulated balanced model",
+      description: "Browser demo only. No installed CLI or model is queried.",
+      isDefault: true,
+    },
+    {
+      id: "demo/simulated-fast",
+      name: "Simulated fast model",
+      description: "Illustrative choice only. No model calls run in this demo.",
+      isDefault: false,
+    },
+    {
+      id: "demo/simulated-deep",
+      name: "Simulated deep model",
+      description: "Illustrative choice only. No model calls run in this demo.",
+      isDefault: false,
+    },
   ],
 };
 const defaultHarness = demoHarnesses[0].id;
-const demoHarnessName = (harness: string) => demoHarnesses.find(item => item.id === harness)?.name ?? harness;
+const demoHarnessName = (harness: string) =>
+  demoHarnesses.find((item) => item.id === harness)?.name ?? harness;
 
 export type DemoExample =
-  | "review"
-  | "artifacts"
-  | "threads"
-  | "subthreads"
-  | "failed"
-  | "stale"
-  | "approval"
-  | "empty";
+  "review" | "artifacts" | "threads" | "subthreads" | "failed" | "stale" | "approval" | "empty";
 const now = () => new Date().toISOString();
 let sequence = 0;
 const id = () => `demo-${++sequence}`;
+/** Attachments as the demo pretends to save them; nothing is written anywhere. */
+const demoAttachments = (attachments: NewAttachment[]) =>
+  attachments.map((file) => ({
+    name: file.name,
+    path: `/demo/attachments/${file.name}`,
+    mimeType: file.mimeType,
+    size: Math.floor((file.data.length * 3) / 4),
+  }));
 const message = (role: Message["role"], text: string): Message => ({
   id: id(),
   role,
@@ -82,9 +133,7 @@ function snapshot(): Snapshot {
       binary: false,
       omitted: false,
     })),
-    diff: hunks
-      .map((h) => `diff --git a/${h.file} b/${h.file}\n${h.header}\n${h.diff}`)
-      .join("\n"),
+    diff: hunks.map((h) => `diff --git a/${h.file} b/${h.file}\n${h.header}\n${h.diff}`).join("\n"),
     review: {
       summary:
         "Transient reads can retry. Writes will not be sent twice by this retry policy.\n\nThe request loop keeps its existing budget, but now asks an explicit policy before retrying.",
@@ -103,9 +152,7 @@ function snapshot(): Snapshot {
           explanation:
             "The request path now calls the policy instead of retrying every 5xx response. An omitted method remains GET. The existing retry budget and backoff are unchanged.",
           hunkIds: ["request"],
-          risks: [
-            "A 500 response no longer retries; a 429 may retry for GET or HEAD.",
-          ],
+          risks: ["A 500 response no longer retries; a 429 may retry for GET or HEAD."],
         },
         {
           id: "regression",
@@ -113,9 +160,7 @@ function snapshot(): Snapshot {
           explanation:
             "Separate retrying a transient read from rejecting the same status for a write and rejecting a permanent read failure.",
           hunkIds: ["tests", "negative"],
-          risks: [
-            "The complete request loop and budget exhaustion are not covered.",
-          ],
+          risks: ["The complete request loop and budget exhaustion are not covered."],
         },
       ],
       limitations: [
@@ -131,7 +176,9 @@ function example(kind: DemoExample): Task[] {
     const task = example("review")[0];
     task.messages = [
       message("user", "Show the retry rules as an inline HTML artifact."),
-      message("assistant", `Here is an **illustrative HTML artifact**, not a live model result. Reads retry within the existing budget; writes are never automatically replayed.\n\n\`\`\`html-artifact
+      message(
+        "assistant",
+        `Here is an **illustrative HTML artifact**, not a live model result. Reads retry within the existing budget; writes are never automatically replayed.\n\n\`\`\`html-artifact
 <style>
 main{max-width:720px}
 small{color:var(--accent);letter-spacing:.12em;text-transform:uppercase}
@@ -150,16 +197,33 @@ td:last-child{color:var(--accent)}tr:last-child td:last-child{color:#efbc98}
 <tr><td>GET / HEAD</td><td>Other status</td><td>No automatic retry</td></tr>
 <tr><td>POST / PUT / DELETE</td><td>Any status</td><td>Do not replay</td></tr></tbody></table>
 </main>
-\`\`\`\n\nUse **Source** to inspect the HTML. The preview cannot run scripts, load external resources, or access your files.`),
+\`\`\`\n\nUse **Source** to inspect the HTML. The preview cannot run scripts, load external resources, or access your files.`,
+      ),
     ];
     return [task];
   }
   if (kind === "subthreads") {
     const parent = example("review")[0];
     const children = [
-      { title: "Add retry tests for idempotent reads", status: "running", harness: "demo-codex", reply: null },
-      { title: "Document the write-replay policy", status: "idle", harness: "demo-claude", reply: "**Illustrative result.** Added a section to `docs/http.md` and committed it on my branch. No command ran." },
-      { title: "Audit callers that retry POST requests", status: "needsApproval", harness: "demo-claude", reply: null },
+      {
+        title: "Add retry tests for idempotent reads",
+        status: "running",
+        harness: "demo-codex",
+        reply: null,
+      },
+      {
+        title: "Document the write-replay policy",
+        status: "idle",
+        harness: "demo-claude",
+        reply:
+          "**Illustrative result.** Added a section to `docs/http.md` and committed it on my branch. No command ran.",
+      },
+      {
+        title: "Audit callers that retry POST requests",
+        status: "needsApproval",
+        harness: "demo-claude",
+        reply: null,
+      },
       { title: "Benchmark backoff timings", status: "error", harness: "demo-codex", reply: null },
     ].map((item, index): Task => ({
       ...structuredClone(parent),
@@ -172,8 +236,21 @@ td:last-child{color:var(--accent)}tr:last-child td:last-child{color:#efbc98}
       worktreePath: `/demo/worktrees/sub-${index + 1}`,
       snapshots: [],
       evidence: [],
-      error: item.status === "error" ? "Illustrative failure: the benchmark script is missing." : null,
-      approvals: item.status === "needsApproval" ? [{ id: id(), method: "Bash", command: "rg -n \"retry\\(\" src", cwd: `/demo/worktrees/sub-${index + 1}`, reason: "Illustrative permission request. Nothing will run.", details: "{}" }] : [],
+      error:
+        item.status === "error" ? "Illustrative failure: the benchmark script is missing." : null,
+      approvals:
+        item.status === "needsApproval"
+          ? [
+              {
+                id: id(),
+                method: "Bash",
+                command: 'rg -n "retry\\(" src',
+                cwd: `/demo/worktrees/sub-${index + 1}`,
+                reason: "Illustrative permission request. Nothing will run.",
+                details: "{}",
+              },
+            ]
+          : [],
       messages: [
         message("user", `${item.title}. Illustrative sub-thread prompt.`),
         message("tool", "SIMULATED COMMAND: rg -n retry src/http\nNo command ran."),
@@ -181,9 +258,15 @@ td:last-child{color:var(--accent)}tr:last-child td:last-child{color:#efbc98}
       ],
     }));
     parent.messages = [
-      message("user", "Do these in parallel: retry tests, document the policy, audit POST callers, and benchmark backoff."),
-      message("assistant", "**Illustrative reply.** These are independent, so I started a sub-thread for each. Their branches and results will be in my context next turn.\n\n```sub-threads\n[]\n```"),
-      ...children.map(child => message("subthread", child.id)),
+      message(
+        "user",
+        "Do these in parallel: retry tests, document the policy, audit POST callers, and benchmark backoff.",
+      ),
+      message(
+        "assistant",
+        "**Illustrative reply.** These are independent, so I started a sub-thread for each. Their branches and results will be in my context next turn.\n\n```sub-threads\n[]\n```",
+      ),
+      ...children.map((child) => message("subthread", child.id)),
     ];
     return [parent, ...children];
   }
@@ -224,17 +307,23 @@ td:last-child{color:var(--accent)}tr:last-child td:last-child{color:#efbc98}
       createdAt: now(),
       error: null,
       messages: [
+        message("user", "Make request retries safe for writes. Keep the existing backoff budget."),
         message(
-          "user",
-          "Make request retries safe for writes. Keep the existing backoff budget.",
+          "tool",
+          'SIMULATED COMMAND: rg -n "canRetry" src/http\nIllustrative search result: src/http/retry-policy.ts:8. No command ran.',
         ),
-        message("tool", 'SIMULATED COMMAND: rg -n "canRetry" src/http\nIllustrative search result: src/http/retry-policy.ts:8. No command ran.'),
-        message("tool", "SIMULATED COMMAND: pnpm vitest run src/http/retry-policy.test.ts\nIllustrative result: 3 tests passed. No command ran."),
+        message(
+          "tool",
+          "SIMULATED COMMAND: pnpm vitest run src/http/retry-policy.test.ts\nIllustrative result: 3 tests passed. No command ran.",
+        ),
         message(
           "assistant",
           "**Demo transcript.** The sample patch separates retry policy from the request loop. See [the retry boundary](src/http/retry-policy.ts#L8-L11) and `src/http/request.ts:4`. The Change brief widget explains the changes beside the diff. No model or command ran.",
         ),
-        message("tool", "SIMULATED COMMAND: git diff --stat\nIllustrative result: 3 files changed. No command ran."),
+        message(
+          "tool",
+          "SIMULATED COMMAND: git diff --stat\nIllustrative result: 3 files changed. No command ran.",
+        ),
       ],
       snapshots: [saved],
       conversations: [],
@@ -283,26 +372,55 @@ function taskFor(taskId: string) {
   return task;
 }
 function checkoutAvailable(path: string) {
-  if (state.tasks.some(task => task.worktreePath === path && (
-    pending.has(task.id) || ["running", "reviewing", "asking", "needsApproval"].includes(task.status) || task.approvals.length
-  ))) {
-    throw new Error("Another thread is active in this checkout. Wait or stop it before reusing or starting this thread.");
+  if (
+    state.tasks.some(
+      (task) =>
+        task.worktreePath === path &&
+        (pending.has(task.id) ||
+          ["running", "reviewing", "asking", "needsApproval"].includes(task.status) ||
+          task.approvals.length),
+    )
+  ) {
+    throw new Error(
+      "Another thread is active in this checkout. Wait or stop it before reusing or starting this thread.",
+    );
   }
 }
 function projectBranches(repoPath: string): ProjectBranch[] {
   if (!repoPath) return [];
   const branches = new Map<string, ProjectBranch>([
-    ["refs/heads/main", { name: "main (illustrative)", ref: "refs/heads/main", checkoutPath: repoPath }],
-    ["refs/heads/feature", { name: "feature (illustrative, no checkout)", ref: "refs/heads/feature", checkoutPath: null }],
-    ["refs/remotes/origin/main", { name: "origin/main (illustrative, cached)", ref: "refs/remotes/origin/main", checkoutPath: null }],
+    [
+      "refs/heads/main",
+      { name: "main (illustrative)", ref: "refs/heads/main", checkoutPath: repoPath },
+    ],
+    [
+      "refs/heads/feature",
+      {
+        name: "feature (illustrative, no checkout)",
+        ref: "refs/heads/feature",
+        checkoutPath: null,
+      },
+    ],
+    [
+      "refs/remotes/origin/main",
+      {
+        name: "origin/main (illustrative, cached)",
+        ref: "refs/remotes/origin/main",
+        checkoutPath: null,
+      },
+    ],
   ]);
   // Tasks are newest-first; preserve the latest saved checkout for each local branch.
   const seen = new Set<string>();
-  for (const task of state.tasks.filter(task => task.repoPath === repoPath)) {
+  for (const task of state.tasks.filter((task) => task.repoPath === repoPath)) {
     const ref = `refs/heads/${task.branch}`;
     if (seen.has(ref)) continue;
     seen.add(ref);
-    branches.set(ref, { name: `${task.branch} (illustrative)`, ref, checkoutPath: task.worktreePath });
+    branches.set(ref, {
+      name: `${task.branch} (illustrative)`,
+      ref,
+      checkoutPath: task.worktreePath,
+    });
   }
   return [...branches.values()];
 }
@@ -338,7 +456,9 @@ const illustrativeBranches = [
 ];
 const illustrativeFiles = ["README.md", "src/http/retry-policy.ts", "src/http/request.ts"];
 async function terminalUnavailable(): Promise<never> {
-  throw new Error("Native terminals are unavailable in the browser demo. Open the desktop app to run a shell in the task worktree.");
+  throw new Error(
+    "Native terminals are unavailable in the browser demo. Open the desktop app to run a shell in the task worktree.",
+  );
 }
 export const demoApi: MarginApi = {
   getState: async () => copy(state),
@@ -346,13 +466,18 @@ export const demoApi: MarginApi = {
     const task = taskFor(taskId);
     const prefix = path ? `${path}/` : "";
     const entries = new Map<string, { name: string; path: string; directory: boolean }>();
-    for (const file of (task.repoPath ? illustrativeFiles : []).filter(file => file.startsWith(prefix))) {
+    for (const file of (task.repoPath ? illustrativeFiles : []).filter((file) =>
+      file.startsWith(prefix),
+    )) {
       const rest = file.slice(prefix.length);
       const name = rest.split("/")[0];
       if (name) entries.set(name, { name, path: prefix + name, directory: rest.includes("/") });
     }
-    if (path && !entries.size) throw new Error("This directory is not part of the illustrative demo.");
-    return [...entries.values()].sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name));
+    if (path && !entries.size)
+      throw new Error("This directory is not part of the illustrative demo.");
+    return [...entries.values()].sort(
+      (a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name),
+    );
   },
   listHarnesses: async () => copy(demoHarnesses),
   listModels: async (harness) => {
@@ -363,12 +488,19 @@ export const demoApi: MarginApi = {
   pickProject: async () => null,
   listProjectBranches: async (repoPath) => copy(projectBranches(repoPath)),
   createTask: async (repoPath, title, model = null, options, harness = state.settings.harness) => {
-    if (!demoHarnesses.some(item => item.id === harness)) throw new Error(`Unknown demo harness: ${harness}`);
-    if (!repoPath && options) throw new Error("No project threads do not support branch or checkout options.");
-    const chosen = options && projectBranches(repoPath).find(branch => branch.ref === options.branchRef);
-    if (options && !chosen) throw new Error("Select an existing local or remote-tracking branch ref.");
+    if (!demoHarnesses.some((item) => item.id === harness))
+      throw new Error(`Unknown demo harness: ${harness}`);
+    if (!repoPath && options)
+      throw new Error("No project threads do not support branch or checkout options.");
+    const chosen =
+      options && projectBranches(repoPath).find((branch) => branch.ref === options.branchRef);
+    if (options && !chosen)
+      throw new Error("Select an existing local or remote-tracking branch ref.");
     const reuse = options?.checkoutMode === "reuse";
-    if (reuse && !chosen?.checkoutPath) throw new Error("No valid existing checkout is available on this local branch. Choose a new worktree instead.");
+    if (reuse && !chosen?.checkoutPath)
+      throw new Error(
+        "No valid existing checkout is available on this local branch. Choose a new worktree instead.",
+      );
     if (reuse) checkoutAvailable(chosen!.checkoutPath!);
     const taskId = id();
     const task: Task = {
@@ -378,7 +510,11 @@ export const demoApi: MarginApi = {
       model: model?.trim() || null,
       harness,
       repoPath,
-      worktreePath: !repoPath ? `/demo/scratch/${taskId}` : reuse ? chosen!.checkoutPath! : `/demo/worktrees/${taskId}`,
+      worktreePath: !repoPath
+        ? `/demo/scratch/${taskId}`
+        : reuse
+          ? chosen!.checkoutPath!
+          : `/demo/worktrees/${taskId}`,
       branch: !repoPath ? "" : reuse ? chosen!.ref.slice("refs/heads/".length) : `demo/${taskId}`,
       threadId: null,
       status: "idle",
@@ -394,34 +530,61 @@ export const demoApi: MarginApi = {
     emit(task);
     return copy(task);
   },
+  steerMessage: async (taskId, text, attachments = []) => {
+    const task = taskFor(taskId);
+    if (task.status !== "running") {
+      throw new Error("No turn is running to steer. Send the message instead.");
+    }
+    task.messages.push({ ...message("user", text), attachments: demoAttachments(attachments) });
+    emit(task);
+  },
+  setTaskModel: async (taskId, model) => {
+    const task = taskFor(taskId);
+    if (task.archived) throw new Error("Restore this archived thread before changing its model.");
+    task.model = model?.trim() || null;
+    emit(task);
+    return copy(task);
+  },
   setTaskArchived: async (taskId, archived) => {
     const task = taskFor(taskId);
-    if (archived && (pending.has(taskId) || ["running", "reviewing", "asking", "needsApproval"].includes(task.status) || task.approvals.length)) {
+    if (
+      archived &&
+      (pending.has(taskId) ||
+        ["running", "reviewing", "asking", "needsApproval"].includes(task.status) ||
+        task.approvals.length)
+    ) {
       throw new Error("Stop or finish this thread and resolve approvals before archiving it.");
     }
     task.archived = archived;
     emit(task);
     return copy(task);
   },
-  sendMessage: async (taskId, text) => {
+  sendMessage: async (taskId, text, attachments = []) => {
     const task = taskFor(taskId);
-    if (task.archived) throw new Error("Restore this archived thread before starting a message or review.");
+    if (task.archived)
+      throw new Error("Restore this archived thread before starting a message or review.");
     checkoutAvailable(task.worktreePath);
-    task.messages.push(message("user", text));
+    task.messages.push({ ...message("user", text), attachments: demoAttachments(attachments) });
     task.status = "running";
-    await later(task, () => {
+    // Like the desktop app, return once the turn starts, so it can be steered.
+    void later(task, () => {
       task.messages.push(
         message(
           "assistant",
-          `Simulated response: your message was saved in this browser session. This demo does not run ${demoHarnessName(task.harness)}. ` + (task.repoPath ? "Open Change brief and use “Capture change review” to load the illustrative patch." : "This no project thread uses a private scratch folder. Git reviews and diffs are unavailable."),
+          `Simulated response: your message was saved in this browser session. This demo does not run ${demoHarnessName(task.harness)}. ` +
+            (task.repoPath
+              ? "Open Change brief and use “Capture change review” to load the illustrative patch."
+              : "This no project thread uses a private scratch folder. Git reviews and diffs are unavailable."),
         ),
       );
     });
   },
   captureReview: async (taskId) => {
     const task = taskFor(taskId);
-    if (!task.repoPath) throw new Error("Git change reviews are unavailable for threads with no project.");
-    if (task.archived) throw new Error("Restore this archived thread before starting a message or review.");
+    if (!task.repoPath)
+      throw new Error("Git change reviews are unavailable for threads with no project.");
+    if (task.archived)
+      throw new Error("Restore this archived thread before starting a message or review.");
     checkoutAvailable(task.worktreePath);
     task.status = "reviewing";
     await later(task, () => {
@@ -453,12 +616,14 @@ export const demoApi: MarginApi = {
   },
   refreshTask: async (taskId) => copy(taskFor(taskId)),
   listBranches: async (taskId) => {
-    if (!taskFor(taskId).repoPath) throw new Error("Git branches are unavailable for threads with no project.");
+    if (!taskFor(taskId).repoPath)
+      throw new Error("Git branches are unavailable for threads with no project.");
     return copy(illustrativeBranches);
   },
   compareBranch: async (taskId, baseRef) => {
     const task = taskFor(taskId);
-    if (!task.repoPath) throw new Error("Git comparisons are unavailable for threads with no project.");
+    if (!task.repoPath)
+      throw new Error("Git comparisons are unavailable for threads with no project.");
     if (!illustrativeBranches.some((branch) => branch.ref === baseRef)) {
       throw new Error("Select an illustrative demo branch.");
     }

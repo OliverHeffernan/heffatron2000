@@ -1,6 +1,18 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AppState, Branch, CliRequest, FileEntry, HarnessInfo, MarginApi, ModelOption, ProjectBranch, Snapshot, Task, TerminalEvent } from "./types";
+import type {
+  AppState,
+  Branch,
+  CliRequest,
+  FileEntry,
+  HarnessInfo,
+  MarginApi,
+  ModelOption,
+  ProjectBranch,
+  Snapshot,
+  Task,
+  TerminalEvent,
+} from "./types";
 import { demoApi } from "./demo";
 
 export const desktop = isTauri();
@@ -11,33 +23,52 @@ export const desktopApi: MarginApi = {
   pickProject: () => invoke<string | null>("pick_project"),
   listProjectBranches: (repoPath) => invoke<ProjectBranch[]>("list_project_branches", { repoPath }),
   createTask: (repoPath, title, model = null, options, harness) =>
-    invoke<Task>("create_task", { repoPath, title, model, ...(options ? { options } : {}), ...(harness ? { harness } : {}) }),
+    invoke<Task>("create_task", {
+      repoPath,
+      title,
+      model,
+      ...(options ? { options } : {}),
+      ...(harness ? { harness } : {}),
+    }),
   setTaskArchived: (taskId, archived) => invoke<Task>("set_task_archived", { taskId, archived }),
-  sendMessage: (taskId, text) => invoke("send_message", { taskId, text }),
+  sendMessage: (taskId, text, attachments = []) =>
+    invoke("send_message", { taskId, text, attachments }),
+  steerMessage: (taskId, text, attachments = []) =>
+    invoke("steer_message", { taskId, text, attachments }),
+  setTaskModel: (taskId, model) => invoke<Task>("set_task_model", { taskId, model }),
   captureReview: (taskId) => invoke("capture_review", { taskId }),
   interrupt: (taskId) => invoke("interrupt", { taskId }),
-  approve: (taskId, approvalId, decision) =>
-    invoke("approve", { taskId, approvalId, decision }),
+  approve: (taskId, approvalId, decision) => invoke("approve", { taskId, approvalId, decision }),
   refreshTask: (taskId) => invoke<Task>("refresh_task", { taskId }),
   listFiles: (taskId, path) => invoke<FileEntry[]>("list_files", { taskId, path }),
   listBranches: (taskId) => invoke<Branch[]>("list_branches", { taskId }),
   compareBranch: (taskId, baseRef) => invoke<Snapshot>("compare_branch", { taskId, baseRef }),
-  openTerminal: (taskId, cols, rows, file) => invoke<string>("open_terminal", { taskId, cols, rows, ...(file ? { path: file.path, line: file.line ?? 1 } : {}) }),
+  openTerminal: (taskId, cols, rows, file) =>
+    invoke<string>("open_terminal", {
+      taskId,
+      cols,
+      rows,
+      ...(file ? { path: file.path, line: file.line ?? 1 } : {}),
+    }),
   writeTerminal: (sessionId, data) => invoke("write_terminal", { sessionId, data }),
   resizeTerminal: (sessionId, cols, rows) => invoke("resize_terminal", { sessionId, cols, rows }),
   closeTerminal: (sessionId) => invoke("close_terminal", { sessionId }),
-  subscribeTerminal: (listener) => listen<TerminalEvent>("margin://terminal", (event) => listener(event.payload)),
-  subscribe: (listener) =>
-    listen<Task>("margin://task", (event) => listener(event.payload)),
+  subscribeTerminal: (listener) =>
+    listen<TerminalEvent>("margin://terminal", (event) => listener(event.payload)),
+  subscribe: (listener) => listen<Task>("margin://task", (event) => listener(event.payload)),
 };
 export const api = desktop ? desktopApi : demoApi;
 
 /** Delivers `ht2` window requests, including any that arrived before the UI loaded. */
-export async function followCliRequests(listener: (request: CliRequest) => void): Promise<() => void> {
+export async function followCliRequests(
+  listener: (request: CliRequest) => void,
+): Promise<() => void> {
   if (!desktop) return () => {};
-  const take = () => invoke<CliRequest[]>("take_cli_requests").then(requests => requests.forEach(listener));
-  const unlisten = await listen("margin://cli", () => { void take(); });
+  const take = () =>
+    invoke<CliRequest[]>("take_cli_requests").then((requests) => requests.forEach(listener));
+  const unlisten = await listen("margin://cli", () => {
+    void take();
+  });
   await take();
   return unlisten;
 }
-

@@ -75,6 +75,14 @@ pub const ACTIONS: &[&str] = &[
     "next_tab",
     "chat_down",
     "chat_up",
+    "chat_half_down",
+    "chat_half_up",
+    "chat_top",
+    "chat_bottom",
+    "chat_search",
+    "chat_search_backward",
+    "chat_next_match",
+    "chat_previous_match",
     "prompt_send",
     "terminal_back",
 ];
@@ -324,9 +332,15 @@ fn run(lua: &Lua, root: &Path) -> mlua::Result<Config> {
 }
 
 /// A key such as "ctrl+shift+l": modifiers joined with +, then one key.
+/// One key, or a sequence of keys separated by spaces such as "g g".
 fn valid_key(key: &str) -> bool {
     let key = key.to_lowercase();
-    let mut parts: Vec<&str> = key.split('+').collect();
+    let steps: Vec<&str> = key.split_whitespace().collect();
+    !steps.is_empty() && steps.iter().all(|step| valid_step(step))
+}
+
+fn valid_step(step: &str) -> bool {
+    let mut parts: Vec<&str> = step.split('+').collect();
     let Some(last) = parts.pop() else {
         return false;
     };
@@ -337,7 +351,10 @@ fn valid_key(key: &str) -> bool {
         .iter()
         .all(|m| ["ctrl", "control", "shift", "alt", "meta", "cmd"].contains(m))
         && (named.contains(&last)
-            || (last.chars().count() == 1 && last.chars().all(|c| c.is_ascii_alphanumeric())))
+            || (last.chars().count() == 1
+                && last
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c.is_ascii_punctuation())))
 }
 
 /// The Lua error with its file and line, without Rust wrappers or the traceback.

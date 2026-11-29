@@ -83,6 +83,7 @@ button.primary {
   background: var(--fg);
   border-color: var(--fg);
   font-weight: 550;
+  border-radius: 50%;
 }
 button.primary:hover:not(:disabled) {
   background: var(--fg);
@@ -250,21 +251,6 @@ summary::marker {
   padding: 0 22px;
   gap: 24px;
 }
-.wordmark {
-  font-size: 18px;
-  letter-spacing: -0.8px;
-  display: inline-flex;
-  align-items: center;
-  gap: 12px;
-  text-decoration: none;
-  color: var(--fg);
-}
-.wordmark > span {
-  font:
-    17px "IBM Plex Mono",
-    monospace;
-  color: var(--accent);
-}
 .app-tagline {
   margin-right: auto;
   color: var(--faint);
@@ -313,7 +299,6 @@ summary::marker {
   min-height: calc(100vh - 55px);
 }
 .sidebar {
-  border-right: 1px solid var(--border);
   padding: 23px 12px;
   display: flex;
   flex-direction: column;
@@ -715,7 +700,7 @@ main {
 .composer {
   padding: 11px;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 15px;
   background: var(--panel);
 }
 .composer:focus-within {
@@ -736,7 +721,69 @@ main {
   gap: 8px;
 }
 .composer-actions {
-  justify-content: flex-end;
+  justify-content: space-between;
+}
+.composer.dropping {
+  border-color: var(--accent);
+  border-style: dashed;
+}
+.composer-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.composer .composer-attach {
+  border-color: transparent;
+  color: var(--muted);
+}
+.composer .composer-attach:hover {
+  color: inherit;
+}
+.composer-attachments,
+.message-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
+}
+.composer-attachment,
+.message-attachments li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  padding: 3px 4px 3px 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  font-size: 10px;
+}
+.message-attachments li {
+  padding-right: 8px;
+  color: var(--muted);
+}
+.composer-attachment img {
+  width: 28px;
+  height: 28px;
+  object-fit: cover;
+  border-radius: 3px;
+}
+.composer-attachment-name,
+.message-attachments span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer .composer-attachment button {
+  min-height: 20px;
+  padding: 2px;
+  border: 0;
+}
+.composer-attachment-error {
+  margin: 6px 0 0;
+  color: var(--red);
 }
 .composer .caption {
   font-size: 9px;
@@ -747,8 +794,6 @@ main {
   min-height: 29px;
 }
 .message {
-  padding: 18px 0;
-  border-bottom: 1px solid var(--border);
   font-size: 12px;
 }
 .message-label {
@@ -776,6 +821,18 @@ main {
   margin-bottom: 22px;
   min-width: 0;
 }
+/* CHAT mode focuses the log; the sidebar shows the mode, so no focus ring. */
+.messages:focus { outline: none; }
+.sidebar-mode {
+  flex-shrink: 0;
+  margin: 10px 4px 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .04em;
+}
 .coding {
   max-width: 820px;
   margin: 6px auto 0;
@@ -785,7 +842,7 @@ main {
   margin-bottom: 20px;
 }
 .coding .message {
-  padding: 24px 0;
+  padding: 0px 0;
   font-size: 13px;
 }
 .coding .composer {
@@ -1248,14 +1305,10 @@ html, body, #root { height: 100%; overflow: hidden; }
   height: 100%;
   overflow: hidden;
   padding: 16px 12px;
-  border-right: 1px solid var(--border);
-  border-bottom: 0;
   gap: 0;
 }
 .sidebar-right { flex-direction: row-reverse; }
-.sidebar-right .sidebar { border-right: 0; border-left: 1px solid var(--border); }
 .sidebar-brand { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 4px 14px; }
-.sidebar-brand .wordmark { font-size: 16px; gap: 8px; margin-right: auto; }
 .sidebar-brand .icon { min-height: 27px; width: 27px; }
 .sidebar-brand .icon[aria-pressed="true"] { background: var(--hover); color: var(--accent); }
 .task-list { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; gap: 5px; }
@@ -1274,7 +1327,7 @@ main > .banner { margin: 8px 12px; flex-shrink: 0; max-height: 25dvh; overflow: 
 .pane-layout { flex: 1; display: flex; overflow: hidden; padding: 6px; }
 .pane-surface { position: relative; flex: 1; overflow: hidden; }
 .pane { display: flex; flex-direction: column; flex: 1; height: 100%; overflow: hidden; border: 1px solid var(--border); border-radius: 5px; background: var(--bg); container-type: inline-size; }
-.pane-toolbar { flex-shrink: 0; display: flex; align-items: center; gap: 3px; min-height: 35px; padding: 3px 6px; border-bottom: 1px solid var(--border); background: var(--panel); overflow: auto; }
+.pane-toolbar { flex-shrink: 0; display: flex; align-items: center; gap: 3px; min-height: 35px; padding: 0; border-bottom: 1px solid var(--border); background: var(--panel); overflow: auto; }
 .pane-toolbar select { width: 130px; flex-shrink: 1; min-width: 75px; border: 0; background: transparent; font-size: 11px; padding: 3px 5px; min-height: 25px; }
 .pane-toolbar-space { flex: 1; }
 .pane-toolbar .icon { width: 26px; min-width: 26px; height: 25px; min-height: 25px; padding: 4px; border-color: transparent; }
@@ -1326,7 +1379,6 @@ main > .banner { margin: 8px 12px; flex-shrink: 0; max-height: 25dvh; overflow: 
 }
 @media (max-width: 620px) {
   .sidebar { flex-basis: 150px; width: 150px; padding: 12px 7px; }
-  .sidebar-brand .wordmark { font-size: 14px; }
   .sidebar-foot { font-size: 10px; }
   .pane-layout { padding: 3px; }
   .pane-toolbar { padding: 3px; gap: 0; }

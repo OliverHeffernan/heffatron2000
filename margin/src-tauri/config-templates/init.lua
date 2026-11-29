@@ -26,9 +26,12 @@
 -- Keymap actions: next_thread previous_thread enter back pane_left pane_down
 --   pane_up pane_right move_pane_left move_pane_down move_pane_up move_pane_right
 --   split_left split_down split_up split_right previous_tab next_tab chat_down
---   chat_up prompt_send terminal_back
+--   chat_up chat_half_down chat_half_up chat_top chat_bottom chat_search
+--   chat_search_backward chat_next_match chat_previous_match prompt_send
+--   terminal_back
 -- Keys: modifiers ctrl, shift, alt, meta (cmd) joined with +, then a letter,
---   digit, space, enter, escape, tab, up, down, left or right.
+--   digit, symbol, space, enter, escape, tab, up, down, left or right. Separate
+--   keys with spaces for a sequence, such as "g g".
 
 -- Active theme. Other themes are in themes/; copy one to make your own.
 require("themes.dark")

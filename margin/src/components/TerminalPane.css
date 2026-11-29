@@ -1,9 +1,0 @@
-/* Locally bundled Nerd Fonts v3.4.0 symbols-only, single-cell Mono variant.
-   Latin text continues to use the existing monospace stack. See assets/terminal/README.md. */
-@font-face {
-  font-family: "Margin Nerd Symbols";
-  src: url("../assets/terminal/SymbolsNerdFontMono-Regular.woff2") format("woff2");
-  font-style: normal;
-  font-weight: 400;
-  font-display: block;
-}

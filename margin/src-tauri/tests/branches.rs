@@ -247,7 +247,7 @@ fn reuse_retains_dirty_main_and_linked_checkouts_and_persists_identity() {
     run(&linked, &["switch", "-c", "topic"]);
     assert!(service.task_worktree(&tasks[1].id).is_err());
     assert!(service
-        .start(&tasks[1].id, Action::Code("Must not run".into()))
+        .start(&tasks[1].id, Action::Code("Must not run".into(), vec![]))
         .is_err());
 }
 

@@ -1,37 +1,110 @@
 export type ShortcutName =
-  | "next_thread" | "previous_thread" | "enter" | "back"
-  | "pane_left" | "pane_down" | "pane_up" | "pane_right"
-  | "move_pane_left" | "move_pane_down" | "move_pane_up" | "move_pane_right"
-  | "split_left" | "split_down" | "split_up" | "split_right"
-  | "previous_tab" | "next_tab" | "chat_down" | "chat_up" | "prompt_send" | "terminal_back";
+  | "next_thread"
+  | "previous_thread"
+  | "enter"
+  | "back"
+  | "pane_left"
+  | "pane_down"
+  | "pane_up"
+  | "pane_right"
+  | "move_pane_left"
+  | "move_pane_down"
+  | "move_pane_up"
+  | "move_pane_right"
+  | "split_left"
+  | "split_down"
+  | "split_up"
+  | "split_right"
+  | "previous_tab"
+  | "next_tab"
+  | "prompt_send"
+  | "terminal_back"
+  | ChatMotion;
+/** CHAT-mode motions, in the order they are matched. */
+export const chatMotions = [
+  "chat_down",
+  "chat_up",
+  "chat_half_down",
+  "chat_half_up",
+  "chat_top",
+  "chat_bottom",
+  "chat_search",
+  "chat_search_backward",
+  "chat_next_match",
+  "chat_previous_match",
+] as const;
+export type ChatMotion = (typeof chatMotions)[number];
 
 export type ShortcutMap = Record<ShortcutName, string>;
 export const defaultShortcuts: ShortcutMap = {
-  next_thread: "j", previous_thread: "k", enter: "enter", back: "escape",
-  pane_left: "h", pane_down: "j", pane_up: "k", pane_right: "l",
-  move_pane_left: "shift+h", move_pane_down: "shift+j", move_pane_up: "shift+k", move_pane_right: "shift+l",
-  split_left: "ctrl+h", split_down: "ctrl+j", split_up: "ctrl+k", split_right: "ctrl+l",
-  previous_tab: "y", next_tab: "o", chat_down: "j", chat_up: "k", prompt_send: "enter",
+  next_thread: "j",
+  previous_thread: "k",
+  enter: "enter",
+  back: "escape",
+  pane_left: "h",
+  pane_down: "j",
+  pane_up: "k",
+  pane_right: "l",
+  move_pane_left: "shift+h",
+  move_pane_down: "shift+j",
+  move_pane_up: "shift+k",
+  move_pane_right: "shift+l",
+  split_left: "ctrl+h",
+  split_down: "ctrl+j",
+  split_up: "ctrl+k",
+  split_right: "ctrl+l",
+  previous_tab: "y",
+  next_tab: "o",
+  prompt_send: "enter",
   terminal_back: "shift+escape",
+  chat_down: "j",
+  chat_up: "k",
+  chat_half_down: "d",
+  chat_half_up: "u",
+  chat_top: "g g",
+  chat_bottom: "shift+g",
+  chat_search: "/",
+  chat_search_backward: "?",
+  chat_next_match: "n",
+  chat_previous_match: "shift+n",
 };
 
 /** The navigation mode a focused element belongs to: THREADS > PANES > widget > PROMPT. */
 export function navigationMode(target: Element): string | null {
+  if (target.closest(".chat-search")) return "search";
   if (target.closest(".composer")) return "prompt";
   if (target.closest(".sidebar")) return "threads";
   if (target.closest('[role="tablist"]')) return "panes";
   const widget = target.closest<HTMLElement>("[data-widget]")?.dataset.widget;
-  return widget === "conversation" ? "chat" : widget ?? null;
+  return widget === "conversation" ? "chat" : (widget ?? null);
 }
 
 export function matchesShortcut(event: KeyboardEvent, shortcut: string): boolean {
   const parts = shortcut.toLowerCase().split("+");
   const key = (event.key === " " ? "space" : event.key).toLowerCase();
   const wanted = parts.pop();
-  const modifiers = new Set(parts.map(part => part === "control" ? "ctrl" : part === "cmd" ? "meta" : part));
-  return key === (wanted === "esc" ? "escape" : wanted)
-    && event.ctrlKey === modifiers.has("ctrl")
-    && event.metaKey === modifiers.has("meta")
-    && event.shiftKey === modifiers.has("shift")
-    && event.altKey === modifiers.has("alt");
+  const modifiers = new Set(
+    parts.map((part) => (part === "control" ? "ctrl" : part === "cmd" ? "meta" : part)),
+  );
+  // A symbol such as "?" already says whether Shift was needed to type it.
+  const symbol = wanted?.length === 1 && !/[a-z0-9]/.test(wanted);
+  return (
+    key === (wanted === "esc" ? "escape" : wanted) &&
+    event.ctrlKey === modifiers.has("ctrl") &&
+    event.metaKey === modifiers.has("meta") &&
+    (symbol || event.shiftKey === modifiers.has("shift")) &&
+    event.altKey === modifiers.has("alt")
+  );
+}
+
+/** A shortcut can be a sequence of keys separated by spaces, such as "g g". Given
+ *  how many of its keys were already typed, says whether this key finishes it. */
+export function matchesSequence(
+  event: KeyboardEvent,
+  shortcut: string,
+  typed: number,
+): "done" | "more" | null {
+  const steps = shortcut.trim().split(/\s+/);
+  if (typed >= steps.length || !matchesShortcut(event, steps[typed])) return null;
+  return typed + 1 === steps.length ? "done" : "more";
 }

@@ -97,8 +97,32 @@ async fn send_message(
     service: State<'_, Arc<Service>>,
     task_id: String,
     text: String,
+    attachments: Option<Vec<NewAttachment>>,
 ) -> Result<(), String> {
-    service.start(&task_id, Action::Code(text))
+    service.start(
+        &task_id,
+        Action::Code(text, attachments.unwrap_or_default()),
+    )
+}
+#[tauri::command]
+async fn steer_message(
+    service: State<'_, Arc<Service>>,
+    task_id: String,
+    text: String,
+    attachments: Option<Vec<NewAttachment>>,
+) -> Result<(), String> {
+    let service = service.inner().clone();
+    service
+        .steer(&task_id, text, attachments.unwrap_or_default())
+        .await
+}
+#[tauri::command]
+fn set_task_model(
+    service: State<'_, Arc<Service>>,
+    task_id: String,
+    model: Option<String>,
+) -> Result<Task, String> {
+    service.set_task_model(&task_id, model)
 }
 #[tauri::command]
 async fn capture_review(service: State<'_, Arc<Service>>, task_id: String) -> Result<(), String> {
@@ -314,7 +338,7 @@ fn main() {
             app.manage(Terminals::new(move |event| { let _ = handle.emit("margin://terminal", event); }));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, load_config, set_task_archived, list_harnesses, list_models, pick_project, create_task, list_project_branches, send_message, capture_review, interrupt, approve, refresh_task, list_files, list_branches, compare_branch, open_terminal, write_terminal, resize_terminal, close_terminal, take_cli_requests])
+        .invoke_handler(tauri::generate_handler![get_state, load_config, set_task_archived, list_harnesses, list_models, pick_project, create_task, list_project_branches, send_message, steer_message, set_task_model, capture_review, interrupt, approve, refresh_task, list_files, list_branches, compare_branch, open_terminal, write_terminal, resize_terminal, close_terminal, take_cli_requests])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let service = window.state::<Arc<Service>>();

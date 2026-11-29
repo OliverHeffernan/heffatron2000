@@ -1,0 +1,19 @@
+import { Children, isValidElement, useContext, type ReactNode } from "react";
+import { HtmlArtifact } from "./HtmlArtifact";
+import { MarkdownContext } from "./context";
+
+type CodeChild = { className?: string; children?: ReactNode };
+
+/** A fenced code block. In assistant replies, two languages are special. */
+export function CodeBlock({ children }: { children?: ReactNode }) {
+  const { artifacts } = useContext(MarkdownContext);
+  const child = Children.toArray(children)[0];
+  const language = isValidElement<CodeChild>(child) ? child.props.className : undefined;
+  if (artifacts && language === "language-html-artifact") {
+    const code = isValidElement<CodeChild>(child) ? child.props.children : "";
+    return <HtmlArtifact html={String(code ?? "")} />;
+  }
+  // The app starts these; each one is shown as its own sub-thread row instead.
+  if (artifacts && language === "language-sub-threads") return null;
+  return <pre>{children}</pre>;
+}
