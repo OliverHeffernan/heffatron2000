@@ -143,13 +143,15 @@ fn init_lua_replaces_the_settings_panel_and_keeps_paths_saved_by_older_versions(
     assert_eq!(loaded.executables["codex"], "/opt/my \"codex\"");
     assert_eq!(loaded.model.as_deref(), Some("saved-model"));
     assert_eq!(loaded.sidebar, "left");
+    assert_eq!(loaded.font_scale, 1.1);
 
     fs::write(
         dir.join("init.lua"),
-        "heffatron.agent = 'claude'\nheffatron.sidebar = 'right'",
+        "heffatron.agent = 'claude'\nheffatron.sidebar = 'right'\nheffatron.font_scale = 1.25",
     )
     .unwrap();
     let loaded = config::load(&dir).unwrap();
+    assert_eq!(loaded.font_scale, 1.25);
     service.apply_config(&loaded);
     let state = service.state().unwrap();
     assert_eq!(state.settings.harness, "claude");
@@ -165,6 +167,8 @@ fn init_lua_replaces_the_settings_panel_and_keeps_paths_saved_by_older_versions(
         ),
         ("heffatron.executables.vim = '/x'", "unknown agent \"vim\""),
         ("heffatron.sidebar = 'top'", "\"left\" or \"right\""),
+        ("heffatron.font_scale = 3", "a number from 0.5 to 2"),
+        ("heffatron.font_scale = 'big'", "a number from 0.5 to 2"),
     ] {
         fs::write(dir.join("init.lua"), source).unwrap();
         let error = config::load(&dir).unwrap_err();

@@ -6,7 +6,7 @@
   margin: 0 auto;
   padding: 4px 12px;
   font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   color: var(--fg);
 }
 .chat-search > span { color: var(--accent); }

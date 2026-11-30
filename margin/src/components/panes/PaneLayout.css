@@ -2,6 +2,8 @@
   /* Each region contributes 1px on each edge: 2px gutters and 2px outside. */
   padding: 1px;
   --pane-toolbar-height: 36px;
+  /* The corner radius of each widget, shared by the pane outlines and the widgets inside. */
+  --widget-radius: 8px;
   /* The gutters match the sidebar and tab bars, so no dark seam shows between them. */
   background: var(--panel);
 }
@@ -14,7 +16,10 @@
   --tab-foot: 6px;
   position: absolute;
   box-sizing: border-box;
-  border-radius: 3px;
+  border-radius: 0 0 var(--widget-radius) var(--widget-radius);
+  /* The tab bar has its own background; ::before fills the widget area, so the space
+     outside its rounded corners shows the gutter colour. */
+  background: transparent;
   /* The edge is drawn by ::before so it starts at the tab bar's bottom line, in the column
      the frame's border used, where the first tab's side also sits. The frame holds only the
      tab bar; its tabs scroll inside it, so nothing needs clipping here. */
@@ -29,9 +34,13 @@
   right: 0;
   bottom: 0;
   border: 1px solid var(--pane-edge);
-  border-top: 0;
-  border-radius: 0 0 3px 3px;
+  border-radius: var(--widget-radius);
+  background: var(--bg);
   pointer-events: none;
+}
+/* When the first tab is active, its side runs straight down into the pane's left edge. */
+.tabbed-pane-layout .pane:has(.pane-tabs > button:first-child[aria-selected="true"])::before {
+  border-top-left-radius: 0;
 }
 .tabbed-pane-layout .pane.pane-focused {
   /* A hint of the focus colour, so the focused pane is findable without drawing the eye. */
@@ -47,9 +56,9 @@
   min-height: var(--pane-toolbar-height);
   /* The first tab hugs the pane's left edge. */
   padding-left: 0;
+  /* The line under the tab bar is the top of ::before. The active tab, drawn above it,
+     covers it with its background, opening the tab into the widget. */
   border-bottom: 0;
-  /* The line under the tab bar. The active tab's background covers it, opening the tab. */
-  box-shadow: inset 0 -1px 0 var(--pane-edge);
   gap: 2px;
   overflow: auto hidden;
   scrollbar-width: thin;
@@ -78,7 +87,7 @@
   padding: 8px 12px;
   min-height: 25px;
   background: transparent;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-scale));
   white-space: nowrap;
   cursor: grab;
 }
@@ -128,7 +137,7 @@
 .tabbed-pane-layout .pane-workspace-empty {
   padding: 18px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
 }
 .tabbed-pane-layout .pane-workspace-empty select { margin-left: 8px; }
 .tabbed-pane-layout .pane-workspace-empty > button { margin-right: 16px; }
@@ -139,8 +148,8 @@
   padding: 24px;
   color: var(--fg);
 }
-.tabbed-pane-layout .pane-widget-chooser h2 { margin: 0 0 6px; font-size: 16px; }
-.tabbed-pane-layout .pane-widget-chooser p { margin: 0 0 20px; font-size: 12px; color: var(--muted); }
+.tabbed-pane-layout .pane-widget-chooser h2 { margin: 0 0 6px; font-size: calc(16px * var(--font-scale)); }
+.tabbed-pane-layout .pane-widget-chooser p { margin: 0 0 20px; font-size: calc(12px * var(--font-scale)); color: var(--muted); }
 .tabbed-pane-layout .pane-widget-options { display: grid; gap: 8px; }
 .tabbed-pane-layout .pane-widget-options > button {
   display: flex;
@@ -157,7 +166,7 @@
   border-color: var(--focus, #8aa8d7);
   outline: 1px solid var(--focus, #8aa8d7);
 }
-.tabbed-pane-layout .pane-widget-options kbd { margin-left: auto; color: var(--muted); font-size: 11px; }
+.tabbed-pane-layout .pane-widget-options kbd { margin-left: auto; color: var(--muted); font-size: calc(11px * var(--font-scale)); }
 .tabbed-pane-layout .pane-tab-menu {
   position: fixed;
   z-index: 100;
@@ -177,7 +186,7 @@
   text-align: left;
   background: transparent;
   color: inherit;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
 }
 .tabbed-pane-layout .pane-tab-menu > button:is(:hover, :focus-visible) {
   background: var(--border, #444);
@@ -189,6 +198,9 @@
   box-sizing: border-box;
   /* Geometry is inset by the border and fixed-height toolbar, without nesting. */
   container-type: inline-size;
+  /* Clips widgets with their own background, such as the terminal, to the rounded edge. */
+  border-radius: calc(var(--widget-radius) - 1px);
+  overflow: hidden;
 }
 .tabbed-pane-layout .pane-widget-host[hidden] { display: none !important; }
 .tabbed-pane-layout .pane-widget-host[data-empty-tab] { overflow: auto; }
@@ -205,7 +217,7 @@
   border-radius: 5px;
   background: color-mix(in srgb, var(--focus, #8aa8d7) 16%, transparent);
   color: var(--fg);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   font-weight: 500;
   transition: left 160ms ease, top 160ms ease, width 160ms ease, height 160ms ease;
   animation: pane-drop-appear 120ms ease-out;

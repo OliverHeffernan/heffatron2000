@@ -99,6 +99,8 @@ pub struct Config {
     /// Executable paths by agent ID; a missing entry finds the CLI on PATH.
     pub executables: BTreeMap<String, String>,
     pub sidebar: String,
+    /// Multiplies every font size in the app.
+    pub font_scale: f64,
     pub colors: BTreeMap<String, String>,
     pub terminal: BTreeMap<String, String>,
     pub keymap: BTreeMap<String, String>,
@@ -161,7 +163,7 @@ pub fn read(dir: &Path) -> Loaded {
 
 const PRELUDE: &str = r##"
 local load_file, colors_keys, terminal_keys, actions, valid_key, dir, agents = ...
-local state = { scheme = "dark", sidebar = "left", colors = {}, terminal = {}, keymap = {}, executables = {} }
+local state = { scheme = "dark", sidebar = "left", font_scale = 1.1, colors = {}, terminal = {}, keymap = {}, executables = {} }
 
 local function palette(name, keys, store)
   return setmetatable({}, {
@@ -193,6 +195,7 @@ local api = {
 local scalars = {
   scheme = function(v) return v == "dark" or v == "light", '"dark" or "light"' end,
   sidebar = function(v) return v == "left" or v == "right", '"left" or "right"' end,
+  font_scale = function(v) return type(v) == "number" and v >= 0.5 and v <= 2, "a number from 0.5 to 2" end,
   agent = function(v) return v == nil or agents[v], "an agent ID or nil" end,
   model = function(v) return v == nil or (type(v) == "string" and v ~= ""), "a model name or nil" end,
 }
@@ -325,6 +328,7 @@ fn run(lua: &Lua, root: &Path) -> mlua::Result<Config> {
         model: state.get("model")?,
         executables: map("executables")?,
         sidebar: state.get("sidebar")?,
+        font_scale: state.get("font_scale")?,
         colors: map("colors")?,
         terminal: map("terminal")?,
         keymap: map("keymap")?,

@@ -57,6 +57,11 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
     for (const [key, value] of Object.entries(theme.terminal))
       root.style.setProperty(`--terminal-${key}`, value);
   }, [theme]);
+  useLayoutEffect(() => {
+    // Without a config, such as in the browser demo, the stylesheet's default applies.
+    if (config)
+      document.documentElement.style.setProperty("--font-scale", String(config.fontScale));
+  }, [config]);
   const shortcuts = useMemo(
     () => ({ ...defaultShortcuts, ...config?.keymap }) as ShortcutMap,
     [config],

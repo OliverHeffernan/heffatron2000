@@ -138,6 +138,8 @@ export interface Config {
   model: string | null;
   executables: Record<string, string>;
   sidebar: "left" | "right";
+  /** Multiplies every font size in the app. */
+  fontScale: number;
   colors: Record<string, string>;
   terminal: Record<string, string>;
   keymap: Record<string, string>;

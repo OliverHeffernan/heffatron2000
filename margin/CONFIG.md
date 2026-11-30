@@ -25,6 +25,7 @@ heffatron.keymap.set("terminal_back", "ctrl+g")  -- remap an action
 | `heffatron.model = "name"` | Default model for that agent. Unset uses the CLI's own default. |
 | `heffatron.executables.<agent> = "path"` | The CLI to run when it is not on `PATH`. |
 | `heffatron.sidebar = "left" \| "right"` | Sidebar side. |
+| `heffatron.font_scale = 1.1` | Multiplies every font size, from `0.5` to `2`. Default `1.1`. |
 | `heffatron.config_dir` | This folder. |
 | `require("themes.dark")`, `dofile("x.lua")` | Load other files from this folder. |
 

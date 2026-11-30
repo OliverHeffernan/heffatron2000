@@ -1,6 +1,6 @@
 .html-artifact { position: relative; min-width: 0; margin: 16px 0; }
 .html-artifact iframe { display: block; width: 100%; border: 0; background: transparent; }
-.html-artifact-toggle { position: absolute; top: 0; right: 0; z-index: 1; min-height: 24px; padding: 2px 8px; border: 0; border-radius: 4px; font-size: 11px; color: var(--muted); background: var(--panel); opacity: 0; transition: opacity 120ms; }
+.html-artifact-toggle { position: absolute; top: 0; right: 0; z-index: 1; min-height: 24px; padding: 2px 8px; border: 0; border-radius: 4px; font-size: calc(11px * var(--font-scale)); color: var(--muted); background: var(--panel); opacity: 0; transition: opacity 120ms; }
 .html-artifact:hover .html-artifact-toggle, .html-artifact-toggle:focus-visible, .html-artifact-toggle[aria-pressed="true"] { opacity: 1; }
 .html-artifact .html-artifact-source { margin: 0; white-space: pre; }
 .html-artifact .hljs-tag, .html-artifact .hljs-name { color: var(--syntax-keyword); }
