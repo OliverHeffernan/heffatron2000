@@ -60,7 +60,10 @@ pub fn command(root: &Path) -> Result<Command, String> {
     let executable = crate::harness::executable("git")?;
     let mut cmd = Command::new(executable);
     cmd.current_dir(root)
-        .args(["-c", "core.fsmonitor=false", "-c", "core.quotePath=false"]);
+        .args(["-c", "core.fsmonitor=false", "-c", "core.quotePath=false"])
+        // Task worktrees live deep under %APPDATA%, so repository files easily pass
+        // Windows' 260-character limit. Other platforms ignore this setting.
+        .args(["-c", "core.longpaths=true"]);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
