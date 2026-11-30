@@ -29,16 +29,10 @@ pub fn install(exe: &Path, replace: bool) -> Result<String, String> {
     })
 }
 
-fn home() -> Result<PathBuf, String> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .ok_or_else(|| "Could not find your home folder.".into())
-}
-
 #[cfg(unix)]
 fn bin_dir() -> Result<PathBuf, String> {
-    Ok(home()?.join(".local").join("bin"))
+    let home = std::env::var_os("HOME").ok_or("Could not find your home folder.")?;
+    Ok(PathBuf::from(home).join(".local").join("bin"))
 }
 
 #[cfg(unix)]

@@ -997,7 +997,7 @@ impl Service {
         let task_id = task_id.to_string();
         tokio::spawn(async move { service.steer_queued(&task_id, &runtime).await });
     }
-    async fn steer_queued(&self, task_id: &str, runtime: &Runtime) {
+    async fn steer_queued(self: &Arc<Self>, task_id: &str, runtime: &Runtime) {
         loop {
             let ready = runtime.steerable.load(Ordering::Relaxed)
                 && !runtime.cancelled.load(Ordering::Relaxed)
@@ -1021,7 +1021,7 @@ impl Service {
                 .update(task_id, |task| task.messages.push(message))
                 .is_err()
             {
-                return self.requeue(task_id, delivery);
+                return self.requeue_after_steer(task_id, delivery);
             }
             if session
                 .steer(&[Input::Text(delivery.prompt.clone())])
@@ -1030,9 +1030,17 @@ impl Service {
             {
                 // The turn is ending; the message starts the next one instead.
                 let _ = self.update(task_id, |task| task.messages.retain(|m| m.id != id));
-                return self.requeue(task_id, delivery);
+                return self.requeue_after_steer(task_id, delivery);
             }
             runtime.hops.fetch_max(delivery.hops, Ordering::Relaxed);
+        }
+    }
+    /// Puts back a message that could not be steered in. When its turn already ended,
+    /// the end-of-turn flush may have found the inbox empty, so this hands it over now.
+    fn requeue_after_steer(self: &Arc<Self>, task_id: &str, delivery: Delivery) {
+        self.requeue(task_id, delivery);
+        if !self.active.lock().unwrap().contains_key(task_id) {
+            self.flush(task_id);
         }
     }
     /// A thread as named in notes: its title, or the ID an agent gave when there is no such thread.
@@ -1296,7 +1304,8 @@ impl Service {
         session.respond(approval_id, decision == "accept").await?;
         self.update(task_id, |task| {
             task.approvals.retain(|a| a.id != approval_id);
-            if task.approvals.is_empty() {
+            // The turn may already have ended after the response; keep its final status.
+            if task.approvals.is_empty() && task.status == "needsApproval" {
                 task.status = "running".into();
             }
         })?;
