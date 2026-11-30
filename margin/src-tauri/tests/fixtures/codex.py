@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import sys
@@ -17,13 +18,28 @@ lock = threading.Lock()
 approvals = {}
 turns = {}
 steers = {}
+finished = set()
 
 def send(message):
     with lock:
         print(json.dumps(message), flush=True)
 
 def event(method, thread, turn_id, **params):
+    if method == "turn/completed":
+        # Like Codex, a finished turn refuses steering.
+        finished.add(turn_id)
     send({"method": method, "params": {"threadId": thread, "turnId": turn_id, **params}})
+
+def context(params):
+    return json.loads(params["input"][0]["text"].split("Saved change brief context (quoted JSON):\n", 1)[1])
+
+def sender(prompt):
+    """The thread a delivered message came from."""
+    match = re.match(r"Message from thread (\S+) ", prompt)
+    return match and match.group(1)
+
+def send_messages(messages):
+    return "Sending.\n\n```send-message\n" + json.dumps(messages) + "\n```"
 
 def run(params, turn, cancelled):
     thread = params["threadId"]
@@ -34,6 +50,18 @@ def run(params, turn, cancelled):
             {"title": "Write notes A", "prompt": "QUICK write a.txt"},
             {"title": "Write notes B", "prompt": "QUICK write b.txt", "model": "other-model"},
         ]) + "\n```"
+    elif coding and "SPAWN_ONE " in prompt:
+        answer = "Starting one.\n\n```sub-threads\n" + json.dumps([{"title": "One", "prompt": prompt.split("SPAWN_ONE ", 1)[1]}]) + "\n```"
+    elif coding and "SEND_MESSAGE " in prompt:
+        # The rest of the prompt is the block's body, as is, so tests can send invalid blocks.
+        body = prompt.split("SEND_MESSAGE ", 1)[1].replace("PARENT", str(context(params)["parentThread"]))
+        answer = "Sending.\n\n```send-message\n" + body + "\n```"
+    elif coding and "ASK_PARENT" in prompt:
+        answer = send_messages([{"to": context(params)["parentThread"], "text": "ANSWER_ME: which file should I write?"}])
+    elif coding and "ANSWER_ME" in prompt:
+        answer = send_messages([{"to": sender(prompt), "text": "Use notes.txt"}])
+    elif coding and "PING_PONG" in prompt:
+        answer = send_messages([{"to": sender(prompt) or prompt.split()[-1], "text": "PING_PONG"}])
     elif coding and "QUICK" in prompt:
         name = prompt.split()[-1]
         Path(name).write_text("done\n")
@@ -44,6 +72,8 @@ def run(params, turn, cancelled):
         steer = steers[turn]
         steer["ready"].wait(15)
         answer = "Steered: " + steer["text"]
+    elif coding and sender(prompt):
+        answer = "Noted: " + prompt.splitlines()[-1]
     elif coding:
         if "WAIT_FOR_INTERRUPT" in prompt:
             cancelled.wait(15)
@@ -117,7 +147,7 @@ for line in sys.stdin:
         continue
     elif method == "turn/steer":
         steer = steers.get(params["expectedTurnId"])
-        if not steer or steer["ready"].is_set():
+        if not steer or steer["ready"].is_set() or params["expectedTurnId"] in finished:
             send({"id": message["id"], "error": {"code": -32600, "message": "no active turn to steer"}})
             continue
         steer["text"] = params["input"][-1]["text"]

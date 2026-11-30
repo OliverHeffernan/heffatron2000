@@ -85,11 +85,13 @@ const demoAttachments = (attachments: NewAttachment[]) =>
     mimeType: file.mimeType,
     size: Math.floor((file.data.length * 3) / 4),
   }));
-const message = (role: Message["role"], text: string): Message => ({
+/** `from` is the sending thread's ID, for messages delivered from another thread. */
+const message = (role: Message["role"], text: string, from?: string): Message => ({
   id: id(),
   role,
   text,
   createdAt: now(),
+  ...(from ? { from } : {}),
 });
 const hunks = [
   {
@@ -252,7 +254,7 @@ td:last-child{color:var(--accent)}tr:last-child td:last-child{color:#efbc98}
             ]
           : [],
       messages: [
-        message("user", `${item.title}. Illustrative sub-thread prompt.`),
+        message("thread", `${item.title}. Illustrative sub-thread prompt.`, parent.id),
         message("tool", "SIMULATED COMMAND: rg -n retry src/http\nNo command ran."),
         ...(item.reply ? [message("assistant", item.reply)] : []),
       ],
@@ -267,7 +269,26 @@ td:last-child{color:var(--accent)}tr:last-child td:last-child{color:#efbc98}
         "**Illustrative reply.** These are independent, so I started a sub-thread for each. Their branches and results will be in my context next turn.\n\n```sub-threads\n[]\n```",
       ),
       ...children.map((child) => message("subthread", child.id)),
+      message("thread", `Finished.\n\n${children[1].messages.at(-1)?.text}`, children[1].id),
+      message(
+        "thread",
+        "Should I include internal admin endpoints in the audit? **Illustrative question.**",
+        children[2].id,
+      ),
     ];
+    children[0].messages.push(
+      message(
+        "thread",
+        "**Illustrative note.** The policy doc says `HEAD` is retried too, so please cover it in the tests.",
+        children[1].id,
+      ),
+    );
+    children[3].messages.push(
+      message(
+        "system",
+        `Your message to "${children[0].title}" was not delivered: illustrative failure, the thread was stopped.`,
+      ),
+    );
     return [parent, ...children];
   }
   if (kind === "threads") {

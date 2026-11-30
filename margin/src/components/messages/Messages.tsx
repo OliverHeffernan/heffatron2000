@@ -3,6 +3,7 @@ import type { FileLinks } from "../markdown/RichText";
 import { AssistantMessage } from "./AssistantMessage";
 import { SubThreadMessage } from "./SubThreadMessage";
 import { SystemMessage } from "./SystemMessage";
+import { ThreadMessage } from "./ThreadMessage";
 import { ToolCallGroup } from "./ToolCallGroup";
 import { UserMessage } from "./UserMessage";
 import "./Messages.css";
@@ -48,6 +49,8 @@ export function Messages({ messages, label, worktreePath, openFile }: MessagesPr
             return <AssistantMessage key={first.id} message={first} {...links} />;
           case "system":
             return <SystemMessage key={first.id} message={first} {...links} />;
+          case "thread":
+            return <ThreadMessage key={first.id} message={first} {...links} />;
         }
       })}
     </div>

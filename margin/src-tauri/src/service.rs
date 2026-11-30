@@ -7,11 +7,11 @@ use crate::{
 };
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     fs,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         Arc, Mutex,
     },
 };
@@ -25,16 +25,39 @@ pub struct Service {
     /// Agent settings from init.lua; they replace the saved settings once loaded.
     configured: Mutex<Option<Settings>>,
     emit: Arc<dyn Fn(Task) + Send + Sync>,
+    /// Messages from other threads waiting, by recipient, until it can take them.
+    inbox: Mutex<HashMap<String, VecDeque<Delivery>>>,
+    /// Set on shutdown, so stopping turns do not wake other threads.
+    closing: AtomicBool,
 }
 struct Runtime {
     checkout: PathBuf,
     session: tokio::sync::Mutex<Option<Arc<dyn Session>>>,
     cancelled: AtomicBool,
+    /// Set while a coding turn is running and can take steered input.
+    steerable: AtomicBool,
+    /// The most hops any message that reached this turn has come since a user's message.
+    hops: AtomicU32,
+    /// Whether this turn messaged the thread's parent, which then replaces its result report.
+    messaged_parent: AtomicBool,
 }
 pub enum Action {
     /// A chat message and the files attached to it.
     Code(String, Vec<NewAttachment>),
+    /// A message from another thread's agent.
+    Deliver(Delivery),
     Review,
+}
+/// A message from another thread's agent on its way to a thread.
+#[derive(Clone)]
+pub struct Delivery {
+    from: String,
+    /// What the receiving thread's chat shows.
+    text: String,
+    /// What the receiving agent reads.
+    prompt: String,
+    /// How many messages between threads led to this one since a user's message.
+    hops: u32,
 }
 #[derive(Clone)]
 enum Destination {
@@ -56,6 +79,8 @@ impl Service {
             config_dir: std::sync::OnceLock::new(),
             configured: Mutex::new(None),
             emit: Arc::new(emit),
+            inbox: Mutex::new(HashMap::new()),
+            closing: AtomicBool::new(false),
         }))
     }
     /// Lets agents see and edit the app's config folder. Set once at startup.
@@ -141,11 +166,16 @@ impl Service {
             ..Message::new("user", &text)
         };
         let id = message.id.clone();
-        self.update(task_id, |task| task.messages.push(message))?;
+        self.update(task_id, |task| {
+            task.messages.push(message);
+            task.automatic_messages = 0;
+        })?;
         if let Err(error) = session.steer(&input).await {
             self.update(task_id, |task| task.messages.retain(|m| m.id != id))?;
             return Err(error);
         }
+        // The user is attending to this turn, so messages it sends start a new chain.
+        runtime.hops.store(0, Ordering::Relaxed);
         Ok(())
     }
     pub fn set_task_archived(&self, task_id: &str, archived: bool) -> Result<Task, String> {
@@ -475,6 +505,7 @@ impl Service {
             error: None,
             created_at: now(),
             base_commit,
+            automatic_messages: 0,
         };
         self.store.lock().unwrap().save(&task)?;
         drop(active);
@@ -519,8 +550,11 @@ impl Service {
                 validate_input(text, files)?;
                 "running"
             }
+            Action::Deliver(_) => "running",
             Action::Review => "reviewing",
         };
+        let from_user = matches!(action, Action::Code(..));
+        let coding = !matches!(action, Action::Review);
         let runtime = {
             let mut active = self.active.lock().unwrap();
             if self.task(task_id)?.archived {
@@ -540,13 +574,19 @@ impl Service {
                 checkout,
                 session: tokio::sync::Mutex::new(None),
                 cancelled: AtomicBool::new(false),
+                steerable: AtomicBool::new(false),
+                hops: AtomicU32::new(match &action {
+                    Action::Deliver(delivery) => delivery.hops,
+                    _ => 0,
+                }),
+                messaged_parent: AtomicBool::new(false),
             });
             active.insert(task_id.into(), runtime.clone());
             runtime
         };
         let attachments = match &action {
             Action::Code(_, files) => self.save_attachments(task_id, files),
-            Action::Review => Ok(Vec::new()),
+            Action::Deliver(_) | Action::Review => Ok(Vec::new()),
         };
         let attachments = match attachments {
             Ok(saved) => saved,
@@ -558,6 +598,9 @@ impl Service {
         if let Err(error) = self.update(task_id, |task| {
             task.status = status.into();
             task.error = None;
+            if from_user {
+                task.automatic_messages = 0;
+            }
         }) {
             self.active.lock().unwrap().remove(task_id);
             return Err(error);
@@ -588,6 +631,10 @@ impl Service {
                 }
             });
             service.active.lock().unwrap().remove(&task_id);
+            if coding {
+                service.report_to_parent(&task_id, &runtime);
+            }
+            service.flush(&task_id);
         });
         Ok(())
     }
@@ -686,54 +733,62 @@ impl Service {
         runtime: &Runtime,
     ) -> Result<(), String> {
         let task = self.task(task_id)?;
-        match action {
-            Action::Code(text, _) => {
-                let message = Message {
+        let (message, input) = match action {
+            Action::Review => return self.generate_review(task_id, runtime).await,
+            Action::Code(text, _) => (
+                Message {
                     attachments: attachments.clone(),
                     ..Message::new("user", &text)
-                };
-                self.update(task_id, |task| task.messages.push(message))?;
-                let session = self
-                    .connect(&task, runtime, Mode::Coding, task.thread_id.as_deref())
-                    .await?;
-                if task.thread_id.is_none() {
-                    self.update(task_id, |task| task.thread_id = Some(session.thread_id()))?;
-                }
-                let sub_threads: Vec<Task> = self
-                    .state()?
-                    .tasks
-                    .into_iter()
-                    .filter(|t| t.parent_id.as_deref() == Some(task_id))
-                    .collect();
-                let context = review::coding_context(
-                    &self.task(task_id)?,
-                    &sub_threads,
-                    self.config_dir.get().map(PathBuf::as_path),
-                );
-                let answer = self
-                    .run_turn(
-                        task_id,
-                        runtime,
-                        session.as_ref(),
-                        &coding_input(context, &text, &attachments),
-                        Destination::Coding,
-                    )
-                    .await?;
-                if runtime.cancelled.load(Ordering::Relaxed) {
-                    return Ok(());
-                }
-                if let Some(requests) = review::sub_thread_requests(&answer) {
-                    self.start_sub_threads(&task, requests);
-                }
-                // A sub-thread's work is reviewed by its parent, not with a brief of its own.
-                if task.repo_path.is_empty() || task.parent_id.is_some() {
-                    return Ok(());
-                }
-                self.update(task_id, |task| task.status = "reviewing".into())?;
-                self.generate_review(task_id, runtime).await
-            }
-            Action::Review => self.generate_review(task_id, runtime).await,
+                },
+                message_input(&text, &attachments),
+            ),
+            Action::Deliver(delivery) => (
+                Message {
+                    from: Some(delivery.from),
+                    ..Message::new("thread", &delivery.text)
+                },
+                vec![Input::Text(delivery.prompt)],
+            ),
+        };
+        self.update(task_id, |task| task.messages.push(message))?;
+        let session = self
+            .connect(&task, runtime, Mode::Coding, task.thread_id.as_deref())
+            .await?;
+        if task.thread_id.is_none() {
+            self.update(task_id, |task| task.thread_id = Some(session.thread_id()))?;
         }
+        let context = review::coding_context(
+            &self.task(task_id)?,
+            &self.state()?.tasks,
+            self.config_dir.get().map(PathBuf::as_path),
+        );
+        let mut parts = vec![Input::Text(context)];
+        parts.extend(input);
+        let answer = self
+            .run_turn(
+                task_id,
+                runtime,
+                session.as_ref(),
+                &parts,
+                Destination::Coding,
+            )
+            .await?;
+        if runtime.cancelled.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let hops = runtime.hops.load(Ordering::Relaxed);
+        if let Some(requests) = review::sub_thread_requests(&answer) {
+            self.start_sub_threads(&task, requests, hops);
+        }
+        if let Some(requests) = review::message_requests(&answer) {
+            self.send_messages(&task, requests, hops, runtime);
+        }
+        // A sub-thread's work is reviewed by its parent, not with a brief of its own.
+        if task.repo_path.is_empty() || task.parent_id.is_some() {
+            return Ok(());
+        }
+        self.update(task_id, |task| task.status = "reviewing".into())?;
+        self.generate_review(task_id, runtime).await
     }
     /// Creates and starts the sub-threads a coding turn asked for. Each gets its own
     /// worktree from the last commit on the parent's branch, or its own scratch folder.
@@ -741,16 +796,16 @@ impl Service {
         self: &Arc<Self>,
         parent: &Task,
         requests: Result<Vec<review::SubThreadRequest>, String>,
+        hops: u32,
     ) {
-        let note = |text: String| {
-            let _ = self.update(&parent.id, |task| {
-                task.messages.push(Message::new("system", &text))
-            });
-        };
+        let note = |text: String| self.note(&parent.id, &text);
         let requests = match requests {
             Ok(requests) => requests,
             Err(error) => return note(format!("No sub-threads were started: {error}")),
         };
+        if hops >= review::HOP_LIMIT {
+            return note(format!("No sub-threads were started: this turn came from a chain of {hops} messages between threads, and heffatron2000 stops such chains after {} so threads cannot keep each other running.", review::HOP_LIMIT));
+        }
         for request in requests {
             let harness = request.agent.as_deref().unwrap_or(&parent.harness);
             // A model name only means something to the harness it was chosen for.
@@ -774,7 +829,16 @@ impl Service {
                     self.update(&parent.id, |task| {
                         task.messages.push(Message::new("subthread", &child.id))
                     })?;
-                    self.start(&child.id, Action::Code(request.prompt, Vec::new()))
+                    // Its prompt is its task, so it reads it without a message header.
+                    self.deliver(
+                        &child.id,
+                        Delivery {
+                            from: parent.id.clone(),
+                            text: request.prompt.clone(),
+                            prompt: request.prompt,
+                            hops: hops + 1,
+                        },
+                    )
                 });
             if let Err(error) = started {
                 note(format!(
@@ -783,6 +847,205 @@ impl Service {
                 ));
             }
         }
+    }
+    /// Sends the messages a coding turn's final answer asked for to other threads.
+    fn send_messages(
+        self: &Arc<Self>,
+        sender: &Task,
+        requests: Result<Vec<review::MessageRequest>, String>,
+        hops: u32,
+        runtime: &Runtime,
+    ) {
+        let requests = match requests {
+            Ok(requests) => requests,
+            Err(error) => return self.note(&sender.id, &format!("No messages were sent: {error}")),
+        };
+        for request in requests {
+            let to = request.to.trim();
+            let sent = if to == sender.id {
+                Err("a thread cannot message itself.".to_string())
+            } else {
+                self.deliver(
+                    to,
+                    Delivery {
+                        from: sender.id.clone(),
+                        prompt: review::delivered_prompt(sender, &request.text),
+                        text: request.text,
+                        hops: hops + 1,
+                    },
+                )
+            };
+            match sent {
+                Ok(()) if sender.parent_id.as_deref() == Some(to) => {
+                    runtime.messaged_parent.store(true, Ordering::Relaxed);
+                }
+                Ok(()) => {}
+                Err(error) => self.note(
+                    &sender.id,
+                    &format!(
+                        "Your message to {} was not delivered: {error}",
+                        self.thread_name(to)
+                    ),
+                ),
+            }
+        }
+    }
+    /// Sends a sub-thread's result to its parent when its turn ends, unless the
+    /// turn already messaged the parent, such as to ask it a question.
+    fn report_to_parent(self: &Arc<Self>, child_id: &str, runtime: &Runtime) {
+        let Ok(child) = self.task(child_id) else {
+            return;
+        };
+        let Some(parent_id) = &child.parent_id else {
+            return;
+        };
+        if runtime.messaged_parent.load(Ordering::Relaxed) || self.closing.load(Ordering::Relaxed) {
+            return;
+        }
+        let text = review::sub_thread_report(&child);
+        let delivery = Delivery {
+            from: child.id.clone(),
+            prompt: review::delivered_prompt(&child, &text),
+            text,
+            hops: runtime.hops.load(Ordering::Relaxed) + 1,
+        };
+        if let Err(error) = self.deliver(parent_id, delivery) {
+            self.note(
+                child_id,
+                &format!("This sub-thread's result was not reported to its parent thread: {error}"),
+            );
+        }
+    }
+    /// Queues another thread's message for `to` and hands it over as soon as `to`
+    /// can take it. Refuses archived threads and messages past the loop guard.
+    fn deliver(self: &Arc<Self>, to: &str, delivery: Delivery) -> Result<(), String> {
+        if self.closing.load(Ordering::Relaxed) {
+            return Err("heffatron2000 is closing.".into());
+        }
+        if delivery.hops > review::HOP_LIMIT {
+            return Err(format!("it would be message {} in a chain of messages between threads, and heffatron2000 stops such chains after {} hops from the user's last message so threads cannot keep each other running in a loop.", delivery.hops, review::HOP_LIMIT));
+        }
+        let task = {
+            let store = self.store.lock().unwrap();
+            let mut task = store
+                .task(to)
+                .map_err(|_| "there is no thread with that ID.".to_string())?;
+            if task.archived {
+                return Err("it is archived, and archived threads cannot receive messages.".into());
+            }
+            if task.automatic_messages >= review::AUTOMATIC_MESSAGE_LIMIT {
+                return Err(format!("it has already received {} messages from other threads since the user last messaged it. It takes more once the user sends it a message.", review::AUTOMATIC_MESSAGE_LIMIT));
+            }
+            task.automatic_messages += 1;
+            store.save(&task)?;
+            task
+        };
+        (self.emit)(task);
+        self.inbox
+            .lock()
+            .unwrap()
+            .entry(to.into())
+            .or_default()
+            .push_back(delivery);
+        self.flush(to);
+        Ok(())
+    }
+    fn next_delivery(&self, task_id: &str) -> Option<Delivery> {
+        self.inbox.lock().unwrap().get_mut(task_id)?.pop_front()
+    }
+    fn requeue(&self, task_id: &str, delivery: Delivery) {
+        let mut inbox = self.inbox.lock().unwrap();
+        inbox
+            .entry(task_id.into())
+            .or_default()
+            .push_front(delivery);
+    }
+    /// Hands the thread its queued messages if it can take them now: an idle thread
+    /// starts a turn, and a running coding turn has them steered in. A thread that is
+    /// starting, waiting on an approval or writing a change brief keeps them queued,
+    /// and gets them when it can continue or its turn ends.
+    fn flush(self: &Arc<Self>, task_id: &str) {
+        if self.closing.load(Ordering::Relaxed) {
+            return;
+        }
+        let runtime = self.active.lock().unwrap().get(task_id).cloned();
+        let Some(runtime) = runtime else {
+            let Some(delivery) = self.next_delivery(task_id) else {
+                return;
+            };
+            if let Err(error) = self.start(task_id, Action::Deliver(delivery.clone())) {
+                if self.active.lock().unwrap().contains_key(task_id) {
+                    // Another turn started first; this message follows into it.
+                    self.requeue(task_id, delivery);
+                    return self.flush(task_id);
+                }
+                self.note(
+                    &delivery.from,
+                    &format!(
+                        "Your message to {} was not delivered: {error}",
+                        self.thread_name(task_id)
+                    ),
+                );
+                return self.flush(task_id);
+            }
+            return;
+        };
+        if !runtime.steerable.load(Ordering::Relaxed) {
+            return;
+        }
+        let service = self.clone();
+        let task_id = task_id.to_string();
+        tokio::spawn(async move { service.steer_queued(&task_id, &runtime).await });
+    }
+    async fn steer_queued(&self, task_id: &str, runtime: &Runtime) {
+        loop {
+            let ready = runtime.steerable.load(Ordering::Relaxed)
+                && !runtime.cancelled.load(Ordering::Relaxed)
+                && self
+                    .task(task_id)
+                    .is_ok_and(|task| task.status == "running" && task.approvals.is_empty());
+            let session = runtime.session.lock().await.clone();
+            let (true, Some(session)) = (ready, session) else {
+                return;
+            };
+            let Some(delivery) = self.next_delivery(task_id) else {
+                return;
+            };
+            // Recorded first so the agent's reply, which can arrive at once, follows it.
+            let message = Message {
+                from: Some(delivery.from.clone()),
+                ..Message::new("thread", &delivery.text)
+            };
+            let id = message.id.clone();
+            if self
+                .update(task_id, |task| task.messages.push(message))
+                .is_err()
+            {
+                return self.requeue(task_id, delivery);
+            }
+            if session
+                .steer(&[Input::Text(delivery.prompt.clone())])
+                .await
+                .is_err()
+            {
+                // The turn is ending; the message starts the next one instead.
+                let _ = self.update(task_id, |task| task.messages.retain(|m| m.id != id));
+                return self.requeue(task_id, delivery);
+            }
+            runtime.hops.fetch_max(delivery.hops, Ordering::Relaxed);
+        }
+    }
+    /// A thread as named in notes: its title, or the ID an agent gave when there is no such thread.
+    fn thread_name(&self, id: &str) -> String {
+        match self.task(id) {
+            Ok(task) => format!("\"{}\"", task.title),
+            Err(_) => format!("thread {id}"),
+        }
+    }
+    fn note(&self, task_id: &str, text: &str) {
+        let _ = self.update(task_id, |task| {
+            task.messages.push(Message::new("system", text))
+        });
     }
     fn mark_stale(&self, task_id: &str) -> Result<(), String> {
         let fingerprint = git::fingerprint(&self.task_worktree(task_id)?)?;
@@ -796,7 +1059,11 @@ impl Service {
         })?;
         Ok(())
     }
-    async fn generate_review(&self, task_id: &str, runtime: &Runtime) -> Result<(), String> {
+    async fn generate_review(
+        self: &Arc<Self>,
+        task_id: &str,
+        runtime: &Runtime,
+    ) -> Result<(), String> {
         let task = self.task(task_id)?;
         let snapshot = git::capture(&self.task_worktree(task_id)?, &task.base_commit)?;
         self.update(task_id, |task| {
@@ -860,7 +1127,7 @@ impl Service {
         Ok(())
     }
     async fn run_turn(
-        &self,
+        self: &Arc<Self>,
         task_id: &str,
         runtime: &Runtime,
         session: &dyn Session,
@@ -880,6 +1147,11 @@ impl Service {
         if runtime.cancelled.load(Ordering::Relaxed) {
             session.interrupt().await?;
         }
+        if coding {
+            runtime.steerable.store(true, Ordering::Relaxed);
+            // Messages that arrived while the agent was starting.
+            self.flush(task_id);
+        }
         let fingerprint = || {
             if task.repo_path.is_empty() {
                 Ok(String::new())
@@ -890,6 +1162,7 @@ impl Service {
         loop {
             match session.next_event().await {
                 Event::TurnEnded(end) => {
+                    runtime.steerable.store(false, Ordering::Relaxed);
                     return match end {
                         TurnEnd::Completed(text) => Ok(text),
                         TurnEnd::Interrupted => {
@@ -898,7 +1171,7 @@ impl Service {
                         }
                         TurnEnd::Failed(error) => Err(error),
                         TurnEnd::Disconnected => Err(format!("{name} disconnected. The request may have run; inspect the worktree before continuing.")),
-                    }
+                    };
                 }
                 // Review turns only produce their final answer.
                 _ if !coding => {}
@@ -931,8 +1204,7 @@ impl Service {
                 } => {
                     let fingerprint = fingerprint()?;
                     self.update(task_id, |task| {
-                        let record =
-                            command_record(task, &item, &command, cwd, &fingerprint, true);
+                        let record = command_record(task, &item, &command, cwd, &fingerprint, true);
                         record.exit_code = exit_code;
                         if let Some(output) = output {
                             record.output = bounded(&output, 64_000);
@@ -973,6 +1245,7 @@ impl Service {
                             task.status = "running".into();
                         }
                     })?;
+                    self.flush(task_id);
                 }
                 Event::Unsupported(request) => {
                     self.update(task_id, |task| task.messages.push(Message::new("system", &format!("Unsupported {name} request {request} was refused. Continue in {name} directly if this task requires it."))))?;
@@ -996,7 +1269,7 @@ impl Service {
         Ok(())
     }
     pub async fn approve(
-        &self,
+        self: &Arc<Self>,
         task_id: &str,
         approval_id: &str,
         decision: &str,
@@ -1027,6 +1300,8 @@ impl Service {
                 task.status = "running".into();
             }
         })?;
+        // Messages queued while it waited go into the turn now.
+        self.flush(task_id);
         Ok(())
     }
     pub fn harnesses(&self) -> Vec<HarnessInfo> {
@@ -1086,6 +1361,7 @@ impl Service {
         harness.models(&executable, &cwd).await
     }
     pub async fn shutdown(&self) {
+        self.closing.store(true, Ordering::Relaxed);
         let runtimes: Vec<_> = self.active.lock().unwrap().values().cloned().collect();
         for runtime in runtimes {
             runtime.cancelled.store(true, Ordering::Relaxed);
@@ -1123,12 +1399,6 @@ fn attachment_name(name: &str) -> String {
     } else {
         clean.into()
     }
-}
-/// The parts of a coding turn: context, the attached files, then the user's message last.
-fn coding_input(context: String, text: &str, attachments: &[Attachment]) -> Vec<Input> {
-    let mut input = vec![Input::Text(context)];
-    input.extend(message_input(text, attachments));
-    input
 }
 /// A user message as agent input: its attached files, then its text last.
 fn message_input(text: &str, attachments: &[Attachment]) -> Vec<Input> {
@@ -1171,6 +1441,7 @@ fn append_message(task: &mut Task, item_id: &str, text: &str, replace: bool) {
             text: text.into(),
             created_at: now(),
             attachments: Vec::new(),
+            from: None,
         });
     }
 }

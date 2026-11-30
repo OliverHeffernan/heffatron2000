@@ -1487,7 +1487,46 @@ async fn agents_start_sub_threads_in_their_own_worktrees_and_see_their_results()
     })
     .await
     .expect("Both sub-threads should finish");
-    let done = wait_for(&service, &parent.id, |t| t.status == "idle").await;
+    // Each sub-thread's result wakes the parent, as a message from that sub-thread.
+    let reports = |t: &Task| {
+        t.messages
+            .iter()
+            .filter(|m| m.role == "thread")
+            .map(|m| (m.from.clone().unwrap(), m.text.clone()))
+            .collect::<Vec<_>>()
+    };
+    let done = wait_for(&service, &parent.id, |t| {
+        t.status == "idle" && reports(t).len() == 2
+    })
+    .await;
+    for child in &children {
+        let file = if child.title.ends_with('A') {
+            "a.txt"
+        } else {
+            "b.txt"
+        };
+        assert!(
+            reports(&done).contains(&(
+                child.id.clone(),
+                format!("Finished.\n\nWrote and committed {file}.")
+            )),
+            "{:?}",
+            reports(&done)
+        );
+        // The parent's agent read it, in a turn of its own or steered into a running one.
+        let header = format!("Message from thread {} ", child.id);
+        assert!(fs::read_to_string(root.join("protocol.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .any(|r| r["cwd"] == parent.worktree_path
+                && ["turn/start", "turn/steer"].contains(&r["method"].as_str().unwrap())
+                && r["params"]["input"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|i| i["text"].as_str().unwrap_or("").starts_with(&header))));
+    }
     let rows: Vec<&str> = done
         .messages
         .iter()

@@ -74,6 +74,9 @@ pub struct Message {
     /// Files the user attached to this message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
+    /// For a "thread" message: the ID of the thread whose agent sent it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
 impl Message {
     pub fn new(role: &str, text: &str) -> Self {
@@ -83,6 +86,7 @@ impl Message {
             text: text.into(),
             created_at: now(),
             attachments: Vec::new(),
+            from: None,
         }
     }
 }
@@ -227,6 +231,13 @@ pub struct Task {
     pub error: Option<String>,
     pub created_at: String,
     pub base_commit: String,
+    /// Messages from other threads accepted since the user last messaged this
+    /// thread. Capped so threads cannot keep each other running unattended.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub automatic_messages: u32,
+}
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 fn default_harness() -> String {
     "codex".into()

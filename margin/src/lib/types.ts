@@ -2,8 +2,10 @@ export type TaskStatus =
   "idle" | "running" | "reviewing" | "asking" | "needsApproval" | "error" | "interrupted";
 export interface Message {
   id: string;
-  role: "user" | "assistant" | "tool" | "system" | "subthread";
+  role: "user" | "assistant" | "tool" | "system" | "subthread" | "thread";
   text: string;
+  /** For role "thread": the ID of the thread that sent this message. */
+  from?: string;
   createdAt: string;
   /** Files the user attached to this message. */
   attachments?: Attachment[];

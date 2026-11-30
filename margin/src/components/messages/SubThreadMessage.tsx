@@ -35,7 +35,11 @@ export function SubThreadMessage({ id }: { id: string }) {
     action().catch((failure) => setError(errorText(failure)));
   };
   return (
-    <details className="sub-thread" open={task.approvals.length > 0 || undefined}>
+    <details
+      className="sub-thread"
+      data-thread-id={task.id}
+      open={task.approvals.length > 0 || undefined}
+    >
       <summary>
         {/* Trusted markup from the backend's harness list, never from agent output. */}
         <span
@@ -76,7 +80,11 @@ export function SubThreadMessage({ id }: { id: string }) {
           <SubThreadApproval key={approval.id} taskId={task.id} approval={approval} act={act} />
         ))}
         <Messages
-          messages={task.messages.filter((message) => message.role !== "system")}
+          messages={task.messages.filter(
+            // The checkout-setup notice opens the chat; later system notes, such as an
+            // undelivered message, still show.
+            (message, index) => index > 0 || message.role !== "system",
+          )}
           label={`Sub-thread: ${task.title}`}
         />
       </div>
