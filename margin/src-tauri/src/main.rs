@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod update;
+
 use margin_core::{
     cli::{self, ipc},
     config, files,
@@ -282,6 +284,9 @@ fn main() {
         Ok(menu)
     });
     let app = builder
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .manage(update::Pending::default())
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
@@ -338,7 +343,7 @@ fn main() {
             app.manage(Terminals::new(move |event| { let _ = handle.emit("margin://terminal", event); }));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, load_config, set_task_archived, list_harnesses, list_models, pick_project, create_task, list_project_branches, send_message, steer_message, set_task_model, capture_review, interrupt, approve, refresh_task, list_files, list_branches, compare_branch, open_terminal, write_terminal, resize_terminal, close_terminal, take_cli_requests])
+        .invoke_handler(tauri::generate_handler![get_state, load_config, set_task_archived, list_harnesses, list_models, pick_project, create_task, list_project_branches, send_message, steer_message, set_task_model, capture_review, interrupt, approve, refresh_task, list_files, list_branches, compare_branch, open_terminal, write_terminal, resize_terminal, close_terminal, take_cli_requests, update::check_for_update, update::install_update])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let service = window.state::<Arc<Service>>();

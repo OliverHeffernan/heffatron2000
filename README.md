@@ -10,7 +10,9 @@ Previously called Margin. The source directory and internal protocol names still
 
 - Choose a local or cached remote-tracking branch when starting a thread. Create an isolated task branch/worktree from it, or reuse the last existing checkout on a local branch without switching, resetting, or cleaning its staged, unstaged, or untracked changes. Any number of threads can run at once; threads sharing a checkout cannot run turns at the same time.
 - Themes, keyboard shortcuts, the default agent and model, CLI paths and the sidebar side come from a Lua config, `~/.config/heffatron2000/init.lua`, that reloads on save; agents can edit it for you. See [CONFIG.md](margin/CONFIG.md).
-- Ask an agent to work in parallel and it can start sub-threads: separate agent runs in their own worktrees, shown inside the parent chat with their provider, task and status rather than in the sidebar. Their branches and results are given to the parent agent on its next turn.
+- Ask an agent to work in parallel and it can start sub-threads: separate agent runs in their own worktrees, shown inside the parent chat with their provider, task and status rather than in the sidebar. Each time a sub-thread's turn ends (finished, failed or stopped), its result is sent to the parent, which starts a turn to handle it, or reads it in its current turn if it is already working. Their branches and results are also in the parent agent's context on later turns.
+- Threads can message each other. An agent ends its answer with a `send-message` block addressed to a thread ID from the list in its context, such as its parent, a sub-thread, a sibling or an unrelated thread. A working recipient reads the message in its current turn; an idle one starts a turn for it; one waiting on an approval gets it once it can continue. Parents can send running or finished sub-threads more instructions this way, and a sub-thread can ask its parent a question and get the answer in its next turn. Delivered messages show in the chat as from the sending thread, with a link to it. Archived threads cannot receive messages, and anything undelivered, including a malformed block or unknown thread, leaves a note in the sender's chat.
+- Loop guard: a chain of messages between threads stops after 8 hops from the user's last message, and each thread accepts at most 30 messages from other threads until the user messages it again. Sending it a message, or steering its running turn, resets both.
 - A per-thread split-pane workspace with widget tabs: split side by side or stacked, resize dividers, and add Chat, Change brief, Evidence, Full diff, File explorer, or Terminal tabs. Drag a tab onto another tab bar to reorder or group it, or onto the left, right, top, or bottom of a pane to create a split with an animated half-pane preview. Drag empty tab-bar space onto another pane to swap whole tab groups; there is no separate drag handle. Empty source panes collapse, while drafts and terminal sessions stay mounted. Motion respects the system's reduced-motion preference. Layouts persist locally, and a border identifies the focused pane.
 - A prompt-first task popup opened with `⌘N` / `Ctrl+N`, with project, model, branch, and checkout choices below the prompt. The selected model is saved with that task and does not change other sessions or global settings. A blank model uses the CLI default. Rounded, icon-labelled tabs show just the filename for Neovim editors. `⌘T` / `Ctrl+T` or **+** opens an empty tab with widget choices: **C** Chat, **B** Change brief, **E** Evidence, **D** Full diff, **T** Terminal, **F** File explorer. Right-click a tab for **Close tab**, or use `⌘W` / `Ctrl+W` to close the focused pane's active tab. Empty panes collapse automatically, including when their final tab moves elsewhere. New-tab shortcuts also recover a fully closed workspace without closing the thread or app.
 - A fixed sidebar independent of the pane tree, with a draggable, persistent width on either side. Appearance, sidebar position, Codex configuration, and CLI diagnostics live in Settings, accessed through the sidebar gear.
@@ -30,6 +32,34 @@ Previously called Margin. The source directory and internal protocol names still
 - Local SQLite history, streaming updates, command/file-change approvals, cancellation, native folder picking, connection diagnostics, and dark/light themes. File references launch Neovim with separate filename arguments, never interpolated shell commands. Neovim is your local editor and can write files outside Codex's approval flow.
 
 This is an **unsigned development MVP**, not a production release. No task merge/push UI, dependency bootstrap, task deletion, cloud execution, or other harness adapters are implemented yet. Finish integrating changes using normal Git tools in the task's displayed worktree; the app never automatically merges them into your original checkout.
+
+## Install
+
+macOS 13 or later, on Apple silicon or Intel (one universal app):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/OliverHeffernan/heffatron2000/main/scripts/install.sh | sh
+```
+
+This downloads the latest release, installs `heffatron2000.app` into `/Applications` (or `~/Applications` when `/Applications` is not writable; set `HT2_APP_DIR` to choose), and links `ht2` into `~/.local/bin`. If that folder is not on your PATH, it adds it to your login shell's profile (`~/.zprofile`, `~/.bash_profile` or `~/.profile`); set `HT2_NO_MODIFY_PATH=1` to skip that. Quit heffatron2000 before running it.
+
+**Gatekeeper:** releases are not signed with an Apple Developer ID or notarised; they only carry an ad-hoc signature. The script removes the `com.apple.quarantine` attribute from the installed app so macOS does not block its first launch (files downloaded with `curl` are not normally quarantined, so this is a safeguard). If you download the `.dmg` from the release page in a browser instead, run `xattr -dr com.apple.quarantine /Applications/heffatron2000.app` after copying the app, or allow it in **System Settings → Privacy & Security → Open Anyway**.
+
+Windows 10 or 11, x64, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/OliverHeffernan/heffatron2000/main/scripts/install.ps1 | iex
+```
+
+This runs the latest installer silently for your user only (no administrator rights), then puts `ht2` in `%LOCALAPPDATA%\heffatron2000\bin` and adds that folder to your user PATH. The installer is not code-signed, so SmartScreen may warn if you run a downloaded setup `.exe` yourself.
+
+Both scripts download from the repository's GitHub releases without signing in, so they only work once the repository and its releases are public and the first release exists (see [Releases and updates](#releases-and-updates)). You can read [install.sh](scripts/install.sh) and [install.ps1](scripts/install.ps1) before running them.
+
+### Updating
+
+An installed app checks the latest release when it starts and every four hours. When a newer version is published, a notice appears at the bottom of the sidebar. **Restart to update** downloads the update, verifies its signature, installs it and restarts the app. If any thread has an active turn (running, reviewing, asking or waiting for approval), it first asks whether to stop it, as quitting does; answering No keeps everything running and leaves the notice in place. The close button hides the notice until the next version. Development builds (`pnpm desktop`) never check for updates.
+
+Running the install command again also updates to the latest release.
 
 ## Run the desktop app
 
@@ -64,7 +94,7 @@ The Branch picker lists local and cached remote-tracking refs without fetching. 
 
 ## The `ht2` command
 
-`ht2` is the app binary run under another name. An installed (release) build puts it on your PATH when it starts: on macOS and Linux as a symlink in `~/.local/bin`, and on Windows as an `ht2.cmd` shim in `%LOCALAPPDATA%\heffatron2000\bin`, which is added to your user PATH. An existing working `ht2` is left alone. To point `ht2` at a development build, run `margin/src-tauri/target/debug/margin --cli install`.
+`ht2` is the app binary run under another name. The install scripts put it on your PATH, and an installed (release) build also checks this when it starts: on macOS and Linux as a symlink in `~/.local/bin`, and on Windows as an `ht2.cmd` shim in `%LOCALAPPDATA%\heffatron2000\bin`, which is added to your user PATH. An existing working `ht2` is left alone. To point `ht2` at a development build, run `margin/src-tauri/target/debug/margin --cli install`.
 
 ```sh
 ht2                         # open the new-task popup for this checkout
@@ -99,7 +129,38 @@ rustup target add aarch64-apple-darwin x86_64-apple-darwin
 pnpm --dir margin desktop:build --target universal-apple-darwin --bundles app,dmg
 ```
 
-Outputs are under `margin/src-tauri/target/release/bundle/` (or `target/universal-apple-darwin/release/bundle/` for universal builds). Signing/notarization and Windows code-signing certificates are not configured, so downloaded development builds can trigger Gatekeeper or SmartScreen. Do not distribute them as signed releases. The checked-in GitHub Actions workflow builds Windows x64 and universal macOS artifacts; it does not publish releases, and must run on a connected GitHub repository before those platform artifacts can be claimed as verified.
+Outputs are under `margin/src-tauri/target/release/bundle/` (or `target/universal-apple-darwin/release/bundle/` for universal builds). Signing/notarization and Windows code-signing certificates are not configured, so downloaded development builds can trigger Gatekeeper or SmartScreen. Do not distribute them as signed releases. The `desktop.yml` GitHub Actions workflow runs the checks and builds Windows x64 and universal macOS artifacts on every push; publishing releases is handled separately by `release.yml` (below).
+
+## Releases and updates
+
+Every push to `main` runs [`.github/workflows/release.yml`](.github/workflows/release.yml); you can also start it from **Actions → Release heffatron2000 → Run workflow**. Local commits do not trigger it. It:
+
+1. Builds the universal macOS app and `.dmg` and the Windows x64 NSIS installer. The version is `0.1.<workflow run number>`, passed to `tauri build --config` at build time; `tauri.conf.json` stays at `0.1.0` and nothing is committed back. macOS builds get an ad-hoc signature, and the updater archives are signed with the Tauri updater key.
+2. Writes `latest.json`, the updater manifest, and publishes GitHub release `v0.1.<run number>` with these assets:
+
+| Asset | Used by |
+| --- | --- |
+| `heffatron2000-macos-universal.app.tar.gz` and `.sig` | `install.sh` and the macOS updater |
+| `heffatron2000-macos-universal.dmg` | manual download |
+| `heffatron2000-windows-x64-setup.exe` and `.sig` | `install.ps1` and the Windows updater |
+| `latest.json` | the in-app updater |
+
+The scripts and the app fetch `https://github.com/OliverHeffernan/heffatron2000/releases/latest/download/<asset>`, which GitHub redirects to the release marked latest. The entries inside `latest.json` point at the versioned `releases/download/v0.1.<N>/...` URLs, so a manifest always names the exact files its signatures cover. The app installs an update only when its version is higher than its own.
+
+Runs are queued and never cancelled halfway through publishing. A release becomes latest only when its version is higher than the current latest, so an older run finishing late cannot replace a newer release. Rerunning a run whose release was already published fails instead of overwriting it; push again or start a new run. The release workflow does not run the tests; `desktop.yml` does, separately, so a push to `main` is released even if its checks fail.
+
+### One-time setup
+
+The updater's public key is committed in `margin/src-tauri/tauri.conf.json` (`plugins.updater.pubkey`). Its private key and password were generated on the maintainer's Mac in `~/.tauri/heffatron2000.key` and `~/.tauri/heffatron2000.key.password` and must never be committed. Back both up: installed apps only accept updates signed with this key, so losing it means everyone has to reinstall with the script after a new key is committed.
+
+Add two repository secrets under **Settings → Secrets and variables → Actions**, or with the GitHub CLI, which reads the files without printing them:
+
+```sh
+gh secret set TAURI_SIGNING_PRIVATE_KEY --repo OliverHeffernan/heffatron2000 < ~/.tauri/heffatron2000.key
+gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD --repo OliverHeffernan/heffatron2000 < ~/.tauri/heffatron2000.key.password
+```
+
+GitHub provides `GITHUB_TOKEN` itself; the publish job asks for `contents: write`, which repository or organisation Actions policies must allow. The install scripts and the updater download releases without signing in, which only works for a **public** repository. From a private repository both fail with a download error.
 
 ## Browser preview
 

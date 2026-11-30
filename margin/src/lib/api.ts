@@ -72,3 +72,12 @@ export async function followCliRequests(
   await take();
   return unlisten;
 }
+
+export interface AvailableUpdate {
+  version: string;
+  currentVersion: string;
+}
+/** The newer published release, or null when up to date or a development build. */
+export const checkForUpdate = () => invoke<AvailableUpdate | null>("check_for_update");
+/** Installs the checked update and restarts; false when the user keeps active turns running. */
+export const installUpdate = () => invoke<boolean>("install_update");

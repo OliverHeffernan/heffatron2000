@@ -1,0 +1,258 @@
+name: Release heffatron2000
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# One release at a time, in order. Never cancel a run halfway through publication.
+concurrency:
+  group: heffatron2000-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  # Set at build time only; never committed. Reruns of a run keep its version.
+  VERSION: 0.1.${{ github.run_number }}
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            platform: macos-universal
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
+            arguments: --target universal-apple-darwin --bundles app,dmg
+          - os: windows-latest
+            platform: windows-x64
+            targets: x86_64-pc-windows-msvc
+            arguments: --bundles nsis
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: margin
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check signing configuration
+        env:
+          PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [[ -z "$PRIVATE_KEY" ]]; then
+            echo '::error::The TAURI_SIGNING_PRIVATE_KEY repository secret is empty or missing. See "Releases and updates" in README.md.'
+            exit 1
+          fi
+          node -e '
+            const config = require("./src-tauri/tauri.conf.json");
+            if (!config.plugins?.updater?.pubkey?.trim()) {
+              console.log("::error::plugins.updater.pubkey is missing from margin/src-tauri/tauri.conf.json. See \"Releases and updates\" in README.md.");
+              process.exit(1);
+            }
+          '
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.12.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: margin/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: margin/src-tauri -> target
+      - run: pnpm install --frozen-lockfile
+      - name: Configure the release version and ad-hoc Apple signature
+        run: |
+          node -e '
+            const { writeFileSync } = require("node:fs");
+            writeFileSync(process.env.RUNNER_TEMP + "/heffatron2000-release.json", JSON.stringify({
+              version: process.env.VERSION,
+              bundle: { createUpdaterArtifacts: true, macOS: { signingIdentity: "-" } },
+            }));
+          '
+          cat "$RUNNER_TEMP/heffatron2000-release.json"
+      - name: Build and sign updater artifacts
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          ARGUMENTS: ${{ matrix.arguments }}
+        run: |
+          # shellcheck disable=SC2086 # ARGUMENTS is a list of flags from the matrix.
+          pnpm tauri build $ARGUMENTS --config "$RUNNER_TEMP/heffatron2000-release.json" -- --locked
+      - name: Collect release assets under stable names
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          shopt -s nullglob
+          mkdir -p ../release-assets
+          copy_one() {
+            local destination=$1 pattern=$2
+            # shellcheck disable=SC2206 # Intentional glob expansion.
+            local matches=($pattern)
+            if (( ${#matches[@]} != 1 )); then
+              echo "::error::Expected exactly one file matching $pattern, found ${#matches[@]}: ${matches[*]}"
+              exit 1
+            fi
+            cp "${matches[0]}" "../release-assets/$destination"
+            echo "${matches[0]} -> $destination"
+          }
+          case "$PLATFORM" in
+            macos-universal)
+              bundle=src-tauri/target/universal-apple-darwin/release/bundle
+              copy_one heffatron2000-macos-universal.app.tar.gz "$bundle/macos/heffatron2000.app.tar.gz"
+              copy_one heffatron2000-macos-universal.app.tar.gz.sig "$bundle/macos/heffatron2000.app.tar.gz.sig"
+              copy_one heffatron2000-macos-universal.dmg "$bundle/dmg/*.dmg"
+              ;;
+            windows-x64)
+              bundle=src-tauri/target/release/bundle
+              copy_one heffatron2000-windows-x64-setup.exe "$bundle/nsis/*-setup.exe"
+              copy_one heffatron2000-windows-x64-setup.exe.sig "$bundle/nsis/*-setup.exe.sig"
+              ;;
+            *)
+              echo "::error::Unknown platform $PLATFORM"
+              exit 1
+              ;;
+          esac
+          ls -l ../release-assets
+      - uses: actions/upload-artifact@v4
+        with:
+          name: heffatron2000-${{ matrix.platform }}-release
+          path: release-assets/*
+          if-no-files-found: error
+
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      ASSETS: release-assets
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: heffatron2000-*-release
+          path: release-assets
+          merge-multiple: true
+      - name: Check release assets
+        run: |
+          for name in \
+            heffatron2000-macos-universal.app.tar.gz \
+            heffatron2000-macos-universal.app.tar.gz.sig \
+            heffatron2000-macos-universal.dmg \
+            heffatron2000-windows-x64-setup.exe \
+            heffatron2000-windows-x64-setup.exe.sig; do
+            if [[ ! -s "$ASSETS/$name" ]]; then
+              echo "::error::Missing or empty release asset $name"
+              exit 1
+            fi
+          done
+          # The updater extracts the archive over the installed app, so it must hold only the bundle.
+          tar -tzf "$ASSETS/heffatron2000-macos-universal.app.tar.gz" > "$RUNNER_TEMP/tar-entries.txt"
+          if [[ ! -s "$RUNNER_TEMP/tar-entries.txt" ]] || grep -Ev '^heffatron2000\.app(/|$)' "$RUNNER_TEMP/tar-entries.txt"; then
+            echo '::error::The macOS updater archive must contain only heffatron2000.app/... entries (unexpected entries listed above).'
+            exit 1
+          fi
+      - name: Write latest.json
+        run: |
+          subject=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq '.commit.message | split("\n")[0]')
+          download="https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION"
+          jq -n \
+            --arg version "$VERSION" \
+            --arg notes "heffatron2000 $VERSION, built from $GITHUB_SHA: $subject" \
+            --arg pub_date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg mac_url "$download/heffatron2000-macos-universal.app.tar.gz" \
+            --rawfile mac_sig "$ASSETS/heffatron2000-macos-universal.app.tar.gz.sig" \
+            --arg windows_url "$download/heffatron2000-windows-x64-setup.exe" \
+            --rawfile windows_sig "$ASSETS/heffatron2000-windows-x64-setup.exe.sig" \
+            '{
+              version: $version,
+              notes: $notes,
+              pub_date: $pub_date,
+              platforms: {
+                "darwin-aarch64": { signature: ($mac_sig | rtrimstr("\n")), url: $mac_url },
+                "darwin-x86_64": { signature: ($mac_sig | rtrimstr("\n")), url: $mac_url },
+                "windows-x86_64": { signature: ($windows_sig | rtrimstr("\n")), url: $windows_url }
+              }
+            }' > "$ASSETS/latest.json"
+          cat "$ASSETS/latest.json"
+      - name: Decide whether this release becomes latest
+        id: latest
+        run: |
+          # Prints 1 when version $1 is numerically greater than $2 (dot-separated integers).
+          version_gt() {
+            local -a a b
+            local i
+            IFS=. read -ra a <<< "$1"
+            IFS=. read -ra b <<< "$2"
+            for (( i = 0; i < ${#a[@]} || i < ${#b[@]}; i++ )); do
+              if (( 10#${a[i]:-0} > 10#${b[i]:-0} )); then return 0; fi
+              if (( 10#${a[i]:-0} < 10#${b[i]:-0} )); then return 1; fi
+            done
+            return 1
+          }
+          if current=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2> "$RUNNER_TEMP/latest-error.txt"); then
+            current=${current#v}
+            if version_gt "$VERSION" "$current"; then
+              echo "$VERSION is newer than the current latest release $current; marking it latest."
+              echo "flag=--latest" >> "$GITHUB_OUTPUT"
+            else
+              echo "::notice::Not marking $VERSION latest: the current latest release $current is the same or newer (rerun of an older workflow?)."
+              echo "flag=--latest=false" >> "$GITHUB_OUTPUT"
+            fi
+          elif grep -q 'HTTP 404' "$RUNNER_TEMP/latest-error.txt"; then
+            echo "No latest release yet; marking $VERSION latest."
+            echo "flag=--latest" >> "$GITHUB_OUTPUT"
+          else
+            cat "$RUNNER_TEMP/latest-error.txt" >&2
+            exit 1
+          fi
+      - name: Publish the release
+        env:
+          LATEST_FLAG: ${{ steps.latest.outputs.flag }}
+        run: |
+          tag="v$VERSION"
+          # Succeeds if the API path exists, fails if it is 404, and stops the job on any other error.
+          exists() {
+            if gh api "$1" --silent 2> "$RUNNER_TEMP/exists-error.txt"; then return 0; fi
+            if grep -q 'HTTP 404' "$RUNNER_TEMP/exists-error.txt"; then return 1; fi
+            cat "$RUNNER_TEMP/exists-error.txt" >&2
+            exit 1
+          }
+          # A rerun of a run whose release was already published must not clobber it.
+          if exists "repos/$GITHUB_REPOSITORY/releases/tags/$tag"; then
+            echo "::error::Release $tag is already published. Push a new commit or start a new run (new run number) instead of rerunning this one."
+            exit 1
+          fi
+          if exists "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag"; then
+            echo "::error::Tag $tag already exists without a published release. Delete the stale tag before rerunning."
+            exit 1
+          fi
+          # gh creates a draft, uploads, then publishes. A failed earlier attempt can leave that draft behind.
+          for id in $(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.draft and .tag_name == \"$tag\") | .id"); do
+            echo "Deleting leftover draft release $id for $tag"
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"
+          done
+          gh release create "$tag" \
+            --target "$GITHUB_SHA" \
+            --title "heffatron2000 $VERSION" \
+            --notes "$(jq -r .notes "$ASSETS/latest.json")" \
+            "$LATEST_FLAG" \
+            "$ASSETS/heffatron2000-macos-universal.app.tar.gz" \
+            "$ASSETS/heffatron2000-macos-universal.app.tar.gz.sig" \
+            "$ASSETS/heffatron2000-macos-universal.dmg" \
+            "$ASSETS/heffatron2000-windows-x64-setup.exe" \
+            "$ASSETS/heffatron2000-windows-x64-setup.exe.sig" \
+            "$ASSETS/latest.json"

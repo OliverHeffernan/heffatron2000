@@ -5,7 +5,7 @@ import { useCliRequests } from "../../hooks/useCliRequests";
 import { useNewTaskShortcut } from "../../hooks/useNewTaskShortcut";
 import { useTaskRefresh } from "../../hooks/useTaskRefresh";
 import { useThreadNavigation } from "../../hooks/useThreadNavigation";
-import { AllTasks } from "../../lib/allTasks";
+import { AllTasks, SelectThread } from "../../lib/allTasks";
 import { api, desktop } from "../../lib/api";
 import { resetDemo, type DemoExample } from "../../lib/demo";
 import type { FileReference } from "../../lib/fileReferences";
@@ -15,6 +15,7 @@ import { useConfig } from "../ConfigProvider";
 import { NewTask } from "../new-task/NewTask";
 import { DemoTools } from "../sidebar/DemoTools";
 import { ModeIndicator } from "../sidebar/ModeIndicator";
+import { UpdateNotice } from "../sidebar/UpdateNotice";
 import { Sidebar } from "../sidebar/Sidebar";
 import { TaskList } from "../sidebar/TaskList";
 import { ThreadWorkspace } from "../workspace/ThreadWorkspace";
@@ -48,6 +49,8 @@ export function App() {
   const [newTaskOpen, setNewTaskOpen] = useState(false);
   const [draft, setDraft] = useState<Draft>({ ...blankDraft, key: 0 });
   const [fileRequest, setFileRequest] = useState<FileRequest | null>(null);
+  // A sub-thread to reveal in its parent's chat once that thread is showing.
+  const [reveal, setReveal] = useState<string | null>(null);
   const sidebarRight = config?.sidebar === "right";
   const task = state.tasks.find((item) => item.id === selected);
   // Sub-threads live inside their parent's chat, never in the sidebar.
@@ -71,6 +74,41 @@ export function App() {
       setSelected(visibleTasks[0]?.id ?? "");
     }
   }, [loaded, state.tasks, showArchived, selected]);
+
+  useEffect(() => {
+    if (!reveal) return;
+    setReveal(null);
+    const card = document.querySelector<HTMLDetailsElement>(
+      `.thread-workspace:not([hidden]) details[data-thread-id="${CSS.escape(reveal)}"]`,
+    );
+    if (!card) return;
+    // Open every card on the way, for a sub-thread nested in another sub-thread.
+    let item: HTMLDetailsElement | null = card;
+    while (item) {
+      item.open = true;
+      item = item.parentElement?.closest("details") ?? null;
+    }
+    card.scrollIntoView({ block: "nearest" });
+    card.querySelector("summary")?.focus();
+  }, [reveal]);
+
+  /** Shows any thread, including a sub-thread, which lives in its top-level thread's chat. */
+  function selectThread(id: string) {
+    const target = state.tasks.find((item) => item.id === id);
+    if (!target) return;
+    const seen = new Set<string>();
+    let root = target;
+    while (root.parentId && !seen.has(root.id)) {
+      seen.add(root.id);
+      const parent = state.tasks.find((item) => item.id === root.parentId);
+      if (!parent) return;
+      root = parent;
+    }
+    // Both updates render together, so the effect keeping a visible thread selected keeps this one.
+    setShowArchived(Boolean(root.archived));
+    setSelected(root.id);
+    setReveal(target.parentId ? target.id : null);
+  }
 
   function handleCliRequest(request: CliRequest) {
     if (request.command === "newPrompt") {
@@ -144,41 +182,44 @@ export function App() {
               </p>
             )}
           </div>
+          <UpdateNotice />
           <ModeIndicator mode={navMode} />
         </Sidebar>
         <AllTasks.Provider value={state.tasks}>
-          <main id="main" tabIndex={-1}>
-            {configError && <ConfigError error={configError} />}
-            {task?.archived && (
-              <ArchivedNotice restore={() => void changeArchive(task.id, false)} />
-            )}
-            {error && (
-              <ErrorBanner error={error} reconnect={reconnect} dismiss={() => setError(null)} />
-            )}
-            {!loaded && (
-              <div className="empty">
-                <LoaderCircle className="spin" size={22} />
-                <p>Opening your workspace…</p>
-              </div>
-            )}
-            {loaded && (
-              <>
-                {threads.map((item) => (
-                  <ThreadWorkspace
-                    key={item.id}
-                    task={item}
-                    active={item.id === selected}
-                    update={update}
-                    mode={navMode}
-                    setMode={setNavMode}
-                    shortcuts={shortcuts}
-                    openRequest={fileRequest?.taskId === item.id ? fileRequest : undefined}
-                  />
-                ))}
-                {!visibleTasks.length && <Welcome archived={showArchived} />}
-              </>
-            )}
-          </main>
+          <SelectThread.Provider value={selectThread}>
+            <main id="main" tabIndex={-1}>
+              {configError && <ConfigError error={configError} />}
+              {task?.archived && (
+                <ArchivedNotice restore={() => void changeArchive(task.id, false)} />
+              )}
+              {error && (
+                <ErrorBanner error={error} reconnect={reconnect} dismiss={() => setError(null)} />
+              )}
+              {!loaded && (
+                <div className="empty">
+                  <LoaderCircle className="spin" size={22} />
+                  <p>Opening your workspace…</p>
+                </div>
+              )}
+              {loaded && (
+                <>
+                  {threads.map((item) => (
+                    <ThreadWorkspace
+                      key={item.id}
+                      task={item}
+                      active={item.id === selected}
+                      update={update}
+                      mode={navMode}
+                      setMode={setNavMode}
+                      shortcuts={shortcuts}
+                      openRequest={fileRequest?.taskId === item.id ? fileRequest : undefined}
+                    />
+                  ))}
+                  {!visibleTasks.length && <Welcome archived={showArchived} />}
+                </>
+              )}
+            </main>
+          </SelectThread.Provider>
         </AllTasks.Provider>
       </div>
       {newTaskOpen && (

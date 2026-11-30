@@ -1,0 +1,45 @@
+.update-notice {
+  flex-shrink: 0;
+  margin: 10px 4px 0;
+  padding: 9px 10px;
+  border: 1px solid color-mix(in srgb, var(--accent), transparent 60%);
+  border-radius: 5px;
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: calc(12px * var(--font-scale));
+}
+.update-notice-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--fg);
+}
+.update-notice-title > svg {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.update-notice-title > span {
+  flex: 1;
+  min-width: 0;
+}
+.update-notice button {
+  font-size: calc(11px * var(--font-scale));
+  padding: 5px 10px;
+}
+.update-notice .update-notice-dismiss {
+  border: none;
+  padding: 2px;
+  color: var(--muted);
+}
+.update-notice-error {
+  margin: 0;
+  color: var(--red);
+  font-size: calc(11px * var(--font-scale));
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
