@@ -12,7 +12,9 @@ interface ApprovalRequestProps {
 export function ApprovalRequest({ approval, pending, decide }: ApprovalRequestProps) {
   const root = useRef<HTMLElement>(null);
   // The chat does not follow new output, so bring the request into view when it arrives.
-  useEffect(() => root.current?.scrollIntoView({ block: "nearest" }), []);
+  useEffect(() => {
+    root.current?.scrollIntoView({ block: "nearest" });
+  }, []);
   return (
     <section className="approval" ref={root}>
       <h3>
