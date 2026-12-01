@@ -39,12 +39,16 @@ const demoModels: Record<string, ModelOption[]> = {
       name: "Simulated default model",
       description: "Browser demo only. No installed CLI or model is queried.",
       isDefault: true,
+      efforts: ["low", "medium", "high"],
+      defaultEffort: "medium",
     },
     {
       id: "demo/simulated-alternative",
       name: "Simulated alternative model",
       description: "Illustrative choice only. No model calls run in this demo.",
       isDefault: false,
+      efforts: ["low", "medium", "high", "xhigh"],
+      defaultEffort: null,
     },
   ],
   "demo-claude": [
@@ -53,18 +57,24 @@ const demoModels: Record<string, ModelOption[]> = {
       name: "Simulated balanced model",
       description: "Browser demo only. No installed CLI or model is queried.",
       isDefault: true,
+      efforts: ["low", "medium", "high"],
+      defaultEffort: "medium",
     },
     {
       id: "demo/simulated-fast",
       name: "Simulated fast model",
       description: "Illustrative choice only. No model calls run in this demo.",
       isDefault: false,
+      efforts: [],
+      defaultEffort: null,
     },
     {
       id: "demo/simulated-deep",
       name: "Simulated deep model",
       description: "Illustrative choice only. No model calls run in this demo.",
       isDefault: false,
+      efforts: ["low", "medium", "high", "xhigh"],
+      defaultEffort: null,
     },
   ],
 };
@@ -508,7 +518,14 @@ export const demoApi: MarginApi = {
   },
   pickProject: async () => null,
   listProjectBranches: async (repoPath) => copy(projectBranches(repoPath)),
-  createTask: async (repoPath, title, model = null, options, harness = state.settings.harness) => {
+  createTask: async (
+    repoPath,
+    title,
+    model = null,
+    options,
+    harness = state.settings.harness,
+    effort = null,
+  ) => {
     if (!demoHarnesses.some((item) => item.id === harness))
       throw new Error(`Unknown demo harness: ${harness}`);
     if (!repoPath && options)
@@ -529,6 +546,7 @@ export const demoApi: MarginApi = {
       title,
       archived: false,
       model: model?.trim() || null,
+      effort: effort?.trim() || null,
       harness,
       repoPath,
       worktreePath: !repoPath

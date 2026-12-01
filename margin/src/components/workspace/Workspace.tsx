@@ -48,6 +48,7 @@ export function Workspace({ task, update, tab, setTab, openReference, shortcuts 
   const chat = tab === "conversation";
   const open = (path: string) => openReference({ path });
 
+  const interrupt = () => void run(() => api.interrupt(task.id));
   /** Runs one action at a time and shows its failure above the widget. */
   async function run(action: () => Promise<unknown>, success?: () => void) {
     setPending(true);
@@ -113,7 +114,7 @@ export function Workspace({ task, update, tab, setTab, openReference, shortcuts 
             pending={pending}
             capture={capture}
             refresh={() => void run(async () => update(await api.refreshTask(task.id)))}
-            interrupt={() => void run(() => api.interrupt(task.id))}
+            interrupt={chat ? undefined : interrupt}
           />
         )}
         {(error || task.error) && (
@@ -133,6 +134,13 @@ export function Workspace({ task, update, tab, setTab, openReference, shortcuts 
             {notice}
           </div>
         )}
+        <div className="content">
+          {snapshot && !chat && (
+            <SnapshotNotices snapshot={snapshot} count={task.snapshots.length} agent={agent} />
+          )}
+          {content()}
+        </div>
+        {/* After the conversation, where the turn that asked is happening. */}
         {task.approvals.map((approval) => (
           <ApprovalRequest
             key={approval.id}
@@ -141,12 +149,6 @@ export function Workspace({ task, update, tab, setTab, openReference, shortcuts 
             decide={(decision) => void run(() => api.approve(task.id, approval.id, decision))}
           />
         ))}
-        <div className="content">
-          {snapshot && !chat && (
-            <SnapshotNotices snapshot={snapshot} count={task.snapshots.length} agent={agent} />
-          )}
-          {content()}
-        </div>
       </div>
       {chat && <ChatSearch />}
       {chat && (
@@ -164,6 +166,7 @@ export function Workspace({ task, update, tab, setTab, openReference, shortcuts 
           tools={
             <ModelPicker task={task} choose={chooseModel} disabled={task.archived || pending} />
           }
+          interrupt={working(task) ? interrupt : undefined}
         />
       )}
       {!chat && (

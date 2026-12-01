@@ -76,10 +76,21 @@ async fn create_task(
     model: Option<String>,
     options: Option<CreateTaskOptions>,
     harness: Option<String>,
+    effort: Option<String>,
 ) -> Result<Task, String> {
     let service = service.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        service.create_task_with_options(&repo_path, &title, model, options, harness.as_deref())
+        let task = service.create_task_with_options(
+            &repo_path,
+            &title,
+            model,
+            options,
+            harness.as_deref(),
+        )?;
+        match effort {
+            Some(effort) => service.set_task_effort(&task.id, Some(effort)),
+            None => Ok(task),
+        }
     })
     .await
     .map_err(|e| e.to_string())?

@@ -6,7 +6,7 @@ import {
   type DragEvent,
   type ReactNode,
 } from "react";
-import { Paperclip, Send } from "lucide-react";
+import { Paperclip, Send, Square } from "lucide-react";
 import type { DraftAttachment } from "../../hooks/useAttachments";
 import { matchesShortcut } from "../../lib/shortcuts";
 import { ComposerAttachment } from "./ComposerAttachment";
@@ -24,6 +24,8 @@ interface ComposerProps {
   attachmentError?: string;
   /** Controls shown beside the attach button, such as the model picker. */
   tools?: ReactNode;
+  /** Shown while the agent works: stops its turn. */
+  interrupt?: () => void;
 }
 
 const hasFiles = (event: DragEvent) => event.dataTransfer.types.includes("Files");
@@ -32,7 +34,7 @@ const hasFiles = (event: DragEvent) => event.dataTransfer.types.includes("Files"
  *  dropping them on the box, or by pasting images. */
 export function Composer(props: ComposerProps) {
   const { value, change, submit, disabled, label, sendShortcut = "enter" } = props;
-  const { attachments, attach, detach, attachmentError, tools } = props;
+  const { attachments, attach, detach, attachmentError, tools, interrupt } = props;
   const inputId = useId();
   const picker = useRef<HTMLInputElement>(null);
   const [dropping, setDropping] = useState(false);
@@ -129,9 +131,27 @@ export function Composer(props: ComposerProps) {
             event.target.value = "";
           }}
         />
-        <button className="primary" disabled={!ready} type="submit" aria-label="Send">
-          <Send size={13} />
-        </button>
+        <div className="composer-send">
+          {interrupt && (
+            <button
+              type="button"
+              className="danger composer-round"
+              aria-label="Interrupt"
+              title="Interrupt"
+              onClick={interrupt}
+            >
+              <Square size={12} aria-hidden="true" />
+            </button>
+          )}
+          <button
+            className="primary composer-round"
+            disabled={!ready}
+            type="submit"
+            aria-label="Send"
+          >
+            <Send size={13} />
+          </button>
+        </div>
       </div>
     </form>
   );

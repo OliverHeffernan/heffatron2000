@@ -11,7 +11,8 @@ interface WorkspaceHeaderProps {
   pending: boolean;
   capture: () => void;
   refresh: () => void;
-  interrupt: () => void;
+  /** Missing in Chat, whose composer has its own Interrupt button. */
+  interrupt?: () => void;
 }
 
 /** The thread's status, with Interrupt while the agent works and the brief's review actions. */
@@ -37,7 +38,7 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
               </button>
             </>
           )}
-          {active && (
+          {active && interrupt && (
             <button className="danger" onClick={interrupt}>
               <Square size={12} />
               Interrupt

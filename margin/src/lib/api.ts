@@ -22,11 +22,12 @@ export const desktopApi: MarginApi = {
   listModels: (harness) => invoke<ModelOption[]>("list_models", { harness }),
   pickProject: () => invoke<string | null>("pick_project"),
   listProjectBranches: (repoPath) => invoke<ProjectBranch[]>("list_project_branches", { repoPath }),
-  createTask: (repoPath, title, model = null, options, harness) =>
+  createTask: (repoPath, title, model = null, options, harness, effort = null) =>
     invoke<Task>("create_task", {
       repoPath,
       title,
       model,
+      effort,
       ...(options ? { options } : {}),
       ...(harness ? { harness } : {}),
     }),

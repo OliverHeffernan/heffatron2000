@@ -89,6 +89,8 @@ export interface Task {
   title: string;
   archived: boolean;
   model?: string | null;
+  /** Reasoning level; missing or null uses the CLI default. */
+  effort?: string | null;
   harness: string;
   /** Set on sub-threads, which appear inside their parent's chat instead of the sidebar. */ parentId?:
     string | null;
@@ -145,6 +147,9 @@ export interface ModelOption {
   name: string;
   description: string;
   isDefault: boolean;
+  /** Reasoning levels the model accepts; empty when it has none. */
+  efforts: string[];
+  defaultEffort: string | null;
 }
 /** A window request from the `ht2` command. A newPrompt project of "" means no project. */
 export type CliRequest =
@@ -175,6 +180,7 @@ export interface MarginApi {
     model?: string | null,
     options?: CreateTaskOptions,
     harness?: string,
+    effort?: string | null,
   ): Promise<Task>;
   setTaskArchived(taskId: string, archived: boolean): Promise<Task>;
   sendMessage(taskId: string, text: string, attachments?: NewAttachment[]): Promise<void>;

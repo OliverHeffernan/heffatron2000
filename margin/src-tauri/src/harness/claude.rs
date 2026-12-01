@@ -92,6 +92,13 @@ impl Harness for Claude {
                     description: model["description"].as_str().unwrap_or_default().into(),
                     is_default: default
                         .is_some_and(|d| !d.is_null() && *d == model["resolvedModel"]),
+                    efforts: model["supportedEffortLevels"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|level| Some(level.as_str()?.to_string()))
+                        .collect(),
+                    default_effort: None,
                 })
             })
             .collect())
@@ -142,6 +149,9 @@ impl Harness for Claude {
         }
         if let Some(model) = config.model {
             args.extend(["--model".into(), model.into()]);
+        }
+        if let Some(effort) = config.effort {
+            args.extend(["--effort".into(), effort.into()]);
         }
         let thread = match config.resume {
             Some(thread) => {

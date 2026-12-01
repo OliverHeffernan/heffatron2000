@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import { useAppState } from "../../hooks/useAppState";
 import { useCliRequests } from "../../hooks/useCliRequests";
+import { loadModels } from "../../hooks/useModelOptions";
 import { useNewTaskShortcut } from "../../hooks/useNewTaskShortcut";
 import { useTaskRefresh } from "../../hooks/useTaskRefresh";
 import { useThreadNavigation } from "../../hooks/useThreadNavigation";
@@ -68,6 +69,11 @@ export function App() {
   useTaskRefresh(task, update, setError);
   useNewTaskShortcut(loaded, () => setNewTaskOpen(true));
   useCliRequests(loaded, handleCliRequest);
+  const defaultHarness = config?.agent ?? state.settings.harness;
+  useEffect(() => {
+    // Warm the model list so the new thread popup has it on first open.
+    if (loaded && defaultHarness) void loadModels(defaultHarness).catch(() => {});
+  }, [loaded, defaultHarness]);
   useEffect(() => {
     // Keep a visible thread selected as threads arrive, are archived, or the view changes.
     if (loaded && !visibleTasks.some((item) => item.id === selected)) {
@@ -230,7 +236,7 @@ export function App() {
           initialBranch={draft.branch}
           tasks={state.tasks}
           defaultModel={config ? config.model : state.settings.model}
-          defaultHarness={config?.agent ?? state.settings.harness}
+          defaultHarness={defaultHarness}
           close={() => closeNewTask()}
           created={closeNewTask}
         />

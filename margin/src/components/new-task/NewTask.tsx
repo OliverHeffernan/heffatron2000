@@ -32,6 +32,11 @@ function recentModels(tasks: Task[], harness: string, defaultModel: string | nul
   return [...new Set([defaultModel, ...used].filter((model): model is string => !!model))];
 }
 
+/** "xhigh" reads as "Extra high"; other levels are capitalised. */
+function effortLabel(effort: string) {
+  return effort === "xhigh" ? "Extra high" : effort.charAt(0).toUpperCase() + effort.slice(1);
+}
+
 /** Enter (or Cmd/Ctrl+Enter from any field) starts the task; Shift+Enter adds a newline. */
 function submitOnEnter(event: KeyboardEvent<HTMLFormElement>, busy: boolean) {
   if (event.defaultPrevented || event.nativeEvent.isComposing) return;
@@ -50,6 +55,7 @@ export function NewTask(props: NewTaskProps) {
   const { harnesses, error: harnessError } = useHarnesses();
   const [harness, setHarness] = useState(defaultHarness);
   const [model, setModel] = useState(defaultModel ?? "");
+  const [effort, setEffort] = useState("");
   const [path, setPath] = useState(initialProject || fallbackPath);
   const [noProject, setNoProject] = useState(initialProject === "");
   const [prompt, setPrompt] = useState(initialPrompt);
@@ -60,6 +66,33 @@ export function NewTask(props: NewTaskProps) {
   const branches = useProjectBranches(path, noProject, initialBranch);
   const recent = recentModels(tasks, harness, harness === defaultHarness ? defaultModel : null);
   const models = useModelOptions(harness, recent);
+  // "CLI default" runs the model the CLI marks as its default.
+  const modelOption = models.models.find((option) =>
+    model ? option.id === model : option.isDefault,
+  );
+  const efforts = modelOption?.efforts ?? [];
+  // A level chosen for another model falls back to the default rather than being sent.
+  const chosenEffort = efforts.includes(effort) ? effort : "";
+  // Like the branch picker's checkout toggle: the level sits under the models.
+  const reasoning = efforts.length > 0 && (
+    <div className="checkout-toggle reasoning-toggle" role="group" aria-label="Reasoning">
+      {["", ...efforts].map((value) => (
+        <button
+          key={value}
+          type="button"
+          aria-pressed={chosenEffort === value}
+          title={
+            value || !modelOption?.defaultEffort
+              ? undefined
+              : `The model's default: ${effortLabel(modelOption.defaultEffort)}`
+          }
+          onClick={() => setEffort(value)}
+        >
+          {value ? effortLabel(value) : "Default"}
+        </button>
+      ))}
+    </div>
+  );
 
   function chooseHarness(next: string) {
     setHarness(next);
@@ -91,7 +124,14 @@ export function NewTask(props: NewTaskProps) {
       // A retry reuses the thread created by a failed attempt instead of making another.
       const task =
         newTask ??
-        (await api.createTask(project, title, model.trim() || null, options, harness || undefined));
+        (await api.createTask(
+          project,
+          title,
+          model.trim() || null,
+          options,
+          harness || undefined,
+          chosenEffort || null,
+        ));
       setNewTask(task);
       if (!promptSent) {
         await api.sendMessage(task.id, prompt.trim());
@@ -168,6 +208,8 @@ export function NewTask(props: NewTaskProps) {
             options={models.options}
             onChange={setModel}
             disabled={locked}
+            detail={chosenEffort ? effortLabel(chosenEffort) : undefined}
+            footer={reasoning || undefined}
           />
           <button
             className="primary task-send"

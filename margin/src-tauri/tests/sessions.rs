@@ -290,6 +290,13 @@ async fn codex_turns_take_steered_messages_and_later_turns_use_a_switched_model(
             .set_task_model(&task.id, model.map(|m| format!("  {m} ")))
             .unwrap();
         assert_eq!(updated.model.as_deref(), model);
+        // Changing the model drops the level chosen for the previous one.
+        assert_eq!(updated.effort, None);
+        if prompt == "One" {
+            service
+                .set_task_effort(&task.id, Some("xhigh".into()))
+                .unwrap();
+        }
         service
             .start(&task.id, Action::Code(prompt.into(), vec![]))
             .unwrap();
@@ -305,9 +312,15 @@ async fn codex_turns_take_steered_messages_and_later_turns_use_a_switched_model(
         .lines()
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
         .filter(|request| request["method"] == "turn/start")
-        .map(|request| request["params"]["model"].clone())
+        .map(|request| serde_json::json!([request["params"]["model"], request["params"]["effort"]]))
         .collect();
-    assert_eq!(models, ["first-model", "second-model"]);
+    assert_eq!(
+        models,
+        [
+            serde_json::json!(["first-model", "xhigh"]),
+            serde_json::json!(["second-model", null])
+        ]
+    );
     let cleared = service.set_task_model(&task.id, Some(" ".into())).unwrap();
     assert_eq!(cleared.model, None);
 }
@@ -1259,8 +1272,10 @@ async fn claude_code_threads_stream_ask_for_commands_resume_and_produce_briefs()
     assert_eq!(
         serde_json::to_value(&models).unwrap(),
         serde_json::json!([
-            {"id": "opus", "name": "Opus", "description": "Opus 5.5", "isDefault": true},
-            {"id": "haiku", "name": "Haiku", "description": "Haiku 5.5", "isDefault": false}
+            {"id": "opus", "name": "Opus", "description": "Opus 5.5", "isDefault": true,
+             "efforts": ["low", "medium", "high", "xhigh", "max"], "defaultEffort": null},
+            {"id": "haiku", "name": "Haiku", "description": "Haiku 5.5", "isDefault": false,
+             "efforts": ["low", "medium", "high"], "defaultEffort": null}
         ])
     );
     let diagnostics = serde_json::to_value(service.diagnostics().await).unwrap();
@@ -1283,6 +1298,9 @@ async fn claude_code_threads_stream_ask_for_commands_resume_and_produce_briefs()
         )
         .unwrap();
     assert_eq!(task.harness, "claude");
+    service
+        .set_task_effort(&task.id, Some("high".into()))
+        .unwrap();
     service
         .start(&task.id, Action::Code("Add the constant".into(), vec![]))
         .unwrap();
@@ -1371,6 +1389,7 @@ async fn claude_code_threads_stream_ask_for_commands_resume_and_produce_briefs()
     let thread = declined.thread_id.clone().unwrap();
     assert_eq!(flag(&args(0), "--session-id"), Some(thread.clone()));
     assert_eq!(flag(&args(0), "--model").as_deref(), Some("haiku"));
+    assert_eq!(flag(&args(0), "--effort").as_deref(), Some("high"));
     assert_eq!(
         flag(&args(0), "--permission-prompt-tool").as_deref(),
         Some("stdio")

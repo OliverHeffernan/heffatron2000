@@ -164,33 +164,38 @@ pub fn validate_branch(root: &Path, reference: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// NUL-delimited porcelain preserves spaces, newlines and Git's quoted-path characters.
 pub fn branch_checkouts(repo: &Path, reference: &str) -> Result<Vec<PathBuf>, String> {
     if !reference.starts_with("refs/heads/") {
         return Ok(vec![]);
     }
+    Ok(checkouts(repo)?
+        .into_iter()
+        .filter(|(_, branch)| branch == reference)
+        .map(|(path, _)| path)
+        .collect())
+}
+
+/// Every registered checkout that is on a branch, with that branch's ref.
+/// NUL-delimited porcelain preserves spaces, newlines and Git's quoted-path characters.
+pub fn checkouts(repo: &Path) -> Result<Vec<(PathBuf, String)>, String> {
     let bytes = output(repo, &["worktree", "list", "--porcelain", "-z"])?.stdout;
     let listing =
         String::from_utf8(bytes).map_err(|_| "A checkout path is not UTF-8.".to_string())?;
-    let mut paths = Vec::new();
+    let mut checkouts = Vec::new();
     let mut path = None;
-    let mut matching = false;
+    let mut branch = None;
     for field in listing.split('\0') {
         if field.is_empty() {
-            if matching {
-                if let Some(path) = path.take() {
-                    paths.push(PathBuf::from(path));
-                }
+            if let (Some(path), Some(branch)) = (path.take(), branch.take()) {
+                checkouts.push((PathBuf::from(path), branch));
             }
-            path = None;
-            matching = false;
         } else if let Some(value) = field.strip_prefix("worktree ") {
             path = Some(value.to_owned());
         } else if let Some(value) = field.strip_prefix("branch ") {
-            matching = value == reference;
+            branch = Some(value.to_owned());
         }
     }
-    Ok(paths)
+    Ok(checkouts)
 }
 
 /// Must be a registered checkout in this repository, still on the requested local branch.

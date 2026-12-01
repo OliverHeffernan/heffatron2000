@@ -73,8 +73,13 @@ fn assert_closed_and_unchanged(root: &std::path::Path, service: &Service) -> Vec
 
 #[tokio::test]
 async fn discovers_visible_selectable_slugs_across_pages_and_preserves_cli_default() {
+    let mut first = model("first", false, false);
+    first["supportedReasoningEfforts"] = json!([
+        {"reasoningEffort": "low", "description": "Fast"},
+        {"reasoningEffort": "xhigh", "description": "Deep"}
+    ]);
     let (root, service) = fixture(json!({"pages": [
-        {"result": {"data": [model("first", false, false)], "nextCursor": "opaque / page+2"}},
+        {"result": {"data": [first], "nextCursor": "opaque / page+2"}},
         {"result": {"data": [model("hidden-default", true, true)], "nextCursor": "page-3"}},
         {"result": {"data": [model("provider/default", false, true)], "nextCursor": null}}
     ]}));
@@ -82,8 +87,10 @@ async fn discovers_visible_selectable_slugs_across_pages_and_preserves_cli_defau
     assert_eq!(
         serde_json::to_value(models).unwrap(),
         json!([
-            {"id": "first", "name": "Name first", "description": "Description first", "isDefault": false},
-            {"id": "provider/default", "name": "Name provider/default", "description": "Description provider/default", "isDefault": true}
+            {"id": "first", "name": "Name first", "description": "Description first", "isDefault": false,
+             "efforts": ["low", "xhigh"], "defaultEffort": "medium"},
+            {"id": "provider/default", "name": "Name provider/default", "description": "Description provider/default", "isDefault": true,
+             "efforts": [], "defaultEffort": "medium"}
         ])
     );
     let requests = assert_closed_and_unchanged(root.path(), &service);

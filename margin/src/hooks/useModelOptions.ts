@@ -4,18 +4,28 @@ import { errorText } from "../lib/format";
 import type { ModelOption } from "../lib/types";
 import type { SearchSelectOption } from "../components/search-select/SearchSelect";
 
+/** Listing models starts the agent CLI, which takes seconds, so the last list is shown
+ *  at once while a fresh one loads. */
+const cache = new Map<string, ModelOption[]>();
+
+/** Lists an agent's models and remembers them for the next popup. */
+export async function loadModels(harness: string) {
+  const models = await api.listModels(harness);
+  cache.set(harness, models);
+  return models;
+}
+
 /** The models an agent CLI offers, plus models used before that it no longer lists. */
 export function useModelOptions(harness: string, recentModels: string[]) {
-  const [models, setModels] = useState<ModelOption[]>([]);
+  const [models, setModels] = useState<ModelOption[]>(() => cache.get(harness) ?? []);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let alive = true;
-    setModels([]);
+    setModels(cache.get(harness) ?? []);
     setError("");
     if (!harness) return;
-    void api
-      .listModels(harness)
+    void loadModels(harness)
       .then((result) => {
         if (alive) setModels(result);
       })
@@ -39,5 +49,5 @@ export function useModelOptions(harness: string, recentModels: string[]) {
     ...listed,
     ...previous,
   ];
-  return { options, error, retry: () => setAttempt((value) => value + 1) };
+  return { models, options, error, retry: () => setAttempt((value) => value + 1) };
 }

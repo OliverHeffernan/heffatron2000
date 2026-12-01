@@ -29,6 +29,8 @@ pub struct SessionConfig<'a> {
     pub mode: Mode<'a>,
     /// None uses the CLI's own default model.
     pub model: Option<&'a str>,
+    /// None uses the CLI's default reasoning level for the model.
+    pub effort: Option<&'a str>,
     /// A thread ID from an earlier session of this harness to continue.
     pub resume: Option<&'a str>,
     /// Folders outside the checkout that coding turns may also edit, such as the app's config.

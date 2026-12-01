@@ -342,6 +342,12 @@ async fn list_models(client: &Client) -> Result<Vec<ModelOption>, String> {
                 name: model.display_name,
                 description: model.description,
                 is_default: model.is_default,
+                efforts: model
+                    .supported_reasoning_efforts
+                    .into_iter()
+                    .map(|option| option.reasoning_effort)
+                    .collect(),
+                default_effort: model.default_reasoning_effort,
             });
         }
         match page.next_cursor {
@@ -371,6 +377,16 @@ struct CatalogModel {
     description: String,
     hidden: bool,
     is_default: bool,
+    #[serde(default)]
+    supported_reasoning_efforts: Vec<EffortOption>,
+    #[serde(default)]
+    default_reasoning_effort: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EffortOption {
+    reasoning_effort: String,
 }
 
 struct CodexSession {
@@ -380,6 +396,7 @@ struct CodexSession {
     /// The checkout and any extra folders coding turns may write.
     writable: Vec<String>,
     model: Option<String>,
+    effort: Option<String>,
     /// None for coding turns; the output schema for review turns.
     schema: Option<Value>,
     turn: Mutex<Option<String>>,
@@ -434,6 +451,7 @@ impl CodexSession {
             cwd,
             writable,
             model: config.model.map(String::from),
+            effort: config.effort.map(String::from),
             schema: match config.mode {
                 Mode::Coding => None,
                 Mode::Review { schema, .. } => Some(schema),
@@ -457,6 +475,7 @@ impl Session for CodexSession {
             "threadId": self.thread,
             "input": input,
             "model": self.model,
+            "effort": self.effort,
             "approvalPolicy": if coding {"on-request"} else {"never"},
             "sandboxPolicy": if coding {json!({"type":"workspaceWrite","writableRoots":self.writable,"networkAccess":false})} else {json!({"type":"readOnly","networkAccess":false})},
         });

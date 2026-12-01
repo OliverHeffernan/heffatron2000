@@ -141,7 +141,22 @@ impl Service {
         if self.task(task_id)?.archived {
             return Err("Restore this archived thread before changing its model.".into());
         }
-        self.update(task_id, |task| task.model = model)
+        self.update(task_id, |task| {
+            // A reasoning level belongs to the model it was chosen for.
+            if task.model != model {
+                task.effort = None;
+            }
+            task.model = model;
+        })
+    }
+    pub fn set_task_effort(&self, task_id: &str, effort: Option<String>) -> Result<Task, String> {
+        let effort = effort
+            .map(|e| e.trim().to_string())
+            .filter(|e| !e.is_empty());
+        if self.task(task_id)?.archived {
+            return Err("Restore this archived thread before changing its reasoning level.".into());
+        }
+        self.update(task_id, |task| task.effort = effort)
     }
     /// Sends a message into the thread's running coding turn, which reads it as soon as it can.
     pub async fn steer(
@@ -343,18 +358,37 @@ impl Service {
     pub fn list_project_branches(&self, repo_path: &str) -> Result<Vec<ProjectBranch>, String> {
         let repo = git::project_root(Path::new(repo_path))?;
         let tasks = self.state()?.tasks;
-        git::list_branches(&repo)?
+        // One `git worktree list` for all branches: validating each branch's checkouts
+        // ran Git several times per thread branch, which made the new thread popup slow.
+        // Creating a thread still validates the chosen checkout with project_checkout.
+        let checkouts: Vec<(PathBuf, String)> = git::checkouts(&repo)?
+            .into_iter()
+            .filter_map(|(path, branch)| Some((fs::canonicalize(path).ok()?, branch)))
+            .collect();
+        Ok(git::list_branches(&repo)?
             .into_iter()
             .map(|branch| {
-                Ok(ProjectBranch {
-                    checkout_path: self
-                        .project_checkout(&repo, &branch.r#ref, &tasks)?
-                        .map(|path| path.to_string_lossy().into()),
+                let registered: Vec<&PathBuf> = checkouts
+                    .iter()
+                    .filter(|(_, reference)| *reference == branch.r#ref)
+                    .map(|(path, _)| path)
+                    .collect();
+                // state() is newest-first. Prefer the latest thread's checkout on this branch.
+                let checkout = tasks
+                    .iter()
+                    .filter(|task| format!("refs/heads/{}", task.branch) == branch.r#ref)
+                    .find_map(|task| {
+                        let saved = fs::canonicalize(&task.worktree_path).ok()?;
+                        registered.iter().find(|path| ***path == saved)
+                    })
+                    .or(registered.first());
+                ProjectBranch {
+                    checkout_path: checkout.map(|path| path.to_string_lossy().into()),
                     name: branch.name,
                     r#ref: branch.r#ref,
-                })
+                }
             })
-            .collect()
+            .collect())
     }
     pub fn list_branches(&self, task_id: &str) -> Result<Vec<Branch>, String> {
         if self.task(task_id)?.repo_path.is_empty() {
@@ -489,6 +523,7 @@ impl Service {
             title: title.trim().into(),
             archived: false,
             model,
+            effort: None,
             harness,
             parent_id,
             repo_path: root.to_string_lossy().into(),
@@ -718,6 +753,7 @@ impl Service {
         let config = SessionConfig {
             mode,
             model: task.model.as_deref(),
+            effort: task.effort.as_deref(),
             resume,
             writable: &writable,
         };
@@ -809,9 +845,11 @@ impl Service {
         for request in requests {
             let harness = request.agent.as_deref().unwrap_or(&parent.harness);
             // A model name only means something to the harness it was chosen for.
+            // So does a reasoning level, which carries over only with the parent's model.
+            let inherits = request.model.is_none() && harness == parent.harness;
             let model = request
                 .model
-                .or_else(|| (harness == parent.harness).then(|| parent.model.clone())?);
+                .or_else(|| inherits.then(|| parent.model.clone())?);
             let options = (!parent.repo_path.is_empty()).then(|| CreateTaskOptions {
                 branch_ref: format!("refs/heads/{}", parent.branch),
                 checkout_mode: CheckoutMode::New,
@@ -826,6 +864,9 @@ impl Service {
                     Some(parent.id.clone()),
                 )
                 .and_then(|child| {
+                    if inherits && parent.effort.is_some() {
+                        self.update(&child.id, |task| task.effort = parent.effort.clone())?;
+                    }
                     self.update(&parent.id, |task| {
                         task.messages.push(Message::new("subthread", &child.id))
                     })?;

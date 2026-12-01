@@ -52,8 +52,8 @@ for line in sys.stdin:
             "account": {"tokenSource": "claude.ai", "apiProvider": "firstParty", "email": "dev@example.com"},
             "models": [
                 {"value": "default", "resolvedModel": "claude-opus-5-5", "displayName": "Default (recommended)", "description": "Use the default model"},
-                {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus", "description": "Opus 5.5"},
-                {"value": "haiku", "resolvedModel": "claude-haiku-5-5", "displayName": "Haiku", "description": "Haiku 5.5"},
+                {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus", "description": "Opus 5.5", "supportsEffort": True, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]},
+                {"value": "haiku", "resolvedModel": "claude-haiku-5-5", "displayName": "Haiku", "description": "Haiku 5.5", "supportsEffort": True, "supportedEffortLevels": ["low", "medium", "high"]},
             ]}}})
         record("initialize")
     elif message["type"] == "user" and steering:

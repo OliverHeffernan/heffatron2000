@@ -53,6 +53,10 @@ pub struct ModelOption {
     pub name: String,
     pub description: String,
     pub is_default: bool,
+    /// Reasoning levels this model accepts, such as "low" or "high". Empty when it has none.
+    pub efforts: Vec<String>,
+    /// The level the CLI uses for this model when none is chosen, when it says.
+    pub default_effort: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -206,6 +210,9 @@ pub struct Task {
     /// Frozen at creation; None means the CLI default, never the current app setting.
     #[serde(default)]
     pub model: Option<String>,
+    /// Reasoning level, one the model listed. None means the CLI default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// The agent CLI this thread runs on, frozen at creation.
     #[serde(default = "default_harness")]
     pub harness: String,
