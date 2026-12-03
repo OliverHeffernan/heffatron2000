@@ -4,11 +4,10 @@ import type { Hunk } from "../../lib/types";
 interface DiffHunkHeaderProps {
   hunk: Hunk;
   lines: DiffLine[];
-  inBrief: boolean;
 }
 
 /** A hunk's range and changed-line count, or its metadata when it has no text lines. */
-export function DiffHunkHeader({ hunk, lines, inBrief }: DiffHunkHeaderProps) {
+export function DiffHunkHeader({ hunk, lines }: DiffHunkHeaderProps) {
   if (!lines.length) {
     return (
       <tr>
@@ -25,10 +24,7 @@ export function DiffHunkHeader({ hunk, lines, inBrief }: DiffHunkHeaderProps) {
     <tr className="diff-range">
       <td colSpan={4}>
         {hunk.header}
-        <span>
-          {changed} changed lines
-          {!inBrief && " · Not in change brief"}
-        </span>
+        <span>{changed} changed lines</span>
       </td>
     </tr>
   );

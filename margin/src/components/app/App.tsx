@@ -20,6 +20,7 @@ import { DemoTools } from "../sidebar/DemoTools";
 import { UpdateNotice } from "../sidebar/UpdateNotice";
 import { Sidebar } from "../sidebar/Sidebar";
 import { TaskList } from "../sidebar/TaskList";
+import type { TaskRowActions } from "../sidebar/TaskRow";
 import { ThreadWorkspace } from "../workspace/ThreadWorkspace";
 import { ArchivedNotice } from "./ArchivedNotice";
 import { ConfigError } from "./ConfigError";
@@ -61,6 +62,9 @@ export function App() {
   const [fileRequest, setFileRequest] = useState<FileRequest | null>(null);
   // A sub-thread to reveal in its parent's chat once that thread is showing.
   const [reveal, setReveal] = useState<string | null>(null);
+  const [icons, setIcons] = useState<Record<string, string>>({});
+  // The thread just archived, with Undo, until it times out or another takes its place.
+  const [archivedToast, setArchivedToast] = useState<Task | null>(null);
   const sidebarRight = config?.sidebar === "right";
   const task = state.tasks.find((item) => item.id === selected);
   // Sub-threads live inside their parent's chat, never in the sidebar.
@@ -89,6 +93,23 @@ export function App() {
       setSelected(visibleTasks[0]?.id ?? "");
     }
   }, [loaded, state.tasks, showArchived, selected]);
+
+  const projects = [...new Set(state.tasks.map((item) => item.repoPath).filter(Boolean))];
+  const projectKey = projects.join("\n");
+  function loadIcons() {
+    api
+      .projectIcons(projects)
+      .then(setIcons)
+      .catch(() => {});
+  }
+  useEffect(() => {
+    if (loaded) loadIcons();
+  }, [loaded, projectKey]);
+  useEffect(() => {
+    if (!archivedToast) return;
+    const timer = window.setTimeout(() => setArchivedToast(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [archivedToast]);
 
   useEffect(() => {
     try {
@@ -177,10 +198,37 @@ export function App() {
   }
   async function changeArchive(id: string, archived: boolean) {
     try {
-      update(await api.setTaskArchived(id, archived));
+      const changed = await api.setTaskArchived(id, archived);
+      update(changed);
+      setArchivedToast(archived ? changed : null);
     } catch (failure) {
       setError(errorText(failure));
     }
+  }
+  /** Runs a sidebar action, showing its failure in the error banner. */
+  async function attempt(action: () => Promise<unknown>) {
+    try {
+      await action();
+    } catch (failure) {
+      setError(errorText(failure));
+      throw failure;
+    }
+  }
+  function rowActions(item: Task): TaskRowActions {
+    const quietly = (action: () => Promise<unknown>) => () => void attempt(action).catch(() => {});
+    return {
+      rename: (title) => attempt(async () => update(await api.renameTask(item.id, title))),
+      archive: (archived) => void changeArchive(item.id, archived),
+      reveal: quietly(() => api.revealWorktree(item.id)),
+      terminal: quietly(() => api.openWorktreeTerminal(item.id)),
+      changeIcon: quietly(async () => {
+        if (await api.pickProjectIcon(item.repoPath)) loadIcons();
+      }),
+      resetIcon: quietly(async () => {
+        await api.resetProjectIcon(item.repoPath);
+        loadIcons();
+      }),
+    };
   }
   function loadDemo(example: DemoExample) {
     const next = resetDemo(example);
@@ -260,12 +308,15 @@ export function App() {
             <div className="task-list">
               <TaskList
                 tasks={threads}
+                allTasks={state.tasks}
                 selected={selected}
                 select={setSelected}
                 viewing={loaded && !newTaskOpen}
                 labels={statusText}
+                icons={icons}
+                right={sidebarRight}
                 archivedView={showArchived}
-                onArchive={(id, archived) => void changeArchive(id, archived)}
+                actions={rowActions}
               />
               {loaded && !visibleTasks.length && (
                 <p className="sidebar-empty">
@@ -275,6 +326,24 @@ export function App() {
                 </p>
               )}
             </div>
+            {archivedToast && (
+              <div className="sidebar-toast" role="status">
+                <span>
+                  Archived <strong>{archivedToast.title}</strong>
+                </span>
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() => {
+                    const id = archivedToast.id;
+                    setArchivedToast(null);
+                    void changeArchive(id, false);
+                  }}
+                >
+                  Undo
+                </button>
+              </div>
+            )}
             <UpdateNotice />
           </Sidebar>
           <AllTasks.Provider value={state.tasks}>

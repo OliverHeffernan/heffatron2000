@@ -12,6 +12,7 @@ import type {
   Snapshot,
   Task,
   TerminalEvent,
+  ThreadDetails,
 } from "./types";
 import { demoApi } from "./demo";
 
@@ -32,12 +33,19 @@ export const desktopApi: MarginApi = {
       ...(harness ? { harness } : {}),
     }),
   setTaskArchived: (taskId, archived) => invoke<Task>("set_task_archived", { taskId, archived }),
+  renameTask: (taskId, title) => invoke<Task>("rename_task", { taskId, title }),
+  revealWorktree: (taskId) => invoke("reveal_worktree", { taskId }),
+  openWorktreeTerminal: (taskId) => invoke("open_worktree_terminal", { taskId }),
+  projectIcons: (repoPaths) => invoke<Record<string, string>>("project_icons", { repoPaths }),
+  pickProjectIcon: (repoPath) => invoke<boolean>("pick_project_icon", { repoPath }),
+  resetProjectIcon: (repoPath) => invoke("reset_project_icon", { repoPath }),
+  threadDetails: (taskId) => invoke<ThreadDetails>("thread_details", { taskId }),
   sendMessage: (taskId, text, attachments = []) =>
     invoke("send_message", { taskId, text, attachments }),
   steerMessage: (taskId, text, attachments = []) =>
     invoke("steer_message", { taskId, text, attachments }),
   setTaskModel: (taskId, model) => invoke<Task>("set_task_model", { taskId, model }),
-  captureReview: (taskId) => invoke("capture_review", { taskId }),
+  captureDiff: (taskId) => invoke("capture_diff", { taskId }),
   interrupt: (taskId) => invoke("interrupt", { taskId }),
   approve: (taskId, approvalId, decision) => invoke("approve", { taskId, approvalId, decision }),
   refreshTask: (taskId) => invoke<Task>("refresh_task", { taskId }),

@@ -336,7 +336,7 @@ summary::marker {
   flex-direction: column;
   gap: 5px;
 }
-/* A thread is a two-line list row: its title, then status, project and branch. */
+/* A thread row: its title, then project with age, then branch, then status. */
 .task-card {
   display: flex;
   align-items: flex-start;
@@ -370,16 +370,6 @@ summary::marker {
   align-items: center;
   gap: 6px;
 }
-.task-card-meta {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  max-width: 100%;
-  min-width: 0;
-  color: var(--faint);
-  font-size: calc(11px * var(--font-scale));
-}
-.task-card[aria-current="page"] .task-card-meta { color: var(--muted); }
 .done-indicator {
   display: inline-flex;
   align-items: center;
@@ -398,7 +388,6 @@ summary::marker {
 }
 .running .status-dot,
 .asking .status-dot,
-.reviewing .status-dot,
 .activity-dot {
   background: var(--accent);
 }
@@ -592,103 +581,6 @@ main {
   margin-left: 0;
   color: var(--muted);
 }
-.section-heading {
-  margin: 0 0 22px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.section-heading h2 {
-  margin: 0;
-}
-.brief-intro {
-  max-width: 760px;
-  font-size: calc(20px * var(--font-scale));
-  line-height: 1.55;
-  letter-spacing: -0.4px;
-  margin: 18px 0 34px;
-}
-.brief-intro p + p {
-  font-size: calc(14px * var(--font-scale));
-  color: var(--muted);
-  letter-spacing: 0;
-  max-width: 660px;
-}
-.brief-map {
-  max-width: 980px;
-}
-.brief-section {
-  padding: 22px 0;
-  border-top: 1px solid var(--border);
-}
-.brief-section h3 {
-  font-size: calc(14px * var(--font-scale));
-  font-weight: 500;
-  margin-bottom: 7px;
-}
-.brief-section .markdown {
-  color: var(--muted);
-  font-size: calc(12px * var(--font-scale));
-  max-width: 740px;
-  margin-bottom: 16px;
-}
-.patch {
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  overflow: hidden;
-  background: var(--code);
-  min-width: 0;
-  margin-bottom: 12px;
-}
-.patch-head {
-  background: var(--panel);
-  padding: 9px 12px;
-  border-bottom: 1px solid var(--border);
-  font:
-    10px var(--mono);
-  color: var(--muted);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 15px;
-  flex-wrap: wrap;
-  overflow-wrap: anywhere;
-}
-.patch-head .file-button {
-  font: inherit;
-  min-height: 0;
-  border: 0;
-  padding: 0;
-  color: inherit;
-  text-align: left;
-  overflow-wrap: anywhere;
-  display: inline;
-}
-.patch pre {
-  margin: 0;
-  padding: 11px 0;
-  overflow: auto;
-  font-size: calc(11px * var(--font-scale));
-  line-height: 1.95;
-  white-space: pre;
-}
-.code-line {
-  display: block;
-  width: max-content;
-  min-width: 100%;
-  padding: 0 13px;
-}
-.addition {
-  color: var(--green);
-  background: color-mix(in srgb, var(--green) 7%, transparent);
-}
-.deletion {
-  color: var(--red);
-  background: color-mix(in srgb, var(--red) 7%, transparent);
-}
-.context {
-  color: var(--muted);
-}
 .coverage {
   display: flex;
   gap: 18px;
@@ -697,35 +589,6 @@ main {
   color: var(--muted);
   font-size: calc(11px * var(--font-scale));
   padding-top: 17px;
-}
-.limitations {
-  border-top: 1px solid var(--border);
-  margin-top: 28px;
-  padding-top: 19px;
-  color: var(--muted);
-  font-size: calc(12px * var(--font-scale));
-  max-width: 900px;
-}
-.limitations h3 {
-  font-size: calc(11px * var(--font-scale));
-  color: var(--fg);
-  margin-bottom: 10px;
-}
-.limitations .markdown {
-  margin: 7px 0;
-}
-.risks {
-  margin-top: 24px;
-  padding: 13px 0;
-  border-top: 1px solid var(--border);
-  font-size: calc(11px * var(--font-scale));
-  color: var(--muted);
-}
-.risks .markdown {
-  margin-top: 8px;
-}
-.risks .eyebrow {
-  font-size: calc(9px * var(--font-scale));
 }
 .composer {
   padding: 11px;
@@ -1099,9 +962,6 @@ dialog::backdrop {
     padding-left: 44px;
     padding-right: 44px;
   }
-  .patch pre {
-    font-size: calc(12px * var(--font-scale));
-  }
 }
 @media (max-width: 1250px) {
   .app-layout {
@@ -1161,9 +1021,6 @@ dialog::backdrop {
   }
   .snapshot-bar > .caption {
     display: none;
-  }
-  .brief-intro {
-    font-size: calc(18px * var(--font-scale));
   }
   .tabs {
     gap: 18px;
@@ -1244,30 +1101,6 @@ dialog::backdrop {
   }
   .task-actions button {
     font-size: calc(10px * var(--font-scale));
-  }
-  .brief-intro {
-    font-size: calc(18px * var(--font-scale));
-    margin-bottom: 24px;
-  }
-  .section-heading .primary {
-    font-size: calc(10px * var(--font-scale));
-  }
-  .section-heading .eyebrow {
-    font-size: calc(9px * var(--font-scale));
-  }
-  .brief-section h3 {
-    font-size: calc(13px * var(--font-scale));
-  }
-  .brief-section .markdown {
-    font-size: calc(11px * var(--font-scale));
-  }
-  .patch pre {
-    font-size: calc(10px * var(--font-scale));
-  }
-  .patch-head {
-    font-size: calc(9px * var(--font-scale));
-    padding: 8px 10px;
-    gap: 5px;
   }
   .task-footer {
     font-size: calc(9px * var(--font-scale));
@@ -1423,7 +1256,7 @@ main > .banner { margin: 8px 12px; flex-shrink: 0; max-height: 25dvh; overflow: 
 .pane-toolbar-space { flex: 1; }
 .pane-toolbar .icon { width: 26px; min-width: 26px; height: 25px; min-height: 25px; padding: 4px; border-color: transparent; }
 .pane-body { display: flex; flex-direction: column; flex: 1; overflow: hidden; }
-.review-widget { display: flex; flex: 1; min-height: 0; overflow: hidden; }
+.thread-widget { display: flex; flex: 1; min-height: 0; overflow: hidden; }
 .widget-attention { flex-shrink: 0; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; color: var(--warning); font-size: calc(10px * var(--font-scale)); }
 .pane-divider { position: absolute; z-index: 2; width: 7px; transform: translateX(-50%); touch-action: none; cursor: col-resize; outline-offset: -2px; }
 .pane-divider.vertical { width: auto; height: 7px; transform: translateY(-50%); cursor: row-resize; }
@@ -1460,7 +1293,6 @@ main > .banner { margin: 8px 12px; flex-shrink: 0; max-height: 25dvh; overflow: 
   .workspace .widget-actions { padding: 12px 14px 0; }
   .workspace .task-footer > span { display: none; }
   .widget-conversation > .composer { width: calc(100% - 20px); margin: 8px 10px; }
-  .brief-intro { font-size: calc(17px * var(--font-scale)); }
   .pane-scroll { padding: 16px 14px; }
   .approval { margin: 12px; padding: 12px; }
 }
@@ -1609,10 +1441,6 @@ button.toolbar-widget:hover:not(:disabled) { background: color-mix(in srgb, var(
 .task-card { gap: 2px; padding: 7px 9px; border-radius: 7px; }
 .task-card[aria-current="page"],
 .task-card[aria-current="page"]:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 30%, var(--bg)); }
-.task-card-meta { gap: 8px; align-items: center; white-space: nowrap; overflow: hidden; }
-.task-card-meta > .task-card-status { flex-shrink: 0; font-size: inherit; }
-.task-card-meta .task-project { flex-shrink: 1; }
-.task-card[aria-current="page"] .task-card-meta { color: color-mix(in srgb, var(--fg) 70%, transparent); }
 .task-list-working { border-top-color: var(--island-border); }
 
 /* Editor islands sit on the canvas; screens without a split, such as Welcome, get one island. */

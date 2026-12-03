@@ -12,7 +12,6 @@ import "./SubThreadMessage.css";
 const statusText: Record<Task["status"], string> = {
   idle: "Done",
   running: "Working",
-  reviewing: "Working",
   asking: "Working",
   needsApproval: "Needs approval",
   error: "Failed",
@@ -26,7 +25,7 @@ export function SubThreadMessage({ id }: { id: string }) {
   const [error, setError] = useState<string | null>(null);
   if (!task) return <div className="sub-thread missing">Sub-thread unavailable</div>;
   const harness = harnesses.find((item) => item.id === task.harness);
-  const working = ["running", "reviewing", "asking"].includes(task.status);
+  const working = ["running", "asking"].includes(task.status);
   const status = task.approvals.length ? "needsApproval" : task.status;
   const replied = task.messages.some((message) => message.role === "assistant");
   const fresh = task.status === "idle" && !replied;

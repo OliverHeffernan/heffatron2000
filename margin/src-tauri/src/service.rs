@@ -1,8 +1,8 @@
 use crate::{
     git,
-    harness::{self, Event, Harness, Input, Mode, Session, SessionConfig, TurnEnd},
+    harness::{self, Event, Harness, Input, Session, SessionConfig, TurnEnd},
     model::*,
-    review,
+    prompts,
     store::Store,
 };
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
@@ -46,7 +46,6 @@ pub enum Action {
     Code(String, Vec<NewAttachment>),
     /// A message from another thread's agent.
     Deliver(Delivery),
-    Review,
 }
 /// A message from another thread's agent on its way to a thread.
 #[derive(Clone)]
@@ -58,11 +57,6 @@ pub struct Delivery {
     prompt: String,
     /// How many messages between threads led to this one since a user's message.
     hops: u32,
-}
-#[derive(Clone)]
-enum Destination {
-    Coding,
-    Review,
 }
 
 impl Service {
@@ -265,6 +259,17 @@ impl Service {
         runtime.hops.store(0, Ordering::Relaxed);
         Ok(())
     }
+    /// Renames a thread. Its branch and worktree keep their names.
+    pub fn rename_task(&self, task_id: &str, title: &str) -> Result<Task, String> {
+        let title = title.trim();
+        if title.is_empty() || title.len() > 200 {
+            return Err("Give the thread a name of 1–200 characters.".into());
+        }
+        self.update(task_id, |task| task.title = title.into())
+    }
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
     pub fn set_task_archived(&self, task_id: &str, archived: bool) -> Result<Task, String> {
         let task = {
             // Serialize with start so an archive cannot race a newly reserved turn.
@@ -273,8 +278,7 @@ impl Service {
             let mut task = store.task(task_id)?;
             if archived
                 && (active.contains_key(task_id)
-                    || ["running", "reviewing", "asking", "needsApproval"]
-                        .contains(&task.status.as_str())
+                    || ["running", "asking", "needsApproval"].contains(&task.status.as_str())
                     || !task.approvals.is_empty())
             {
                 return Err(
@@ -469,7 +473,7 @@ impl Service {
         git::list_branches(&self.task_worktree(task_id)?)
     }
     pub fn compare_branch(&self, task_id: &str, base_ref: &str) -> Result<Snapshot, String> {
-        // Live inspection must not mutate saved reviews or their discussions.
+        // Live inspection must not mutate saved diffs.
         if self.task(task_id)?.repo_path.is_empty() {
             return Err("Branch comparisons require a project.".into());
         }
@@ -492,7 +496,11 @@ impl Service {
         let task = {
             let store = self.store.lock().unwrap();
             let mut task = store.task(id)?;
+            let status = task.status.clone();
             change(&mut task);
+            if task.status != status {
+                task.status_since = Some(now());
+            }
             store.save(&task)?;
             task
         };
@@ -604,9 +612,9 @@ impl Service {
             branch,
             thread_id: None,
             status: "idle".into(),
+            status_since: Some(now()),
             messages: vec![Message::new("system", notice)],
             snapshots: vec![],
-            conversations: vec![],
             evidence: vec![],
             approvals: vec![],
             error: None,
@@ -649,25 +657,14 @@ impl Service {
         })
     }
     pub fn start(self: &Arc<Self>, task_id: &str, action: Action) -> Result<(), String> {
-        if self.task(task_id)?.repo_path.is_empty() && matches!(action, Action::Review) {
-            return Err("Change briefs require a project. Chat is available without one.".into());
+        if let Action::Code(text, files) = &action {
+            validate_input(text, files)?;
         }
-        let status = match &action {
-            Action::Code(text, files) => {
-                validate_input(text, files)?;
-                "running"
-            }
-            Action::Deliver(_) => "running",
-            Action::Review => "reviewing",
-        };
         let from_user = matches!(action, Action::Code(..));
-        let coding = !matches!(action, Action::Review);
         let runtime = {
             let mut active = self.active.lock().unwrap();
             if self.task(task_id)?.archived {
-                return Err(
-                    "Restore this archived thread before starting a message or review.".into(),
-                );
+                return Err("Restore this archived thread before sending it a message.".into());
             }
             if active.contains_key(task_id) {
                 return Err(
@@ -693,7 +690,7 @@ impl Service {
         };
         let attachments = match &action {
             Action::Code(_, files) => self.save_attachments(task_id, files),
-            Action::Deliver(_) | Action::Review => Ok(Vec::new()),
+            Action::Deliver(_) => Ok(Vec::new()),
         };
         let attachments = match attachments {
             Ok(saved) => saved,
@@ -703,7 +700,7 @@ impl Service {
             }
         };
         if let Err(error) = self.update(task_id, |task| {
-            task.status = status.into();
+            task.status = "running".into();
             task.error = None;
             if from_user {
                 task.automatic_messages = 0;
@@ -728,7 +725,7 @@ impl Service {
                     task.error = Some(if task.repo_path.is_empty() {
                         "Stopped. Files remain in this thread's private scratch folder."
                     } else {
-                        "Stopped. Partial changes remain in the local worktree; capture a review to inspect them."
+                        "Stopped. Partial changes remain in the local worktree; capture a diff to inspect them."
                     }.into());
                 } else if let Err(error) = result {
                     task.status = "error".into();
@@ -738,9 +735,7 @@ impl Service {
                 }
             });
             service.active.lock().unwrap().remove(&task_id);
-            if coding {
-                service.report_to_parent(&task_id, &runtime);
-            }
+            service.report_to_parent(&task_id, &runtime);
             service.flush(&task_id);
         });
         Ok(())
@@ -801,7 +796,6 @@ impl Service {
         &self,
         task: &Task,
         runtime: &Runtime,
-        mode: Mode<'_>,
         resume: Option<&str>,
     ) -> Result<Arc<dyn Session>, String> {
         if runtime.cancelled.load(Ordering::Relaxed) {
@@ -823,7 +817,6 @@ impl Service {
             writable.push(attachments);
         }
         let config = SessionConfig {
-            mode,
             model: task.model.as_deref(),
             effort: task.effort.as_deref(),
             resume,
@@ -842,7 +835,6 @@ impl Service {
     ) -> Result<(), String> {
         let task = self.task(task_id)?;
         let (message, input) = match action {
-            Action::Review => return self.generate_review(task_id, runtime).await,
             Action::Code(text, _) => (
                 Message {
                     attachments: attachments.clone(),
@@ -860,12 +852,12 @@ impl Service {
         };
         self.update(task_id, |task| task.messages.push(message))?;
         let session = self
-            .connect(&task, runtime, Mode::Coding, task.thread_id.as_deref())
+            .connect(&task, runtime, task.thread_id.as_deref())
             .await?;
         if task.thread_id.is_none() {
             self.update(task_id, |task| task.thread_id = Some(session.thread_id()))?;
         }
-        let context = review::coding_context(
+        let context = prompts::coding_context(
             &self.task(task_id)?,
             &self.state()?.tasks,
             self.config_dir.get().map(PathBuf::as_path),
@@ -874,37 +866,30 @@ impl Service {
         parts.extend(self.take_terminal_context(task_id)?);
         parts.extend(input);
         let answer = self
-            .run_turn(
-                task_id,
-                runtime,
-                session.as_ref(),
-                &parts,
-                Destination::Coding,
-            )
+            .run_turn(task_id, runtime, session.as_ref(), &parts)
             .await?;
         if runtime.cancelled.load(Ordering::Relaxed) {
             return Ok(());
         }
         let hops = runtime.hops.load(Ordering::Relaxed);
-        if let Some(requests) = review::sub_thread_requests(&answer) {
+        if let Some(requests) = prompts::sub_thread_requests(&answer) {
             self.start_sub_threads(&task, requests, hops);
         }
-        if let Some(requests) = review::message_requests(&answer) {
+        if let Some(requests) = prompts::message_requests(&answer) {
             self.send_messages(&task, requests, hops, runtime);
         }
-        // A sub-thread's work is reviewed by its parent, not with a brief of its own.
+        // A sub-thread's work is inspected by its parent, not with a saved diff of its own.
         if task.repo_path.is_empty() || task.parent_id.is_some() {
             return Ok(());
         }
-        self.update(task_id, |task| task.status = "reviewing".into())?;
-        self.generate_review(task_id, runtime).await
+        self.save_snapshot(task_id)
     }
     /// Creates and starts the sub-threads a coding turn asked for. Each gets its own
     /// worktree from the last commit on the parent's branch, or its own scratch folder.
     fn start_sub_threads(
         self: &Arc<Self>,
         parent: &Task,
-        requests: Result<Vec<review::SubThreadRequest>, String>,
+        requests: Result<Vec<prompts::SubThreadRequest>, String>,
         hops: u32,
     ) {
         let note = |text: String| self.note(&parent.id, &text);
@@ -912,8 +897,8 @@ impl Service {
             Ok(requests) => requests,
             Err(error) => return note(format!("No sub-threads were started: {error}")),
         };
-        if hops >= review::HOP_LIMIT {
-            return note(format!("No sub-threads were started: this turn came from a chain of {hops} messages between threads, and heffatron2000 stops such chains after {} so threads cannot keep each other running.", review::HOP_LIMIT));
+        if hops >= prompts::HOP_LIMIT {
+            return note(format!("No sub-threads were started: this turn came from a chain of {hops} messages between threads, and heffatron2000 stops such chains after {} so threads cannot keep each other running.", prompts::HOP_LIMIT));
         }
         for request in requests {
             let harness = request.agent.as_deref().unwrap_or(&parent.harness);
@@ -966,7 +951,7 @@ impl Service {
     fn send_messages(
         self: &Arc<Self>,
         sender: &Task,
-        requests: Result<Vec<review::MessageRequest>, String>,
+        requests: Result<Vec<prompts::MessageRequest>, String>,
         hops: u32,
         runtime: &Runtime,
     ) {
@@ -983,7 +968,7 @@ impl Service {
                     to,
                     Delivery {
                         from: sender.id.clone(),
-                        prompt: review::delivered_prompt(sender, &request.text),
+                        prompt: prompts::delivered_prompt(sender, &request.text),
                         text: request.text,
                         hops: hops + 1,
                     },
@@ -1016,10 +1001,10 @@ impl Service {
         if runtime.messaged_parent.load(Ordering::Relaxed) || self.closing.load(Ordering::Relaxed) {
             return;
         }
-        let text = review::sub_thread_report(&child);
+        let text = prompts::sub_thread_report(&child);
         let delivery = Delivery {
             from: child.id.clone(),
-            prompt: review::delivered_prompt(&child, &text),
+            prompt: prompts::delivered_prompt(&child, &text),
             text,
             hops: runtime.hops.load(Ordering::Relaxed) + 1,
         };
@@ -1036,8 +1021,8 @@ impl Service {
         if self.closing.load(Ordering::Relaxed) {
             return Err("heffatron2000 is closing.".into());
         }
-        if delivery.hops > review::HOP_LIMIT {
-            return Err(format!("it would be message {} in a chain of messages between threads, and heffatron2000 stops such chains after {} hops from the user's last message so threads cannot keep each other running in a loop.", delivery.hops, review::HOP_LIMIT));
+        if delivery.hops > prompts::HOP_LIMIT {
+            return Err(format!("it would be message {} in a chain of messages between threads, and heffatron2000 stops such chains after {} hops from the user's last message so threads cannot keep each other running in a loop.", delivery.hops, prompts::HOP_LIMIT));
         }
         let task = {
             let store = self.store.lock().unwrap();
@@ -1047,8 +1032,8 @@ impl Service {
             if task.archived {
                 return Err("it is archived, and archived threads cannot receive messages.".into());
             }
-            if task.automatic_messages >= review::AUTOMATIC_MESSAGE_LIMIT {
-                return Err(format!("it has already received {} messages from other threads since the user last messaged it. It takes more once the user sends it a message.", review::AUTOMATIC_MESSAGE_LIMIT));
+            if task.automatic_messages >= prompts::AUTOMATIC_MESSAGE_LIMIT {
+                return Err(format!("it has already received {} messages from other threads since the user last messaged it. It takes more once the user sends it a message.", prompts::AUTOMATIC_MESSAGE_LIMIT));
             }
             task.automatic_messages += 1;
             store.save(&task)?;
@@ -1076,7 +1061,7 @@ impl Service {
     }
     /// Hands the thread its queued messages if it can take them now: an idle thread
     /// starts a turn, and a running coding turn has them steered in. A thread that is
-    /// starting, waiting on an approval or writing a change brief keeps them queued,
+    /// starting or waiting on an approval keeps them queued,
     /// and gets them when it can continue or its turn ends.
     fn flush(self: &Arc<Self>, task_id: &str) {
         if self.closing.load(Ordering::Relaxed) {
@@ -1169,23 +1154,8 @@ impl Service {
             task.messages.push(Message::new("system", text))
         });
     }
-    fn mark_stale(&self, task_id: &str) -> Result<(), String> {
-        let fingerprint = git::fingerprint(&self.task_worktree(task_id)?)?;
-        self.update(task_id, |task| {
-            for snapshot in &mut task.snapshots {
-                snapshot.stale = snapshot.fingerprint != fingerprint;
-            }
-            for record in &mut task.evidence {
-                record.stale |= record.fingerprint != fingerprint;
-            }
-        })?;
-        Ok(())
-    }
-    async fn generate_review(
-        self: &Arc<Self>,
-        task_id: &str,
-        runtime: &Runtime,
-    ) -> Result<(), String> {
+    /// Saves the worktree's changes against the thread's base commit as its latest diff.
+    fn save_snapshot(&self, task_id: &str) -> Result<(), String> {
         let task = self.task(task_id)?;
         let snapshot = git::capture(&self.task_worktree(task_id)?, &task.base_commit)?;
         self.update(task_id, |task| {
@@ -1198,55 +1168,31 @@ impl Service {
                     record.snapshot_id = Some(snapshot.id.clone());
                 }
             }
-            task.snapshots.push(snapshot.clone());
+            task.snapshots.push(snapshot);
         })?;
-        if snapshot.hunks.is_empty() {
-            return Ok(());
-        }
-        let prompt = review::generation_prompt(&snapshot, &task.title);
-        if prompt.len() > 400_000 {
-            return self.review_failed(task_id, &snapshot.id, "This patch is too large for a single explanation request. Inspect the saved full diff and omitted-file inventory.");
-        }
-        let result = async {
-            let mode = Mode::Review {
-                instructions: review::READ_ONLY_INSTRUCTIONS,
-                schema: review::schema(),
-            };
-            let session = self.connect(&task, runtime, mode, None).await?;
-            let text = self
-                .run_turn(
-                    task_id,
-                    runtime,
-                    session.as_ref(),
-                    &[Input::Text(prompt)],
-                    Destination::Review,
-                )
-                .await?;
-            review::validate(&text, &snapshot)
-        }
-        .await;
-        match result {
-            Ok(review) => {
-                self.update(task_id, |task| {
-                    if let Some(s) = task.snapshots.iter_mut().find(|s| s.id == snapshot.id) {
-                        s.review = Some(review);
-                    }
-                })?;
-            }
-            Err(error) => {
-                self.review_failed(task_id, &snapshot.id, &error)?;
-            }
-        }
-        self.mark_stale(task_id)?;
         Ok(())
     }
-    fn review_failed(&self, task_id: &str, snapshot_id: &str, error: &str) -> Result<(), String> {
-        self.update(task_id, |task| {
-            if let Some(snapshot) = task.snapshots.iter_mut().find(|s| s.id == snapshot_id) {
-                snapshot.review_error = Some(error.into());
+    /// Saves the current diff on request, such as after edits made outside a turn.
+    pub fn capture_diff(&self, task_id: &str) -> Result<(), String> {
+        let task = self.task(task_id)?;
+        if task.repo_path.is_empty() {
+            return Err("Saved diffs require a project. This thread has no Git checkout.".into());
+        }
+        if task.archived {
+            return Err("Restore this archived thread before capturing a diff.".into());
+        }
+        {
+            // A turn that starts during the capture makes git::capture fail rather than mix revisions.
+            let active = self.active.lock().unwrap();
+            if active.contains_key(task_id) {
+                return Err(
+                    "Wait for the running turn to finish, or stop it, before capturing a diff."
+                        .into(),
+                );
             }
-        })?;
-        Ok(())
+            Self::checkout_available(&active, &self.task_worktree(task_id)?)?;
+        }
+        self.save_snapshot(task_id)
     }
     async fn run_turn(
         self: &Arc<Self>,
@@ -1254,12 +1200,10 @@ impl Service {
         runtime: &Runtime,
         session: &dyn Session,
         input: &[Input],
-        destination: Destination,
     ) -> Result<String, String> {
         if runtime.cancelled.load(Ordering::Relaxed) {
             return Err("Stopped".into());
         }
-        let coding = matches!(destination, Destination::Coding);
         let task = self.task(task_id)?;
         if self.validated_worktree(&task)? != runtime.checkout {
             return Err("This thread's checkout changed while starting the turn.".into());
@@ -1269,11 +1213,9 @@ impl Service {
         if runtime.cancelled.load(Ordering::Relaxed) {
             session.interrupt().await?;
         }
-        if coding {
-            runtime.steerable.store(true, Ordering::Relaxed);
-            // Messages that arrived while the agent was starting.
-            self.flush(task_id);
-        }
+        runtime.steerable.store(true, Ordering::Relaxed);
+        // Messages that arrived while the agent was starting.
+        self.flush(task_id);
         let fingerprint = || {
             if task.repo_path.is_empty() {
                 Ok(String::new())
@@ -1295,8 +1237,6 @@ impl Service {
                         TurnEnd::Disconnected => Err(format!("{name} disconnected. The request may have run; inspect the worktree before continuing.")),
                     };
                 }
-                // Review turns only produce their final answer.
-                _ if !coding => {}
                 Event::AssistantDelta { item, text } => {
                     self.update(task_id, |task| append_message(task, &item, &text, false))?;
                 }

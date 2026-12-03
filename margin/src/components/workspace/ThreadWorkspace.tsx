@@ -16,8 +16,8 @@ const FileExplorerPane = lazy(() =>
 type OpenedFile = FileReference | undefined;
 type OpenFile = (reference: FileReference) => void;
 
-/** The widgets that show the thread's chat and saved review. */
-const reviewWidgets: Widget[] = ["conversation", "brief", "evidence"];
+/** The widgets that share the thread's status, actions and approvals. */
+const threadWidgets: Widget[] = ["conversation", "evidence"];
 
 interface ThreadWorkspaceProps {
   task: Task;
@@ -43,14 +43,13 @@ export function ThreadWorkspace(props: ThreadWorkspaceProps) {
     file: OpenedFile,
     open: OpenFile,
   ) {
-    if (reviewWidgets.includes(kind)) {
+    if (threadWidgets.includes(kind)) {
       return (
-        <div className="review-widget">
+        <div className="thread-widget">
           <Workspace
             task={task}
             update={update}
             tab={kind}
-            setTab={change}
             openReference={open}
             shortcuts={shortcuts}
           />

@@ -16,7 +16,7 @@ use std::{
 };
 
 const IDENTIFIER: &str = "dev.heffatron2000.desktop";
-const ACTIVE: [&str; 4] = ["running", "reviewing", "asking", "needsApproval"];
+const ACTIVE: [&str; 3] = ["running", "asking", "needsApproval"];
 
 const HELP: &str = "ht2 — heffatron2000 from the terminal
 
@@ -31,7 +31,6 @@ Usage:
   ht2 status              Threads for this folder's project (--json)
   ht2 open [FILE[:LINE]]  Show the thread for this folder, optionally with FILE in Neovim
   ht2 cd [THREAD]         Print a thread's worktree path: cd \"$(ht2 cd)\"
-  ht2 brief [THREAD]      Print the latest change brief as Markdown
   ht2 diff [THREAD]       Print the latest saved patch
   ht2 wait [THREAD]       Wait for a thread's turn to finish; non-zero if it failed
   ht2 archive [THREAD]    Archive a thread (unarchive restores it)
@@ -189,7 +188,7 @@ impl Args {
 fn run(args: Vec<String>) -> Result<i32, String> {
     let (command, rest) = match args.first().map(String::as_str) {
         Some(
-            command @ ("new" | "ls" | "list" | "status" | "open" | "cd" | "brief" | "diff" | "wait"
+            command @ ("new" | "ls" | "list" | "status" | "open" | "cd" | "diff" | "wait"
             | "archive" | "unarchive" | "config" | "doctor" | "install" | "help"
             | "version"),
         ) => (command, &args[1..]),
@@ -254,18 +253,14 @@ fn run(args: Vec<String>) -> Result<i32, String> {
             );
             Ok(0)
         }
-        "brief" | "diff" => {
+        "diff" => {
             let args = Args::parse(rest, &[])?;
             let tasks = history()?;
             let task = select_thread(&tasks, args.single()?, &cwd)?;
             let Some(snapshot) = task.snapshots.last() else {
                 return Err(format!("\"{}\" has no saved change yet.", task.title));
             };
-            if command == "diff" {
-                print!("{}", snapshot.diff);
-            } else {
-                print!("{}", brief(task));
-            }
+            print!("{}", snapshot.diff);
             Ok(0)
         }
         "wait" => {
@@ -697,7 +692,6 @@ fn status_label(status: &str) -> &str {
     match status {
         "idle" => "Ready",
         "running" => "Working",
-        "reviewing" => "Preparing review",
         "asking" => "Answering question",
         "needsApproval" => "Approval needed",
         "error" => "Needs attention",
@@ -773,76 +767,6 @@ fn print_threads(tasks: &[Task], as_json: bool) {
             age(&task.created_at),
         );
     }
-}
-
-/// The latest change brief as Markdown, with its saved diff excerpts.
-pub fn brief(task: &Task) -> String {
-    let Some(snapshot) = task.snapshots.last() else {
-        return String::new();
-    };
-    let mut out = format!(
-        "# {}\n\nSaved review {} · {} · base {}\n",
-        task.title,
-        task.snapshots.len(),
-        snapshot.created_at,
-        &snapshot.base_commit[..snapshot.base_commit.len().min(12)]
-    );
-    if snapshot.stale {
-        out += "\n> Files changed after this snapshot. This review is preserved, not current verification.\n";
-    }
-    if let Some(error) = &snapshot.review_error {
-        out += &format!("\n> Review generation failed: {error}\n");
-    }
-    let Some(review) = &snapshot.review else {
-        out += if snapshot.hunks.is_empty() {
-            "\nNo changes in this snapshot.\n"
-        } else {
-            "\nThe patch is saved, but there is no brief yet. Print it with ht2 diff.\n"
-        };
-        return out;
-    };
-    out += &format!("\n{}\n", review.summary.trim());
-    for step in &review.steps {
-        out += &format!("\n## {}\n\n{}\n", step.title, step.explanation.trim());
-        for hunk in snapshot
-            .hunks
-            .iter()
-            .filter(|hunk| step.hunk_ids.contains(&hunk.id))
-        {
-            out += &format!(
-                "\n`{}` {}\n\n```diff\n{}\n```\n",
-                hunk.file,
-                hunk.header,
-                hunk.diff.trim_end()
-            );
-        }
-        for risk in &step.risks {
-            out += &format!("\n> Keep in mind: {}\n", risk.trim());
-        }
-    }
-    let covered = |id: &String| review.steps.iter().any(|step| step.hunk_ids.contains(id));
-    let unexplained = snapshot
-        .hunks
-        .iter()
-        .filter(|hunk| !covered(&hunk.id))
-        .count();
-    out += &format!(
-        "\n---\n\n{} files · {} hunks · {}\n",
-        snapshot.files.len(),
-        snapshot.hunks.len(),
-        if unexplained > 0 {
-            format!("{unexplained} unexplained")
-        } else {
-            "all saved hunks mapped".into()
-        }
-    );
-    if !review.limitations.is_empty() {
-        out += "\n## What this review does not establish\n\n";
-        for limitation in &review.limitations {
-            out += &format!("- {}\n", limitation.trim());
-        }
-    }
-    out
 }
 
 /// Waits until a thread is no longer active. Exit code 0 when it is ready, 1 when

@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { DemoExample } from "../../lib/demo";
 
 const examples: [DemoExample, string][] = [
-  ["review", "Finished-task review"],
+  ["finished", "Finished task"],
   ["artifacts", "Inline HTML artifact"],
   ["threads", "Thread activity"],
   ["subthreads", "Sub-threads"],
@@ -14,7 +14,7 @@ const examples: [DemoExample, string][] = [
 
 /** The browser preview's example picker. The desktop app never shows it. */
 export function DemoTools({ load }: { load: (example: DemoExample) => void }) {
-  const [example, setExample] = useState<DemoExample>("review");
+  const [example, setExample] = useState<DemoExample>("finished");
   return (
     <details className="demo-tools">
       <summary>Browser demo · examples</summary>

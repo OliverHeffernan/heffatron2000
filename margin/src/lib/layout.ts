@@ -3,7 +3,7 @@ import type { FileReference } from "./fileReferences";
 /** Pane layouts: a binary tree of splits whose leaves are panes of widget tabs. These
  *  functions never mutate a layout; each returns a new one. */
 
-export type Widget = "conversation" | "brief" | "evidence" | "diff" | "terminal" | "explorer";
+export type Widget = "conversation" | "evidence" | "diff" | "terminal" | "explorer";
 export type WidgetTab = { id: string; widget: Widget | "empty"; file?: FileReference };
 export type Pane = { id: string; tabs: WidgetTab[]; activeTab: string | null };
 export type LayoutNode =
@@ -19,7 +19,6 @@ export type Layout = LayoutNode | null;
 /** Every widget, with its tab name. */
 export const widgets: [Widget, string][] = [
   ["conversation", "Chat"],
-  ["brief", "Change brief"],
   ["evidence", "Evidence"],
   ["diff", "Full diff"],
   ["terminal", "Terminal"],
@@ -28,7 +27,6 @@ export const widgets: [Widget, string][] = [
 /** The key that picks each widget in an empty tab. */
 export const widgetKeys: Record<Widget, string> = {
   conversation: "c",
-  brief: "b",
   evidence: "e",
   diff: "d",
   terminal: "t",
@@ -41,8 +39,16 @@ export const tabLabel = (item: WidgetTab) =>
     : item.widget === "terminal" && item.file
       ? item.file.path.split(/[\\/]/).at(-1)!
       : widgets.find(([key]) => key === item.widget)![1];
-const isWidget = (value: unknown): value is WidgetTab["widget"] | "file" =>
-  value === "empty" || value === "file" || widgets.some(([key]) => key === value);
+/** Widgets older layouts saved: "file" tabs became terminals, and the removed Change
+ *  brief opens as the Full diff it explained. */
+type LegacyWidget = "file" | "brief";
+const isWidget = (value: unknown): value is WidgetTab["widget"] | LegacyWidget =>
+  value === "empty" ||
+  value === "file" ||
+  value === "brief" ||
+  widgets.some(([key]) => key === value);
+const currentWidget = (widget: WidgetTab["widget"] | LegacyWidget): WidgetTab["widget"] =>
+  widget === "file" ? "terminal" : widget === "brief" ? "diff" : widget;
 export const tab = (widget: WidgetTab["widget"]): WidgetTab => ({
   id: crypto.randomUUID(),
   widget,
@@ -96,7 +102,7 @@ export function readLayout(value: unknown): Layout | undefined {
         tabs: [
           {
             id: node.id,
-            widget: node.widget === "file" ? "terminal" : node.widget,
+            widget: currentWidget(node.widget),
             ...((node.widget === "file" || node.widget === "terminal") && node.file
               ? { file: node.file as FileReference }
               : {}),
@@ -121,7 +127,7 @@ export function readLayout(value: unknown): Layout | undefined {
         tabIds.add(item.id);
         tabs.push({
           id: item.id,
-          widget: item.widget === "file" ? "terminal" : item.widget,
+          widget: currentWidget(item.widget),
           ...((item.widget === "file" || item.widget === "terminal") && item.file
             ? { file: item.file }
             : {}),

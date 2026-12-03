@@ -1,4 +1,4 @@
-import { RefreshCw } from "lucide-react";
+import { Camera, RefreshCw } from "lucide-react";
 import type { DiffView } from "../../lib/diff";
 import type { Branch } from "../../lib/types";
 import { SearchSelect } from "../search-select/SearchSelect";
@@ -17,6 +17,9 @@ interface DiffControlsProps {
   branchError: string;
   pending: boolean;
   refresh: () => void;
+  /** Saves the worktree's current changes as the thread's latest diff. */
+  capture: () => void;
+  capturing: boolean;
 }
 
 function branchPlaceholder(refsLoaded: boolean, branchError: string, count: number) {
@@ -24,10 +27,10 @@ function branchPlaceholder(refsLoaded: boolean, branchError: string, count: numb
   return count ? "Search branches…" : "No branch refs available";
 }
 
-/** The full diff's source, comparison branch, refresh button and layout toggle. */
+/** The full diff's source, comparison branch or capture button, and layout toggle. */
 export function DiffControls(props: DiffControlsProps) {
   const { source, setSource, view, setView, branches, base, setBase } = props;
-  const { refsLoaded, branchError, pending, refresh } = props;
+  const { refsLoaded, branchError, pending, refresh, capture, capturing } = props;
   const ready = refsLoaded && branches.length > 0;
   const options = refsLoaded
     ? branches.map((branch) => ({ value: branch.ref, label: branch.name }))
@@ -42,7 +45,7 @@ export function DiffControls(props: DiffControlsProps) {
           onChange={(event) => setSource(event.target.value as DiffSource)}
         >
           <option value="live">Worktree comparison</option>
-          <option value="saved">Latest saved review</option>
+          <option value="saved">Latest saved diff</option>
         </select>
       </label>
       {source === "live" && (
@@ -60,6 +63,12 @@ export function DiffControls(props: DiffControlsProps) {
             Refresh comparison
           </button>
         </>
+      )}
+      {source === "saved" && (
+        <button disabled={capturing} onClick={capture}>
+          <Camera size={12} />
+          {capturing ? "Capturing…" : "Capture diff"}
+        </button>
       )}
       <div className="diff-view-toggle" role="group" aria-label="Diff layout">
         <button aria-pressed={view === "split"} onClick={() => setView("split")}>

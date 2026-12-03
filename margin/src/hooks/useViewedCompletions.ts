@@ -7,17 +7,11 @@ const storageKey = "margin.viewed-completions";
 function completion(task: Task) {
   const replied = (messages: Task["messages"]) =>
     messages.some((message) => message.role === "assistant");
-  const result =
-    task.snapshots.length > 0 ||
-    replied(task.messages) ||
-    task.conversations.some((conversation) => replied(conversation.messages));
+  const result = task.snapshots.length > 0 || replied(task.messages);
   if (task.status !== "idle" || task.error || task.approvals.length || !result) return null;
   // Use saved result identities, not refresh times or evidence freshness.
-  return JSON.stringify([
-    task.messages.at(-1)?.id,
-    task.snapshots.at(-1)?.id,
-    task.conversations.map((conversation) => conversation.messages.at(-1)?.id),
-  ]);
+  // The empty list stood for change brief discussions; keeping it keeps saved identities valid.
+  return JSON.stringify([task.messages.at(-1)?.id, task.snapshots.at(-1)?.id, []]);
 }
 
 function readViewed(): Record<string, string> {

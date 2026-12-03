@@ -83,7 +83,7 @@ const demoHarnessName = (harness: string) =>
   demoHarnesses.find((item) => item.id === harness)?.name ?? harness;
 
 export type DemoExample =
-  "review" | "artifacts" | "threads" | "subthreads" | "failed" | "stale" | "approval" | "empty";
+  "finished" | "artifacts" | "threads" | "subthreads" | "failed" | "stale" | "approval" | "empty";
 const now = () => new Date().toISOString();
 let sequence = 0;
 const id = () => `demo-${++sequence}`;
@@ -136,7 +136,6 @@ function snapshot(): Snapshot {
     fingerprint: "illustrative-retry-patch",
     baseCommit: "demo-base",
     stale: false,
-    reviewError: null,
     hunks: structuredClone(hunks),
     files: [...new Set(hunks.map((h) => h.file))].map((path) => ({
       path,
@@ -146,46 +145,12 @@ function snapshot(): Snapshot {
       omitted: false,
     })),
     diff: hunks.map((h) => `diff --git a/${h.file} b/${h.file}\n${h.header}\n${h.diff}`).join("\n"),
-    review: {
-      summary:
-        "Transient reads can retry. Writes will not be sent twice by this retry policy.\n\nThe request loop keeps its existing budget, but now asks an explicit policy before retrying.",
-      steps: [
-        {
-          id: "boundary",
-          title: "Define the retry boundary",
-          explanation:
-            "Start with the rule. Only **GET and HEAD** qualify, and only for explicit transient statuses. POST is excluded so a retry does not duplicate a write.",
-          hunkIds: ["policy"],
-          risks: ["Even a POST with an idempotency key is excluded."],
-        },
-        {
-          id: "integration",
-          title: "Use the rule at the request boundary",
-          explanation:
-            "The request path now calls the policy instead of retrying every 5xx response. An omitted method remains GET. The existing retry budget and backoff are unchanged.",
-          hunkIds: ["request"],
-          risks: ["A 500 response no longer retries; a 429 may retry for GET or HEAD."],
-        },
-        {
-          id: "regression",
-          title: "Test the allowed and rejected paths",
-          explanation:
-            "Separate retrying a transient read from rejecting the same status for a write and rejecting a permanent read failure.",
-          hunkIds: ["tests", "negative"],
-          risks: ["The complete request loop and budget exhaustion are not covered."],
-        },
-      ],
-      limitations: [
-        "Illustrative review, not a model run.",
-        "Request-loop integration tests have not been run.",
-      ],
-    },
   };
 }
 function example(kind: DemoExample): Task[] {
   if (kind === "empty") return [];
   if (kind === "artifacts") {
-    const task = example("review")[0];
+    const task = example("finished")[0];
     task.messages = [
       message("user", "Show the retry rules as an inline HTML artifact."),
       message(
@@ -215,7 +180,7 @@ td:last-child{color:var(--accent)}tr:last-child td:last-child{color:#efbc98}
     return [task];
   }
   if (kind === "subthreads") {
-    const parent = example("review")[0];
+    const parent = example("finished")[0];
     const children = [
       {
         title: "Add retry tests for idempotent reads",
@@ -302,11 +267,11 @@ td:last-child{color:var(--accent)}tr:last-child td:last-child{color:#efbc98}
     return [parent, ...children];
   }
   if (kind === "threads") {
-    const base = example("review")[0];
+    const base = example("finished")[0];
     return [
       { title: "Refine search results", status: "running" },
       { title: "Safer request retries", status: "idle" },
-      { title: "Review cache boundaries", status: "reviewing" },
+      { title: "Review cache boundaries", status: "running" },
       { title: "Add keyboard shortcuts", status: "idle" },
       { title: "Explain pagination", status: "asking" },
       { title: "New thread", status: "idle" },
@@ -349,7 +314,7 @@ td:last-child{color:var(--accent)}tr:last-child td:last-child{color:#efbc98}
         ),
         message(
           "assistant",
-          "**Demo transcript.** The sample patch separates retry policy from the request loop. See [the retry boundary](src/http/retry-policy.ts#L8-L11) and `src/http/request.ts:4`. The Change brief widget explains the changes beside the diff. No model or command ran.",
+          "**Demo transcript.** The sample patch separates retry policy from the request loop. See [the retry boundary](src/http/retry-policy.ts#L8-L11) and `src/http/request.ts:4`. The Full diff widget shows the saved patch. No model or command ran.",
         ),
         message(
           "tool",
@@ -357,7 +322,6 @@ td:last-child{color:var(--accent)}tr:last-child td:last-child{color:#efbc98}
         ),
       ],
       snapshots: [saved],
-      conversations: [],
       evidence: [
         {
           id: id(),
@@ -391,7 +355,7 @@ td:last-child{color:var(--accent)}tr:last-child td:last-child{color:#efbc98}
   ];
 }
 let state: AppState = {
-  tasks: example("review"),
+  tasks: example("finished"),
   settings: { harness: defaultHarness, executables: {}, model: null },
 };
 const listeners = new Set<(task: Task) => void>();
@@ -408,7 +372,7 @@ function checkoutAvailable(path: string) {
       (task) =>
         task.worktreePath === path &&
         (pending.has(task.id) ||
-          ["running", "reviewing", "asking", "needsApproval"].includes(task.status) ||
+          ["running", "asking", "needsApproval"].includes(task.status) ||
           task.approvals.length),
     )
   ) {
@@ -559,7 +523,6 @@ export const demoApi: MarginApi = {
       status: "idle",
       messages: [],
       snapshots: [],
-      conversations: [],
       evidence: [],
       approvals: [],
       error: null,
@@ -589,7 +552,7 @@ export const demoApi: MarginApi = {
     if (
       archived &&
       (pending.has(taskId) ||
-        ["running", "reviewing", "asking", "needsApproval"].includes(task.status) ||
+        ["running", "asking", "needsApproval"].includes(task.status) ||
         task.approvals.length)
     ) {
       throw new Error("Stop or finish this thread and resolve approvals before archiving it.");
@@ -598,10 +561,42 @@ export const demoApi: MarginApi = {
     emit(task);
     return copy(task);
   },
+  renameTask: async (taskId, title) => {
+    const task = taskFor(taskId);
+    if (!title.trim() || title.trim().length > 200)
+      throw new Error("Give the thread a name of 1–200 characters.");
+    task.title = title.trim();
+    emit(task);
+    return copy(task);
+  },
+  revealWorktree: async () => {
+    throw new Error("The browser demo has no worktree to open.");
+  },
+  openWorktreeTerminal: async () => {
+    throw new Error("The browser demo has no worktree to open.");
+  },
+  projectIcons: async () => ({}),
+  pickProjectIcon: async () => {
+    throw new Error("Project icons need the desktop app.");
+  },
+  resetProjectIcon: async () => {},
+  threadDetails: async (taskId) => {
+    const task = taskFor(taskId);
+    return {
+      ahead: task.repoPath ? 2 : null,
+      behind: task.repoPath ? 0 : null,
+      upstream: task.repoPath ? `origin/${task.branch}` : null,
+      staged: 0,
+      unstaged: task.snapshots.at(-1)?.files.length ?? 0,
+      untracked: 0,
+      pullRequest: null,
+      error: null,
+    };
+  },
   sendMessage: async (taskId, text, attachments = []) => {
     const task = taskFor(taskId);
     if (task.archived)
-      throw new Error("Restore this archived thread before starting a message or review.");
+      throw new Error("Restore this archived thread before sending it a message.");
     checkoutAvailable(task.worktreePath);
     task.messages.push({ ...message("user", text), attachments: demoAttachments(attachments) });
     task.status = "running";
@@ -612,28 +607,25 @@ export const demoApi: MarginApi = {
           "assistant",
           `Simulated response: your message was saved in this browser session. This demo does not run ${demoHarnessName(task.harness)}. ` +
             (task.repoPath
-              ? "Open Change brief and use “Capture change review” to load the illustrative patch."
-              : "This no project thread uses a private scratch folder. Git reviews and diffs are unavailable."),
+              ? "Open Full diff, choose the saved diff and use “Capture diff” to load the illustrative patch."
+              : "This no project thread uses a private scratch folder. Git diffs are unavailable."),
         ),
       );
     });
   },
-  captureReview: async (taskId) => {
+  captureDiff: async (taskId) => {
     const task = taskFor(taskId);
-    if (!task.repoPath)
-      throw new Error("Git change reviews are unavailable for threads with no project.");
+    if (!task.repoPath) throw new Error("Saved diffs are unavailable for threads with no project.");
     if (task.archived)
-      throw new Error("Restore this archived thread before starting a message or review.");
+      throw new Error("Restore this archived thread before sending it a message.");
     checkoutAvailable(task.worktreePath);
-    task.status = "reviewing";
-    await later(task, () => {
-      const latest = task.snapshots.at(-1);
-      const next = latest ? copy(latest) : snapshot();
-      next.id = id();
-      next.createdAt = now();
-      next.stale = false;
-      task.snapshots.push(next);
-    });
+    const latest = task.snapshots.at(-1);
+    const next = latest ? copy(latest) : snapshot();
+    next.id = id();
+    next.createdAt = now();
+    next.stale = false;
+    task.snapshots.push(next);
+    emit(task);
   },
   interrupt: async (taskId) => {
     const task = taskFor(taskId);
@@ -669,7 +661,6 @@ export const demoApi: MarginApi = {
     const result = task.snapshots.at(-1) ? copy(task.snapshots.at(-1)!) : snapshot();
     result.id = id();
     result.baseCommit = `illustrative:${baseRef}`;
-    result.review = null;
     result.stale = false;
     return result;
   },

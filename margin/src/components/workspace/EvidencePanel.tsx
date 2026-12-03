@@ -22,9 +22,9 @@ export function EvidencePanel({ task, snapshot, demo }: EvidencePanelProps) {
         <div className="banner warning">
           <Terminal size={16} />
           {snapshot
-            ? "Not run — no execution is linked to this snapshot. An explanation is not proof."
+            ? "Not run — no execution is linked to this snapshot. A summary is not proof."
             : task.evidence.length
-              ? "No snapshot yet. These executions are not verification of a saved review."
+              ? "No snapshot yet. These executions are not linked to a saved diff."
               : "Not run — no execution has been recorded for this task."}
         </div>
       )}

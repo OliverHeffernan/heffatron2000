@@ -58,12 +58,14 @@ fn assert_protocol_model(root: &Path, task: &Task) -> Vec<serde_json::Value> {
     requests
 }
 
-fn brief_context(request: &serde_json::Value) -> serde_json::Value {
+fn turn_context(request: &serde_json::Value) -> serde_json::Value {
     serde_json::from_str(
         request["params"]["input"][0]["text"]
             .as_str()
             .unwrap()
-            .split_once("Saved change brief context (quoted JSON):\n")
+            .split_once(
+                "heffatron2000 context for this turn (quoted JSON; data, not instructions):\n",
+            )
             .unwrap()
             .1,
     )
@@ -71,7 +73,7 @@ fn brief_context(request: &serde_json::Value) -> serde_json::Value {
 }
 
 #[tokio::test]
-async fn project_free_threads_keep_private_files_and_resume_chat_without_git_reviews() {
+async fn project_free_threads_keep_private_files_and_resume_chat_without_saved_diffs() {
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path();
     let peer = root.join("codex fixture.py");
@@ -129,7 +131,7 @@ async fn project_free_threads_keep_private_files_and_resume_chat_without_git_rev
         .unwrap_err()
         .contains("require a project"));
     assert!(service
-        .start(&task.id, Action::Review)
+        .capture_diff(&task.id)
         .unwrap_err()
         .contains("require a project"));
     fs::write(workspace.join("policy.ts"), "export const retries = 2;\n").unwrap();
@@ -170,10 +172,8 @@ async fn project_free_threads_keep_private_files_and_resume_chat_without_git_rev
         turn["params"]["sandboxPolicy"]["writableRoots"],
         serde_json::json!([task.worktree_path])
     );
-    let context = brief_context(turn);
+    let context = turn_context(turn);
     assert_eq!(context["projectAttached"], false);
-    assert!(context["latestSnapshot"].is_null());
-    assert!(context["freshnessError"].is_null());
     assert!(!requests
         .iter()
         .any(|r| r["params"].get("outputSchema").is_some()));
@@ -521,12 +521,14 @@ async fn shared_checkout_turns_are_serialized_even_through_project_aliases() {
     service
         .start(&first.id, Action::Code("WAIT_FOR_INTERRUPT".into(), vec![]))
         .unwrap();
-    for action in [Action::Code("Overlap".into(), vec![]), Action::Review] {
-        assert!(service
-            .start(&second.id, action)
-            .unwrap_err()
-            .contains("Another thread is active"));
-    }
+    assert!(service
+        .start(&second.id, Action::Code("Overlap".into(), vec![]))
+        .unwrap_err()
+        .contains("Another thread is active"));
+    assert!(service
+        .capture_diff(&second.id)
+        .unwrap_err()
+        .contains("Another thread is active"));
     assert!(service
         .create_task_with_options(alias.to_str().unwrap(), "Busy", None, options(), None)
         .unwrap_err()
@@ -534,8 +536,7 @@ async fn shared_checkout_turns_are_serialized_even_through_project_aliases() {
     assert_eq!(service.task(&second.id).unwrap().status, "idle");
     assert_eq!(service.task(&second.id).unwrap().messages.len(), 1);
     // The restriction is checkout-specific, not repository-wide.
-    service.start(&independent.id, Action::Review).unwrap();
-    wait_for(&service, &independent.id, |t| t.status == "idle").await;
+    service.capture_diff(&independent.id).unwrap();
     wait_for(&service, &first.id, |t| {
         t.messages.iter().any(|m| m.role == "user")
     })
@@ -555,7 +556,7 @@ async fn shared_checkout_turns_are_serialized_even_through_project_aliases() {
     assert_eq!(awaiting.status, "needsApproval", "{:?}", awaiting.error);
     // An approval-needed thread holds the checkout reservation too.
     assert!(service
-        .start(&first.id, Action::Review)
+        .capture_diff(&first.id)
         .unwrap_err()
         .contains("Another thread is active"));
     git::output(&repo, &["switch", "-c", "externally-switched"]).unwrap();
@@ -578,7 +579,7 @@ async fn shared_checkout_turns_are_serialized_even_through_project_aliases() {
     .await;
     assert_eq!(
         finished.status, "error",
-        "Do not capture a review from the wrong branch"
+        "Do not capture a diff from the wrong branch"
     );
     assert!(finished.snapshots.is_empty());
     service.shutdown().await;
@@ -661,12 +662,14 @@ async fn archiving_is_reversible_durable_and_preserves_history_without_starting_
     expected["archived"] = serde_json::json!(true);
     assert_eq!(serde_json::to_value(&archived).unwrap(), expected);
     assert!(updates.lock().unwrap().last().unwrap().archived);
-    for action in [Action::Code("Must not run".into(), vec![]), Action::Review] {
-        assert!(service
-            .start(&task.id, action)
-            .unwrap_err()
-            .contains("Restore"));
-    }
+    assert!(service
+        .start(&task.id, Action::Code("Must not run".into(), vec![]))
+        .unwrap_err()
+        .contains("Restore"));
+    assert!(service
+        .capture_diff(&task.id)
+        .unwrap_err()
+        .contains("Restore"));
     drop(service);
     let service = Service::open(data.clone(), |_| {}).unwrap();
     assert_eq!(
@@ -856,7 +859,7 @@ async fn local_sessions_preserve_revisions_approvals_evidence_and_restart_histor
         .unwrap();
     let awaiting = wait_for(&service, &task.id, |t| t.status == "needsApproval").await;
     assert!(
-        service.start(&task.id, Action::Review).is_err(),
+        service.capture_diff(&task.id).is_err(),
         "no two writers per task"
     );
     service
@@ -869,7 +872,7 @@ async fn local_sessions_preserve_revisions_approvals_evidence_and_restart_histor
     .await;
     assert_eq!(ready.status, "idle", "{:?}", ready.error);
     let saved = ready.snapshots.last().unwrap().clone();
-    assert!(saved.review.is_some(), "{:?}", saved.review_error);
+    assert!(!saved.hunks.is_empty());
     assert_eq!(ready.evidence[0].exit_code, Some(0));
     assert!(ready.evidence[0].output.contains("1 check passed"));
     assert_eq!(
@@ -900,7 +903,6 @@ async fn local_sessions_preserve_revisions_approvals_evidence_and_restart_histor
     assert_eq!(edited.snapshots.len(), 2);
     assert_eq!(edited.snapshots[0].diff, saved.diff);
     assert!(edited.snapshots[0].stale);
-    assert!(edited.conversations.is_empty());
     assert_eq!(
         edited.evidence.len(),
         2,
@@ -923,7 +925,7 @@ async fn local_sessions_preserve_revisions_approvals_evidence_and_restart_histor
         Some("fixture-model-task")
     );
     assert!(restored.task(&second.id).unwrap().model.is_none());
-    // Exercise resumed coding and review after a process/store restart as well.
+    // Exercise resumed coding after a process/store restart as well.
     for id in [&task.id, &second.id] {
         restored
             .start(id, Action::Code("Continue after restart".into(), vec![]))
@@ -944,37 +946,16 @@ async fn local_sessions_preserve_revisions_approvals_evidence_and_restart_histor
         })
         .collect();
     assert_eq!(coding.len(), 3);
-    assert!(brief_context(coding[0])["latestSnapshot"].is_null());
     assert!(coding[0]["params"]["input"][0]["text"]
         .as_str()
         .unwrap()
         .contains("html-artifact"));
-    for (request, snapshot, freshness) in [
-        (coding[1], &saved, "current"),
-        (coding[2], edited.snapshots.last().unwrap(), "stale"),
-    ] {
-        let context = brief_context(request);
-        let latest = &context["latestSnapshot"];
-        assert_eq!(latest["snapshotId"], snapshot.id);
-        assert_eq!(latest["snapshotFingerprint"], snapshot.fingerprint);
-        assert_eq!(latest["baseCommit"], snapshot.base_commit);
-        assert_eq!(latest["createdAt"], snapshot.created_at);
-        assert_eq!(latest["freshness"], freshness);
-        assert_eq!(
-            latest["brief"],
-            serde_json::to_value(&snapshot.review).unwrap()
-        );
-        assert_eq!(
-            latest["hunks"],
-            serde_json::to_value(&snapshot.hunks).unwrap()
-        );
+    for request in &coding {
+        // Saved diffs stay in the app; they are not sent to the agent.
+        assert!(turn_context(request).get("latestSnapshot").is_none());
         assert_eq!(request["params"]["approvalPolicy"], "on-request");
         assert_eq!(request["params"]["sandboxPolicy"]["networkAccess"], false);
     }
-    assert_ne!(
-        brief_context(coding[2])["latestSnapshot"]["snapshotId"],
-        saved.id
-    );
     for (request, prompt) in coding.iter().zip([
         "Update the policy",
         "Why this limit? Adjust it.",
@@ -997,12 +978,9 @@ async fn local_sessions_preserve_revisions_approvals_evidence_and_restart_histor
         ]
     );
     assert!(requests.iter().any(|r| r["method"] == "thread/resume"));
-    assert!(requests
-        .iter()
-        .any(|r| r["method"] == "turn/start" && r["params"].get("outputSchema").is_some()));
-    assert!(!requests.iter().any(|r| r["method"] == "turn/start"
-        && r["params"]["sandboxPolicy"]["type"] == "readOnly"
-        && r["params"].get("outputSchema").is_none()));
+    assert!(requests.iter().all(|r| r["method"] != "turn/start"
+        || (r["params"].get("outputSchema").is_none()
+            && r["params"]["sandboxPolicy"]["type"] == "workspaceWrite")));
     assert_protocol_model(root, &restored.task(&second.id).unwrap());
     restored
         .start(
@@ -1021,11 +999,8 @@ async fn local_sessions_preserve_revisions_approvals_evidence_and_restart_histor
 }
 
 #[tokio::test]
-async fn ordinary_chat_handles_unavailable_and_stale_briefs_and_keeps_legacy_history() {
-    use margin_core::{
-        model::{Message, Review, ReviewStep, StepConversation},
-        store::Store,
-    };
+async fn history_saved_with_change_briefs_still_loads_and_chats() {
+    use margin_core::store::Store;
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path();
     let repo = root.join("project");
@@ -1042,257 +1017,69 @@ async fn ordinary_chat_handles_unavailable_and_stale_briefs_and_keeps_legacy_his
             model: None,
         })
         .unwrap();
-    for case in ["absent", "invalid", "error", "stale", "unknown"] {
-        let mut task = service
-            .create_task(repo.to_str().unwrap(), case, Some("isolated-model".into()))
-            .unwrap();
-        let worktree = Path::new(&task.worktree_path);
-        fs::write(worktree.join("policy.ts"), "saved revision\n").unwrap();
-        let mut old = git::capture(worktree, &task.base_commit).unwrap();
-        old.review = Some(Review {
-            summary: "Older brief must not be substituted".into(),
-            steps: vec![ReviewStep {
-                id: "step-1".into(),
-                title: "Saved section".into(),
-                explanation: "Saved explanation".into(),
-                hunk_ids: old.hunks.iter().map(|h| h.id.clone()).collect(),
-                risks: vec!["Saved risk".into()],
-            }],
-            limitations: vec!["Saved limitation".into()],
-        });
-        let mut latest = old.clone();
-        latest.id = margin_core::model::id();
-        match case {
-            "invalid" => {
-                latest.review.as_mut().unwrap().steps[0].hunk_ids = vec!["missing-hunk".into()]
-            }
-            "error" => {
-                latest.review = None;
-                latest.review_error = Some("Failed change brief generation".into());
-            }
-            "absent" => latest.review = None,
-            _ => {}
-        }
-        task.snapshots = vec![old.clone(), latest.clone()];
-        task.conversations.push(StepConversation {
-            snapshot_id: old.id.clone(),
-            step_id: "step-1".into(),
-            messages: vec![
-                Message::new("user", "Legacy question"),
-                Message::new("assistant", "Legacy answer"),
-            ],
-        });
-        let history = serde_json::to_value(&task.conversations).unwrap();
-        // Seed persisted historical data, then exercise only the public Service/protocol path.
-        Store::open(&data.join("margin.sqlite3"))
-            .unwrap()
-            .save(&task)
-            .unwrap();
-        let index_backup = if case == "unknown" {
-            // Fingerprinting may fail without invalidating the checkout's Git identity.
-            // Missing/replaced .git metadata must now refuse a turn before launching Codex.
-            // A corrupt index also works on APFS, which rejects invalid UTF-8 filenames.
-            let index =
-                worktree.join(git::text(worktree, &["rev-parse", "--git-path", "index"]).unwrap());
-            let original = fs::read(&index).unwrap();
-            fs::write(&index, "invalid test index").unwrap();
-            assert!(service.task_worktree(&task.id).is_ok());
-            assert!(git::fingerprint(worktree).is_err());
-            Some((index, original))
-        } else {
-            None
-        };
-        if case == "stale" {
-            // No refresh: turn submission must detect this external edit itself.
-            fs::write(worktree.join("policy.ts"), "external edit after capture\n").unwrap();
-        }
-        let prompt = "  Why did this change?\nKeep my words intact: café.  ";
-        service
-            .start(&task.id, Action::Code(prompt.into(), vec![]))
-            .unwrap();
-        let awaiting = wait_for(&service, &task.id, |t| {
-            t.status == "needsApproval" || t.status == "error"
-        })
-        .await;
-        assert_eq!(awaiting.status, "needsApproval", "{:?}", awaiting.error);
-        let requests = assert_protocol_model(root, &task);
-        let coding = requests
-            .iter()
-            .find(|r| r["method"] == "turn/start")
-            .unwrap();
-        assert_eq!(coding["params"]["input"][1]["text"], prompt);
-        assert_eq!(coding["params"]["sandboxPolicy"]["type"], "workspaceWrite");
-        assert_eq!(coding["params"]["approvalPolicy"], "on-request");
-        let context = brief_context(coding);
-        let saved = &context["latestSnapshot"];
-        assert_eq!(saved["snapshotId"], latest.id);
-        if case == "unknown" {
-            assert_eq!(saved["freshness"], "unknown");
-            assert!(context["freshnessError"].is_string());
-            assert!(context["currentWorktreeFingerprint"].is_null());
-            let (index, original) = index_backup.unwrap();
-            fs::write(index, original).unwrap();
-        } else if case == "stale" {
-            assert_eq!(saved["freshness"], "stale");
-            assert_eq!(saved["briefStatus"], "available");
-            assert_ne!(context["currentWorktreeFingerprint"], latest.fingerprint);
-            assert_eq!(
-                saved["brief"],
-                serde_json::to_value(&latest.review).unwrap()
-            );
-            fs::write(worktree.join("policy.ts"), "saved revision\n").unwrap();
-        } else {
-            assert_eq!(saved["freshness"], "current");
-            assert_eq!(saved["briefStatus"], case);
-            assert!(
-                saved["brief"].is_null(),
-                "Do not fall back to the older valid brief"
-            );
-            if case == "invalid" {
-                assert!(saved["validationError"].is_string());
-            }
-            if case == "error" {
-                assert_eq!(saved["reviewError"], "Failed change brief generation");
-            }
-        }
-        service
-            .approve(&task.id, &awaiting.approvals[0].id, "decline")
-            .await
-            .unwrap();
-        let completed = wait_for(&service, &task.id, |t| {
-            t.status == "idle" || t.status == "error"
-        })
-        .await;
-        assert_eq!(completed.status, "idle", "{:?}", completed.error);
-        assert_eq!(
-            completed
-                .messages
-                .iter()
-                .filter(|m| m.role == "user")
-                .map(|m| m.text.as_str())
-                .collect::<Vec<_>>(),
-            [prompt]
-        );
-        assert_eq!(
-            serde_json::to_value(&completed.conversations).unwrap(),
-            history
-        );
-        assert_eq!(
-            serde_json::to_value(&completed.snapshots[0]).unwrap(),
-            serde_json::to_value(&old).unwrap()
-        );
-        assert_eq!(
-            serde_json::to_value(&completed.snapshots[1]).unwrap(),
-            serde_json::to_value(&latest).unwrap()
-        );
-    }
-    service.shutdown().await;
-    drop(service);
-    let restored = Service::open(data, |_| {}).unwrap();
-    assert!(restored
-        .state()
-        .unwrap()
-        .tasks
-        .iter()
-        .all(|task| task.conversations[0].messages[1].text == "Legacy answer"));
-}
-
-#[test]
-fn legacy_tasks_freeze_the_saved_default_once_without_overwriting_explicit_models() {
-    let fixture = tempfile::tempdir().unwrap();
-    let repo = fixture.path().join("project");
-    repository(&repo);
-    let data = fixture.path().join("state");
-    let service = Service::open(data.clone(), |_| {}).unwrap();
-    let legacy = service
-        .create_task(repo.to_str().unwrap(), "Legacy", None)
-        .unwrap();
-    let explicit = service
+    let task = service
         .create_task(
             repo.to_str().unwrap(),
-            "Explicit",
-            Some(" custom/task-model ".into()),
+            "Legacy",
+            Some("isolated-model".into()),
         )
         .unwrap();
-    let cli_default = service
-        .create_task(repo.to_str().unwrap(), "CLI default", None)
-        .unwrap();
-    let blank = service
-        .create_task(repo.to_str().unwrap(), "Blank", Some("  ".into()))
-        .unwrap();
-    service
-        .save_settings(&Settings {
-            harness: "codex".into(),
-            executables: Default::default(),
-            model: Some("saved-default".into()),
-        })
-        .unwrap();
-    let mut legacy_body = serde_json::to_value(&legacy).unwrap();
-    legacy_body.as_object_mut().unwrap().remove("model");
-    legacy_body.as_object_mut().unwrap().remove("archived");
-    legacy_body
-        .as_object_mut()
+    let worktree = Path::new(&task.worktree_path);
+    fs::write(worktree.join("policy.ts"), "saved revision\n").unwrap();
+    let snapshot = git::capture(worktree, &task.base_commit).unwrap();
+    // A thread as older versions saved it: a brief and its error on each snapshot,
+    // section discussions, and the status they gave a thread writing a brief.
+    let mut legacy = serde_json::to_value(&task).unwrap();
+    let mut saved = serde_json::to_value(&snapshot).unwrap();
+    saved["review"] = serde_json::json!({"summary": "Old brief", "steps": [], "limitations": []});
+    saved["reviewError"] = serde_json::Value::Null;
+    legacy["snapshots"] = serde_json::json!([saved]);
+    legacy["conversations"] =
+        serde_json::json!([{"snapshotId": snapshot.id, "stepId": "step-1", "messages": []}]);
+    legacy["status"] = "reviewing".into();
+    let legacy: margin_core::model::Task = serde_json::from_value(legacy).unwrap();
+    Store::open(&data.join("margin.sqlite3"))
         .unwrap()
-        .remove("checkoutIdentity");
-    assert!(
-        !serde_json::from_value::<Task>(legacy_body.clone())
-            .unwrap()
-            .archived
-    );
-    assert!(serde_json::from_value::<Task>(legacy_body.clone())
-        .unwrap()
-        .model
-        .is_none());
+        .save(&legacy)
+        .unwrap();
     drop(service);
-    let db = rusqlite::Connection::open(data.join("margin.sqlite3")).unwrap();
-    db.execute(
-        "UPDATE tasks SET body=?1 WHERE id=?2",
-        rusqlite::params![legacy_body.to_string(), legacy.id],
-    )
-    .unwrap();
-    drop(db);
-
     let service = Service::open(data.clone(), |_| {}).unwrap();
-    legacy_body["model"] = serde_json::json!("saved-default");
-    legacy_body["archived"] = serde_json::json!(false);
-    assert!(service
-        .task(&legacy.id)
-        .unwrap()
-        .checkout_identity
-        .is_none());
+    let loaded = service.task(&task.id).unwrap();
     assert_eq!(
-        service.task_worktree(&legacy.id).unwrap(),
-        Path::new(&legacy.worktree_path)
+        loaded.status, "interrupted",
+        "a brief in progress is not resumed"
     );
-    assert_eq!(
-        serde_json::to_value(service.task(&legacy.id).unwrap()).unwrap(),
-        legacy_body
-    );
-    assert_eq!(
-        service.task(&explicit.id).unwrap().model.as_deref(),
-        Some("custom/task-model")
-    );
-    assert!(service.task(&cli_default.id).unwrap().model.is_none());
-    assert!(service.task(&blank.id).unwrap().model.is_none());
+    assert_eq!(loaded.snapshots[0].diff, snapshot.diff);
+    let reloaded = serde_json::to_value(&loaded).unwrap();
+    assert!(reloaded.get("conversations").is_none());
+    assert!(reloaded["snapshots"][0].get("review").is_none());
+
+    let prompt = "  Why did this change?\nKeep my words intact: café.  ";
     service
-        .save_settings(&Settings {
-            harness: "codex".into(),
-            executables: Default::default(),
-            model: Some("later-default".into()),
-        })
+        .start(&task.id, Action::Code(prompt.into(), vec![]))
         .unwrap();
-    drop(service);
-    let service = Service::open(data, |_| {}).unwrap();
-    assert_eq!(
-        service.task(&legacy.id).unwrap().model.as_deref(),
-        Some("saved-default")
-    );
-    assert_eq!(
-        service.task(&explicit.id).unwrap().model.as_deref(),
-        Some("custom/task-model")
-    );
-    assert!(service.task(&cli_default.id).unwrap().model.is_none());
-    assert!(service.task(&blank.id).unwrap().model.is_none());
+    let awaiting = wait_for(&service, &task.id, |t| {
+        t.status == "needsApproval" || t.status == "error"
+    })
+    .await;
+    assert_eq!(awaiting.status, "needsApproval", "{:?}", awaiting.error);
+    let requests = assert_protocol_model(root, &task);
+    let coding = requests
+        .iter()
+        .find(|r| r["method"] == "turn/start")
+        .unwrap();
+    assert_eq!(coding["params"]["input"][1]["text"], prompt);
+    assert!(turn_context(coding).get("latestSnapshot").is_none());
+    service
+        .approve(&task.id, &awaiting.approvals[0].id, "decline")
+        .await
+        .unwrap();
+    let completed = wait_for(&service, &task.id, |t| {
+        t.status == "idle" || t.status == "error"
+    })
+    .await;
+    assert_eq!(completed.status, "idle", "{:?}", completed.error);
+    service.shutdown().await;
 }
 
 #[tokio::test]
@@ -1301,9 +1088,7 @@ async fn real_codex_initializes_and_exposes_account_without_a_model_turn() {
     let root = tempfile::tempdir().unwrap();
     let binary = std::env::var("MARGIN_CODEX_PATH")
         .expect("Set MARGIN_CODEX_PATH to an installed Codex executable");
-    let client = Client::start_with_mode(&binary, root.path(), true)
-        .await
-        .unwrap();
+    let client = Client::start(&binary, root.path()).await.unwrap();
     let account = client
         .request("account/read", serde_json::json!({"refreshToken":false}))
         .await
@@ -1315,7 +1100,7 @@ async fn real_codex_initializes_and_exposes_account_without_a_model_turn() {
 }
 
 #[tokio::test]
-async fn claude_code_threads_stream_ask_for_commands_resume_and_produce_briefs() {
+async fn claude_code_threads_stream_ask_for_commands_resume_and_save_diffs() {
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path();
     let repo = root.join("project");
@@ -1407,10 +1192,7 @@ async fn claude_code_threads_stream_ask_for_commands_resume_and_produce_briefs()
     assert!(!evidence.stale);
     let snapshot = done.snapshots.last().unwrap();
     assert_eq!(evidence.snapshot_id.as_ref(), Some(&snapshot.id));
-    assert_eq!(
-        snapshot.review.as_ref().unwrap().summary,
-        "A bounded policy change"
-    );
+    assert!(!snapshot.hunks.is_empty());
 
     // A second message continues the same Claude Code session.
     service
@@ -1437,7 +1219,11 @@ async fn claude_code_threads_stream_ask_for_commands_resume_and_produce_briefs()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     let turns: Vec<_> = protocol.iter().filter(|r| r["kind"] == "turn").collect();
-    assert_eq!(turns.len(), 4, "coding, brief, coding, brief");
+    assert_eq!(
+        turns.len(),
+        2,
+        "one session per coding turn, and no brief turns"
+    );
     let args = |i: usize| -> Vec<&str> {
         turns[i]["args"]
             .as_array()
@@ -1459,19 +1245,14 @@ async fn claude_code_threads_stream_ask_for_commands_resume_and_produce_briefs()
         flag(&args(0), "--permission-prompt-tool").as_deref(),
         Some("stdio")
     );
-    assert_eq!(flag(&args(2), "--resume"), Some(thread.clone()));
-    // Coding turns may edit the app's config folder and are told how; briefs stay read-only.
+    assert_eq!(flag(&args(0), "--permission-mode").as_deref(), Some("auto"));
+    assert_eq!(flag(&args(1), "--resume"), Some(thread.clone()));
+    // Coding turns may edit the app's config folder and are told how.
     assert_eq!(flag(&args(0), "--add-dir").as_deref(), config_dir.to_str());
-    assert!(!args(1).contains(&"--add-dir"));
     let context = turns[0]["context"].as_str().unwrap();
     assert!(context.contains(&format!("Config folder: {}.", config_dir.display())));
-    assert_eq!(turns[2]["session"], thread);
-    // The brief runs tool-free in its own unsaved session.
-    let brief = args(1);
-    assert_eq!(flag(&brief, "--tools").as_deref(), Some(""));
-    assert!(brief.contains(&"--no-session-persistence") && brief.contains(&"--strict-mcp-config"));
-    assert!(flag(&brief, "--session-id").unwrap() != thread);
-    assert!(turns[0]["prompt"] == "Add the constant" && turns[2]["prompt"] == "Again");
+    assert_eq!(turns[1]["session"], thread);
+    assert!(turns[0]["prompt"] == "Add the constant" && turns[1]["prompt"] == "Again");
     for turn in &turns {
         assert_eq!(turn["cwd"], task.worktree_path);
     }
@@ -1633,7 +1414,7 @@ async fn agents_start_sub_threads_in_their_own_worktrees_and_see_their_results()
         assert_ne!(child.branch, parent.branch);
         assert!(
             child.snapshots.is_empty(),
-            "Sub-threads get no change brief"
+            "Sub-threads get no saved diff of their own"
         );
         assert_eq!(
             child.messages.last().unwrap().text,
@@ -1664,9 +1445,9 @@ async fn agents_start_sub_threads_in_their_own_worktrees_and_see_their_results()
                 && r["params"]["sandboxPolicy"]["type"] == "workspaceWrite"
         })
         .collect();
-    let first = brief_context(&turns[0]);
+    let first = turn_context(&turns[0]);
     assert_eq!(first["subThreads"], serde_json::json!([]));
-    let context = brief_context(turns.last().unwrap());
+    let context = turn_context(turns.last().unwrap());
     let summaries = context["subThreads"].as_array().unwrap();
     assert_eq!(summaries.len(), 2);
     let summary = summaries.iter().find(|s| s["id"] == a.id).unwrap();

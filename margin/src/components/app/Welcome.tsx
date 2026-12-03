@@ -14,7 +14,7 @@ export function Welcome({ archived }: { archived: boolean }) {
       )}
       <p>
         Point heffatron2000 at a Git project and start a task with your existing local agent CLI.
-        Come back to a change brief, a conversation beside the diff, and evidence you can inspect.
+        Come back to a conversation beside the diff, and evidence you can inspect.
       </p>
       <p className="start-shortcut">
         Press <kbd>⌘ N</kbd> or <kbd>Ctrl N</kbd> to start a task.

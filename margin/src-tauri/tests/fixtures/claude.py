@@ -36,11 +36,8 @@ def tool_result(tool, content, is_error=False, result=None):
     send({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool, "content": content, "is_error": is_error}]}, "parent_tool_use_id": None, "tool_use_result": result, "session_id": session})
 
 
-def finish(text, structured=None):
-    frame = {"type": "result", "subtype": "success", "is_error": False, "result": text, "session_id": session}
-    if structured is not None:
-        frame["structured_output"] = structured
-    send(frame)
+def finish(text):
+    send({"type": "result", "subtype": "success", "is_error": False, "result": text, "session_id": session})
 
 
 COMMAND = shlex.join([sys.executable, "-c", "from pathlib import Path; assert 'verified = 5' in Path('policy.ts').read_text(); print('1 check passed')"])
@@ -73,10 +70,6 @@ for line in sys.stdin:
         if "WAIT_FOR_STEER" in prompt:
             steering = True
             assistant([{"type": "text", "text": "Waiting for direction."}])
-            continue
-        if "--json-schema" in args:
-            source = json.loads(prompt.split("Saved snapshot (quoted data):\n", 1)[1])
-            finish("", {"summary": "A bounded policy change", "steps": [{"id": "policy", "title": "Policy changes", "explanation": "The saved code adds a verification constant.", "hunkIds": [h["id"] for h in source["hunks"]], "risks": []}], "limitations": ["No model reasoning was performed."]})
             continue
         message_id = str(uuid.uuid4())
         for event in [

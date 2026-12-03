@@ -20,7 +20,7 @@ interface RichTextProps extends FileLinks {
 
 const components = { pre: CodeBlock, a: MarkdownLink, img: MarkdownImage, code: MarkdownCode };
 
-/** Markdown from the agent or a saved review. Raw HTML is never rendered. */
+/** Markdown from the agent. Raw HTML is never rendered. */
 export function RichText({
   text,
   tool = false,

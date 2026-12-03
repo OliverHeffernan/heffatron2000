@@ -7,6 +7,7 @@ use margin_core::{
     config, files,
     model::*,
     service::{Action, Service},
+    sidebar,
     terminal::Terminals,
 };
 use std::sync::{Arc, Mutex};
@@ -48,6 +49,66 @@ fn set_task_archived(
     archived: bool,
 ) -> Result<Task, String> {
     service.set_task_archived(&task_id, archived)
+}
+#[tauri::command]
+fn rename_task(
+    service: State<'_, Arc<Service>>,
+    task_id: String,
+    title: String,
+) -> Result<Task, String> {
+    service.rename_task(&task_id, &title)
+}
+#[tauri::command]
+fn reveal_worktree(service: State<'_, Arc<Service>>, task_id: String) -> Result<(), String> {
+    sidebar::reveal(std::path::Path::new(&service.task(&task_id)?.worktree_path))
+}
+#[tauri::command]
+fn open_worktree_terminal(service: State<'_, Arc<Service>>, task_id: String) -> Result<(), String> {
+    sidebar::open_terminal(std::path::Path::new(&service.task(&task_id)?.worktree_path))
+}
+/// The icons of these projects as data URLs, by project path; projects without one are left out.
+#[tauri::command]
+fn project_icons(
+    service: State<'_, Arc<Service>>,
+    repo_paths: Vec<String>,
+) -> std::collections::HashMap<String, String> {
+    let mut icons = sidebar::project_icons(service.data_dir());
+    repo_paths
+        .into_iter()
+        .filter_map(|path| Some((icons.remove(&sidebar::project_id(&path))?, path)))
+        .map(|(icon, path)| (path, icon))
+        .collect()
+}
+/// Asks for an image and makes it the project's icon. False when the user cancelled.
+#[tauri::command]
+async fn pick_project_icon(
+    service: State<'_, Arc<Service>>,
+    repo_path: String,
+) -> Result<bool, String> {
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .set_title("Choose a project icon")
+        .add_filter("Images", &["png", "jpg", "jpeg", "svg", "icns"])
+        .pick_file()
+        .await
+    else {
+        return Ok(false);
+    };
+    sidebar::set_project_icon(service.data_dir(), &repo_path, file.path())?;
+    Ok(true)
+}
+#[tauri::command]
+fn reset_project_icon(service: State<'_, Arc<Service>>, repo_path: String) -> Result<(), String> {
+    sidebar::reset_project_icon(service.data_dir(), &repo_path)
+}
+#[tauri::command]
+async fn thread_details(
+    service: State<'_, Arc<Service>>,
+    task_id: String,
+) -> Result<sidebar::ThreadDetails, String> {
+    let task = service.task(&task_id)?;
+    tauri::async_runtime::spawn_blocking(move || sidebar::thread_details(&task))
+        .await
+        .map_err(|e| e.to_string())
 }
 #[tauri::command]
 fn list_harnesses(service: State<'_, Arc<Service>>) -> Vec<HarnessInfo> {
@@ -138,8 +199,8 @@ fn set_task_model(
     service.set_task_model(&task_id, model)
 }
 #[tauri::command]
-async fn capture_review(service: State<'_, Arc<Service>>, task_id: String) -> Result<(), String> {
-    service.start(&task_id, Action::Review)
+fn capture_diff(service: State<'_, Arc<Service>>, task_id: String) -> Result<(), String> {
+    service.capture_diff(&task_id)
 }
 #[tauri::command]
 async fn interrupt(service: State<'_, Arc<Service>>, task_id: String) -> Result<(), String> {
@@ -367,11 +428,11 @@ fn main() {
             app.manage(Terminals::new(move |event| { let _ = handle.emit("margin://terminal", event); }));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, load_config, set_task_archived, list_harnesses, list_models, pick_project, create_task, list_project_branches, send_message, steer_message, set_task_model, capture_review, interrupt, approve, refresh_task, list_files, list_branches, compare_branch, add_inline_terminal, save_terminal_transcript, open_terminal, write_terminal, resize_terminal, close_terminal, take_cli_requests, update::check_for_update, update::install_update])
+        .invoke_handler(tauri::generate_handler![get_state, load_config, set_task_archived, rename_task, reveal_worktree, open_worktree_terminal, project_icons, pick_project_icon, reset_project_icon, thread_details, list_harnesses, list_models, pick_project, create_task, list_project_branches, send_message, steer_message, set_task_model, capture_diff, interrupt, approve, refresh_task, list_files, list_branches, compare_branch, add_inline_terminal, save_terminal_transcript, open_terminal, write_terminal, resize_terminal, close_terminal, take_cli_requests, update::check_for_update, update::install_update])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let service = window.state::<Arc<Service>>();
-                let active = service.state().map(|s| s.tasks.iter().any(|t| ["running", "reviewing", "needsApproval"].contains(&t.status.as_str()))).unwrap_or(false);
+                let active = service.state().map(|s| s.tasks.iter().any(|t| ["running", "needsApproval"].contains(&t.status.as_str()))).unwrap_or(false);
                 if active && rfd::MessageDialog::new().set_title("Stop active tasks and quit?").set_description("Quitting stops the agent CLI processes. Local changes and conversations are kept, but active turns are not automatically replayed.").set_buttons(rfd::MessageButtons::YesNo).show() != rfd::MessageDialogResult::Yes { api.prevent_close(); }
             }
         })

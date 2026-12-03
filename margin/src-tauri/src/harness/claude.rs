@@ -1,6 +1,6 @@
 //! Claude Code through `claude -p` with stream-json input and output, the same
 //! control protocol its Agent SDK uses (developed against Claude Code 2.1.332).
-use super::{display, process, Event, Harness, Input, Mode, Session, SessionConfig, TurnEnd};
+use super::{display, process, Event, Harness, Input, Session, SessionConfig, TurnEnd};
 use crate::model::{Approval, HarnessInfo, ModelOption};
 use async_trait::async_trait;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
@@ -109,43 +109,21 @@ impl Harness for Claude {
         cwd: &Path,
         config: SessionConfig<'_>,
     ) -> Result<Arc<dyn Session>, String> {
-        let coding = matches!(config.mode, Mode::Coding);
-        let mut args: Vec<String> = Vec::new();
-        match &config.mode {
-            Mode::Coding => {
-                // Auto mode: Claude Code's classifier lets routine edits, reads and
-                // commands proceed and stops risky ones; anything it escalates asks the app.
-                args.extend(
-                    [
-                        "--permission-prompt-tool",
-                        "stdio",
-                        "--permission-mode",
-                        "auto",
-                        // Echoes each user message when the CLI reads it, so steering knows
-                        // whether the running turn took a message in.
-                        "--replay-user-messages",
-                    ]
-                    .map(String::from),
-                );
-                for dir in config.writable {
-                    args.extend(["--add-dir".into(), dir.to_string_lossy().to_string()]);
-                }
-            }
-            Mode::Review {
-                instructions,
-                schema,
-            } => args.extend([
-                "--tools".into(),
-                String::new(),
-                "--strict-mcp-config".into(),
-                "--no-session-persistence".into(),
-                "--permission-mode".into(),
-                "dontAsk".into(),
-                "--append-system-prompt".into(),
-                instructions.to_string(),
-                "--json-schema".into(),
-                schema.to_string(),
-            ]),
+        // Auto mode: Claude Code's classifier lets routine edits, reads and
+        // commands proceed and stops risky ones; anything it escalates asks the app.
+        let mut args: Vec<String> = [
+            "--permission-prompt-tool",
+            "stdio",
+            "--permission-mode",
+            "auto",
+            // Echoes each user message when the CLI reads it, so steering knows
+            // whether the running turn took a message in.
+            "--replay-user-messages",
+        ]
+        .map(String::from)
+        .to_vec();
+        for dir in config.writable {
+            args.extend(["--add-dir".into(), dir.to_string_lossy().to_string()]);
         }
         if let Some(model) = config.model {
             args.extend(["--model".into(), model.into()]);
@@ -172,7 +150,6 @@ impl Harness for Claude {
         Ok(Arc::new(ClaudeSession {
             process,
             thread,
-            coding,
             cwd: cwd.to_string_lossy().into(),
             pending: Mutex::new(HashMap::new()),
             turn: Mutex::new(Turn::default()),
@@ -407,7 +384,6 @@ fn content_json(input: &[Input]) -> Result<Vec<Value>, String> {
 struct ClaudeSession {
     process: Process,
     thread: String,
-    coding: bool,
     cwd: String,
     /// Permission requests shown to the user, by request ID.
     pending: Mutex<HashMap<String, Value>>,
@@ -636,7 +612,7 @@ impl ClaudeSession {
                 let id = frame["request_id"].as_str().unwrap_or_default().to_string();
                 let request = &frame["request"];
                 let subtype = request["subtype"].as_str().unwrap_or_default();
-                if subtype == "can_use_tool" && self.coding {
+                if subtype == "can_use_tool" {
                     let input = &request["input"];
                     let tool = request["tool_name"].as_str().unwrap_or("tool");
                     turn.queue.push_back(Event::ApprovalRequested(Approval {
@@ -659,11 +635,7 @@ impl ClaudeSession {
                     self.pending.lock().await.insert(id, request.clone());
                 } else {
                     // Unknown capabilities are refused, never treated as generic approvals.
-                    let response = if subtype == "can_use_tool" {
-                        json!({"subtype":"success","request_id":id,"response":{"behavior":"deny","message":"Tools are not available in this session."}})
-                    } else {
-                        json!({"subtype":"error","request_id":id,"error":"heffatron2000 does not support this request in this context"})
-                    };
+                    let response = json!({"subtype":"error","request_id":id,"error":"heffatron2000 does not support this request in this context"});
                     turn.queue.push_back(
                         match self
                             .process
@@ -686,10 +658,7 @@ impl ClaudeSession {
                 let end = if turn.interrupted {
                     TurnEnd::Interrupted
                 } else if frame["subtype"] == "success" && frame["is_error"] != true {
-                    TurnEnd::Completed(match &frame["structured_output"] {
-                        Value::Null => frame["result"].as_str().unwrap_or_default().into(),
-                        output => output.to_string(),
-                    })
+                    TurnEnd::Completed(frame["result"].as_str().unwrap_or_default().into())
                 } else {
                     let errors: Vec<&str> = frame["errors"]
                         .as_array()

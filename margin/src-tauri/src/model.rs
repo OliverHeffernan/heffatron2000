@@ -146,23 +146,6 @@ pub struct ChangedFile {
     pub omitted: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ReviewStep {
-    pub id: String,
-    pub title: String,
-    pub explanation: String,
-    pub hunk_ids: Vec<String>,
-    pub risks: Vec<String>,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Review {
-    pub summary: String,
-    /// Static change brief sections; the persisted field name remains compatible.
-    pub steps: Vec<ReviewStep>,
-    pub limitations: Vec<String>,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     pub id: String,
@@ -172,9 +155,7 @@ pub struct Snapshot {
     pub diff: String,
     pub hunks: Vec<Hunk>,
     pub files: Vec<ChangedFile>,
-    pub review: Option<Review>,
     pub stale: bool,
-    pub review_error: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -190,13 +171,6 @@ pub struct Evidence {
     pub stale: bool,
     #[serde(default)]
     pub fingerprint: String,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StepConversation {
-    pub snapshot_id: String,
-    pub step_id: String,
-    pub messages: Vec<Message>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -237,10 +211,11 @@ pub struct Task {
     pub branch: String,
     pub thread_id: Option<String>,
     pub status: String,
+    /// When the thread entered its current status. Missing for older threads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_since: Option<String>,
     pub messages: Vec<Message>,
     pub snapshots: Vec<Snapshot>,
-    /// Legacy section discussions, retained verbatim when loading and saving history.
-    pub conversations: Vec<StepConversation>,
     pub evidence: Vec<Evidence>,
     pub approvals: Vec<Approval>,
     pub error: Option<String>,

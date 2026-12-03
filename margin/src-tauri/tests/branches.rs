@@ -222,7 +222,7 @@ fn reuse_retains_dirty_main_and_linked_checkouts_and_persists_identity() {
     run(&linked, &["switch", "-c", "moved"]);
     assert!(service.task_worktree(&tasks[1].id).is_err());
     assert!(service.refresh(&tasks[1].id).is_err());
-    assert!(service.start(&tasks[1].id, Action::Review).is_err());
+    assert!(service.capture_diff(&tasks[1].id).is_err());
     assert!(service
         .list_project_branches(repo.to_str().unwrap())
         .unwrap()
@@ -376,7 +376,6 @@ fn branch_comparisons_use_real_cached_refs_and_current_dirty_worktree_without_sa
     let local = service.compare_branch(&task.id, "refs/heads/main").unwrap();
     assert_eq!(local.base_commit, ahead);
     assert!(local.diff.contains("-committed task change\n"));
-    assert!(local.review.is_none());
     assert!(service.task(&task.id).unwrap().snapshots.is_empty());
     assert_eq!(
         git::output(root, &["status", "--porcelain=v1", "-z"])

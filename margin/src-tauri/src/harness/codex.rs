@@ -1,4 +1,4 @@
-use super::{display, process, Event, Harness, Input, Mode, Session, SessionConfig, TurnEnd};
+use super::{display, process, Event, Harness, Input, Session, SessionConfig, TurnEnd};
 use crate::model::{Approval, HarnessInfo, ModelOption};
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -51,82 +51,8 @@ pub struct Client {
 
 impl Client {
     pub async fn start(path: &str, cwd: &Path) -> Result<Arc<Self>, String> {
-        Self::start_with_mode(path, cwd, false).await
-    }
-
-    pub async fn start_with_mode(
-        path: &str,
-        cwd: &Path,
-        read_only: bool,
-    ) -> Result<Arc<Self>, String> {
         version(path).await?;
-        let mut client = Self::initialize(path, cwd, read_only, &[]).await?;
-        if read_only {
-            let result = async {
-                let config = client.request("config/read", json!({"includeLayers":false})).await?;
-                let servers: Vec<String> = config["config"]["mcp_servers"].as_object().into_iter().flatten()
-                    .map(|(name, _)| name.clone()).collect();
-                if !servers.is_empty() {
-                    client.close().await;
-                    client = Self::initialize(path, cwd, true, &servers).await?;
-                }
-                let config = client.request("config/read", json!({"includeLayers":false})).await?;
-                if config["config"]["mcp_servers"].as_object().into_iter().flatten().any(|(_, server)| server["enabled"] != false) {
-                    return Err("Cannot disable inherited MCP servers for the explanation session. No review turn was started.".to_string());
-                }
-                for feature in ["apps", "plugins", "shell_tool", "unified_exec", "multi_agent", "multi_agent_v2", "browser_use", "computer_use", "remote_plugin", "remote_control"] {
-                    if config["config"]["features"][feature] != false {
-                        return Err(format!("Cannot disable {feature} for the explanation session. No review turn was started."));
-                    }
-                }
-                if config["config"]["web_search"] != "disabled" { return Err("Cannot disable web search for explanations.".into()); }
-                Ok(())
-            }.await;
-            if let Err(error) = result {
-                client.close().await;
-                return Err(error);
-            }
-        }
-        Ok(client)
-    }
-
-    async fn initialize(
-        path: &str,
-        cwd: &Path,
-        read_only: bool,
-        disabled_servers: &[String],
-    ) -> Result<Arc<Self>, String> {
         let mut process = process::command(path, "node_modules/@openai/codex/bin/codex.js")?;
-        if read_only {
-            // A filesystem sandbox alone cannot constrain MCP, browser, or app tools.
-            // Keep explanation turns tool-free rather than inheriting those integrations.
-            for setting in [
-                "features.apps=false",
-                "features.plugins=false",
-                "features.shell_tool=false",
-                "features.unified_exec=false",
-                "features.multi_agent=false",
-                "features.multi_agent_v2=false",
-                "features.browser_use=false",
-                "features.computer_use=false",
-                "features.remote_plugin=false",
-                "features.remote_control=false",
-                "web_search=\"disabled\"",
-            ] {
-                process.args(["-c", setting]);
-            }
-            // CLI config tables merge: `mcp_servers={}` does NOT clear existing servers.
-            if !disabled_servers.is_empty() {
-                let entries = disabled_servers
-                    .iter()
-                    .map(|name| {
-                        format!("{}={{enabled=false}}", serde_json::to_string(name).unwrap())
-                    })
-                    .collect::<Vec<_>>()
-                    .join(",");
-                process.args(["-c", &format!("mcp_servers={{{entries}}}")]);
-            }
-        }
         let mut child = process
             .arg("app-server")
             .current_dir(cwd)
@@ -309,8 +235,7 @@ impl Harness for Codex {
         cwd: &Path,
         config: SessionConfig<'_>,
     ) -> Result<Arc<dyn Session>, String> {
-        let read_only = matches!(config.mode, Mode::Review { .. });
-        let client = Client::start_with_mode(executable, cwd, read_only).await?;
+        let client = Client::start(executable, cwd).await?;
         match CodexSession::open(client.clone(), cwd, config).await {
             Ok(session) => Ok(Arc::new(session)),
             Err(error) => {
@@ -397,8 +322,6 @@ struct CodexSession {
     writable: Vec<String>,
     model: Option<String>,
     effort: Option<String>,
-    /// None for coding turns; the output schema for review turns.
-    schema: Option<Value>,
     turn: Mutex<Option<String>>,
     final_text: Mutex<String>,
     /// Approval IDs shown to the user, mapped to their JSON-RPC request IDs.
@@ -425,20 +348,13 @@ impl CodexSession {
                 .iter()
                 .map(|p| p.to_string_lossy().to_string()),
         );
-        let (sandbox, approval) = match config.mode {
-            Mode::Coding => ("workspace-write", "on-request"),
-            Mode::Review { .. } => ("read-only", "never"),
-        };
+        let (sandbox, approval) = ("workspace-write", "on-request");
         let thread = if let Some(thread) = config.resume {
             client.request("thread/resume", json!({"threadId":thread,"cwd":cwd,"model":config.model,"sandbox":sandbox,"approvalPolicy":approval})).await?;
             thread.to_string()
         } else {
-            let mut params =
+            let params =
                 json!({"cwd":cwd,"sandbox":sandbox,"approvalPolicy":approval,"model":config.model});
-            if let Mode::Review { instructions, .. } = &config.mode {
-                params["developerInstructions"] = json!(instructions);
-                params["ephemeral"] = json!(true);
-            }
             let response = client.request("thread/start", params).await?;
             response["thread"]["id"]
                 .as_str()
@@ -452,10 +368,6 @@ impl CodexSession {
             writable,
             model: config.model.map(String::from),
             effort: config.effort.map(String::from),
-            schema: match config.mode {
-                Mode::Coding => None,
-                Mode::Review { schema, .. } => Some(schema),
-            },
             turn: Mutex::new(None),
             final_text: Mutex::new(String::new()),
             pending: Mutex::new(HashMap::new()),
@@ -470,18 +382,14 @@ impl Session for CodexSession {
     }
     async fn send(&self, input: &[Input]) -> Result<(), String> {
         let input = input_json(input);
-        let coding = self.schema.is_none();
-        let mut params = json!({
+        let params = json!({
             "threadId": self.thread,
             "input": input,
             "model": self.model,
             "effort": self.effort,
-            "approvalPolicy": if coding {"on-request"} else {"never"},
-            "sandboxPolicy": if coding {json!({"type":"workspaceWrite","writableRoots":self.writable,"networkAccess":false})} else {json!({"type":"readOnly","networkAccess":false})},
+            "approvalPolicy": "on-request",
+            "sandboxPolicy": {"type":"workspaceWrite","writableRoots":self.writable,"networkAccess":false},
         });
-        if let Some(schema) = &self.schema {
-            params["outputSchema"] = schema.clone();
-        }
         self.final_text.lock().await.clear();
         let response = self.client.request("turn/start", params).await?;
         let turn = response["turn"]["id"]
@@ -554,12 +462,11 @@ impl CodexSession {
         let item_id =
             |id: &Value| format!("{}:{turn}:{}", self.thread, id.as_str().unwrap_or("item"));
         if let Some(request_id) = event.get("id") {
-            if self.schema.is_none()
-                && [
-                    "item/commandExecution/requestApproval",
-                    "item/fileChange/requestApproval",
-                ]
-                .contains(&method)
+            if [
+                "item/commandExecution/requestApproval",
+                "item/fileChange/requestApproval",
+            ]
+            .contains(&method)
             {
                 let key = request_id.to_string();
                 self.pending

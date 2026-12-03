@@ -1,5 +1,4 @@
-use margin_core::{git, review};
-use serde_json::json;
+use margin_core::git;
 use std::{fs, path::Path, process::Command};
 use tempfile::TempDir;
 
@@ -136,21 +135,4 @@ fn worktrees_preserve_dirty_original_and_do_not_run_project_hooks() {
         fs::read(worktree.join("policy.ts")).unwrap(),
         fs::read(repo.path().join("policy.ts")).unwrap()
     );
-}
-
-#[test]
-fn change_brief_sections_require_exact_complete_nonduplicated_hunk_references() {
-    let repo = repository();
-    fs::write(repo.path().join("policy.ts"), "export const limit = 8;\n").unwrap();
-    fs::write(repo.path().join("caller.ts"), "usePolicy();\n").unwrap();
-    let snapshot = git::capture(repo.path(), "HEAD").unwrap();
-    assert_eq!(snapshot.hunks.len(), 2);
-    let valid = json!({"summary":"Bound retries", "steps":[{"id":"made-up-id","title":"Policy and caller","explanation":"The caller uses the shared bound.","hunkIds":["h2","h1"],"risks":[]}],"limitations":[]});
-    let review = review::validate(&valid.to_string(), &snapshot).unwrap();
-    assert_eq!(review.steps[0].id, "step-1");
-    for ids in [json!(["h1"]), json!(["h1", "h1"]), json!(["h1", "h900"])] {
-        let mut wrong = valid.clone();
-        wrong["steps"][0]["hunkIds"] = ids;
-        assert!(review::validate(&wrong.to_string(), &snapshot).is_err());
-    }
 }

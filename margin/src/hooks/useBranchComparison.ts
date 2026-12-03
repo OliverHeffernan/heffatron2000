@@ -24,7 +24,7 @@ function initialComparisonRef(branches: Branch[], taskBranch: string): string {
 const noBranches =
   "No local or cached remote branches are available. Create a branch or fetch refs in your own terminal, then refresh. heffatron2000 does not fetch automatically.";
 const missingBranch =
-  "The selected reference is no longer available. Choose a listed branch; the saved review is unchanged.";
+  "The selected reference is no longer available. Choose a listed branch; the saved diff is unchanged.";
 
 /** The thread's branches, and its worktree compared live against the chosen one.
  *  Nothing is read while `live` is false. */

@@ -15,13 +15,7 @@ export function GraphicalDiff({ snapshot, view }: { snapshot: Snapshot; view: Di
           .filter((hunk) => hunk.file === file.path)
           .map((hunk) => ({ ...hunk, lines: diffLines(hunk) }));
         return (
-          <DiffFile
-            key={file.path}
-            file={file}
-            hunks={hunks}
-            view={view}
-            review={snapshot.review}
-          />
+<DiffFile key={file.path} file={file} hunks={hunks} view={view} />
         );
       })}
     </div>

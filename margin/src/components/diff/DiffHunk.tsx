@@ -9,15 +9,13 @@ interface DiffHunkProps {
   lines: DiffLine[];
   view: DiffView;
   language: string;
-  /** False when the snapshot has a change brief that skips this hunk. */
-  inBrief: boolean;
 }
 
 /** One hunk of a file's diff table: its range header, then its lines. */
-export function DiffHunk({ hunk, lines, view, language, inBrief }: DiffHunkProps) {
+export function DiffHunk({ hunk, lines, view, language }: DiffHunkProps) {
   return (
     <tbody>
-      <DiffHunkHeader hunk={hunk} lines={lines} inBrief={inBrief} />
+      <DiffHunkHeader hunk={hunk} lines={lines} />
       {view === "split"
         ? diffPairs(lines).map((pair, index) => (
             <DiffSplitRow key={index} pair={pair} language={language} />

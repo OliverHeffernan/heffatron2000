@@ -17,7 +17,6 @@ import type { Widget, WidgetTab } from "../../lib/layout";
 
 export const widgetIcons: Record<Widget, LucideIcon> = {
   conversation: MessageSquare,
-  brief: FileText,
   evidence: ShieldCheck,
   diff: GitCompareArrows,
   terminal: Terminal,

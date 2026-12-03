@@ -1,6 +1,6 @@
 import { ChevronRight, FileCode2 } from "lucide-react";
 import { diffLanguage, fileStatus, type DiffLine, type DiffView } from "../../lib/diff";
-import type { ChangedFile, Hunk, Snapshot } from "../../lib/types";
+import type { ChangedFile, Hunk } from "../../lib/types";
 import { DiffHunk } from "./DiffHunk";
 import { DiffTableHead } from "./DiffTableHead";
 
@@ -8,7 +8,6 @@ interface DiffFileProps {
   file: ChangedFile;
   hunks: (Hunk & { lines: DiffLine[] })[];
   view: DiffView;
-  review: Snapshot["review"];
 }
 
 function unavailableReason(file: ChangedFile, hunks: Hunk[]) {
@@ -19,15 +18,13 @@ function unavailableReason(file: ChangedFile, hunks: Hunk[]) {
 }
 
 /** A collapsible file in the diff: its path, status and line counts, then its hunks. */
-export function DiffFile({ file, hunks, view, review }: DiffFileProps) {
+export function DiffFile({ file, hunks, view }: DiffFileProps) {
   const allLines = hunks.flatMap((hunk) => hunk.lines);
   const added = allLines.filter((line) => line.kind === "added").length;
   const removed = allLines.filter((line) => line.kind === "removed").length;
   const language = diffLanguage(file.path);
   const unavailable = unavailableReason(file, hunks);
   const viewName = view === "split" ? "side-by-side" : "unified";
-  const inBrief = (hunk: Hunk) =>
-    !review || review.steps.some((step) => step.hunkIds.includes(hunk.id));
   return (
     <details className="diff-file" open>
       <summary>
@@ -55,7 +52,6 @@ export function DiffFile({ file, hunks, view, review }: DiffFileProps) {
                 lines={hunk.lines}
                 view={view}
                 language={language}
-                inBrief={inBrief(hunk)}
               />
             ))}
           </table>

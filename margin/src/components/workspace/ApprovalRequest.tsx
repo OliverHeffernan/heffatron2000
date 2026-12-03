@@ -1,4 +1,3 @@
-import { useEffect, useRef } from "react";
 import { ShieldAlert } from "lucide-react";
 import type { Approval } from "../../lib/types";
 
@@ -10,13 +9,8 @@ interface ApprovalRequestProps {
 
 /** A command or file change the agent is waiting for permission to run. */
 export function ApprovalRequest({ approval, pending, decide }: ApprovalRequestProps) {
-  const root = useRef<HTMLElement>(null);
-  // The chat does not follow new output, so bring the request into view when it arrives.
-  useEffect(() => {
-    root.current?.scrollIntoView({ block: "nearest" });
-  }, []);
   return (
-    <section className="approval" ref={root}>
+    <section className="approval">
       <h3>
         <ShieldAlert size={17} />
         Permission requested · {approval.method}

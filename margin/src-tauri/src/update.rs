@@ -56,9 +56,10 @@ pub async fn install_update(app: AppHandle, pending: State<'_, Pending>) -> Resu
         .map_err(|e| e.to_string())?;
     let service = app.state::<Arc<Service>>().inner().clone();
     let active = service.state().is_ok_and(|state| {
-        state.tasks.iter().any(|task| {
-            ["running", "reviewing", "asking", "needsApproval"].contains(&task.status.as_str())
-        })
+        state
+            .tasks
+            .iter()
+            .any(|task| ["running", "asking", "needsApproval"].contains(&task.status.as_str()))
     });
     if active
         && rfd::AsyncMessageDialog::new()

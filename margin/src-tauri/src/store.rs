@@ -22,6 +22,7 @@ impl Store {
             [serde_json::to_string(&legacy_model).map_err(|e| e.to_string())?],
         ).map_err(|e| e.to_string())?;
         // Never replay a possibly side-effecting turn after a crash or app quit.
+        // "reviewing" is the status older versions gave threads writing a change brief.
         for mut task in store.state()?.tasks {
             if ["running", "reviewing", "asking", "needsApproval"].contains(&task.status.as_str()) {
                 task.status = "interrupted".into();

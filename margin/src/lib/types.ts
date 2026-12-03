@@ -1,5 +1,5 @@
 export type TaskStatus =
-  "idle" | "running" | "reviewing" | "asking" | "needsApproval" | "error" | "interrupted";
+  "idle" | "running" | "asking" | "needsApproval" | "error" | "interrupted";
 export interface Message {
   id: string;
   role: "user" | "assistant" | "tool" | "system" | "subthread" | "thread" | "terminal";
@@ -39,18 +39,6 @@ export interface ChangedFile {
   binary: boolean;
   omitted: boolean;
 }
-export interface ReviewStep {
-  id: string;
-  title: string;
-  explanation: string;
-  hunkIds: string[];
-  risks: string[];
-}
-export interface Review {
-  summary: string;
-  steps: ReviewStep[];
-  limitations: string[];
-}
 export interface Snapshot {
   id: string;
   createdAt: string;
@@ -59,9 +47,7 @@ export interface Snapshot {
   diff: string;
   hunks: Hunk[];
   files: ChangedFile[];
-  review: Review | null;
   stale: boolean;
-  reviewError: string | null;
 }
 export interface Evidence {
   id: string;
@@ -73,11 +59,6 @@ export interface Evidence {
   finishedAt: string | null;
   snapshotId: string | null;
   stale: boolean;
-}
-export interface StepConversation {
-  snapshotId: string;
-  stepId: string;
-  messages: Message[];
 }
 export interface Approval {
   id: string;
@@ -102,9 +83,10 @@ export interface Task {
   branch: string;
   threadId: string | null;
   status: TaskStatus;
+  /** When the thread entered its current status; missing for older threads. */
+  statusSince?: string | null;
   messages: Message[];
   snapshots: Snapshot[];
-  conversations: StepConversation[];
   evidence: Evidence[];
   approvals: Approval[];
   error: string | null;
@@ -170,6 +152,22 @@ export interface TerminalEvent {
   exitCode: number | null;
 }
 
+/** A thread's Git and pull request state, for the sidebar's hover card. */
+export interface ThreadDetails {
+  ahead: number | null;
+  behind: number | null;
+  upstream: string | null;
+  staged: number;
+  unstaged: number;
+  untracked: number;
+  pullRequest: {
+    number: number;
+    state: string;
+    url: string;
+    checks: "passing" | "failing" | "pending" | null;
+  } | null;
+  error: string | null;
+}
 /** Desktop commands are implemented by the Rust host. Browser preview uses explicit demo data. */
 export interface MarginApi {
   getState(): Promise<AppState>;
@@ -186,12 +184,24 @@ export interface MarginApi {
     effort?: string | null,
   ): Promise<Task>;
   setTaskArchived(taskId: string, archived: boolean): Promise<Task>;
+  renameTask(taskId: string, title: string): Promise<Task>;
+  /** Shows the thread's worktree in Finder, Explorer or the file manager. */
+  revealWorktree(taskId: string): Promise<void>;
+  /** Opens the thread's worktree in the user's terminal app. */
+  openWorktreeTerminal(taskId: string): Promise<void>;
+  /** Custom icons by project path; projects without one are left out. */
+  projectIcons(repoPaths: string[]): Promise<Record<string, string>>;
+  /** Asks for an image to use as the project's icon; false when cancelled. */
+  pickProjectIcon(repoPath: string): Promise<boolean>;
+  resetProjectIcon(repoPath: string): Promise<void>;
+  threadDetails(taskId: string): Promise<ThreadDetails>;
   sendMessage(taskId: string, text: string, attachments?: NewAttachment[]): Promise<void>;
   /** Adds a message to the thread's running turn, which reads it as soon as it can. */
   steerMessage(taskId: string, text: string, attachments?: NewAttachment[]): Promise<void>;
   /** Chooses the model for the thread's next turns; null uses the CLI default. */
   setTaskModel(taskId: string, model: string | null): Promise<Task>;
-  captureReview(taskId: string): Promise<void>;
+  /** Saves the worktree's current changes as the thread's latest diff. */
+  captureDiff(taskId: string): Promise<void>;
   interrupt(taskId: string): Promise<void>;
   approve(taskId: string, approvalId: string, decision: "accept" | "decline"): Promise<void>;
   refreshTask(taskId: string): Promise<Task>;

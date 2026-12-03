@@ -333,9 +333,7 @@ pub fn capture(root: &Path, base: &str) -> Result<Snapshot, String> {
         diff: String::new(),
         hunks: vec![],
         files: vec![],
-        review: None,
         stale: false,
-        review_error: None,
     };
     for (path, (status, untracked)) in files {
         let full = root.join(&path);
@@ -454,7 +452,7 @@ pub fn capture(root: &Path, base: &str) -> Result<Snapshot, String> {
         }
         if omitted {
             patch = format!(
-                "diff --git a/{path} b/{path}\n[Content omitted: file or review size limit]\n"
+                "diff --git a/{path} b/{path}\n[Content omitted: file or diff size limit]\n"
             );
         }
         if binary && untracked {

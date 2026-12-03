@@ -15,18 +15,8 @@ pub mod codex;
 mod process;
 pub use process::executable;
 
-pub enum Mode<'a> {
-    /// Edits the checkout; risky actions arrive as approval requests.
-    Coding,
-    /// No tools or edits; the final answer must match `schema`.
-    Review {
-        instructions: &'a str,
-        schema: Value,
-    },
-}
-
+/// A coding session: it edits the checkout, and risky actions arrive as approval requests.
 pub struct SessionConfig<'a> {
-    pub mode: Mode<'a>,
     /// None uses the CLI's own default model.
     pub model: Option<&'a str>,
     /// None uses the CLI's default reasoning level for the model.
