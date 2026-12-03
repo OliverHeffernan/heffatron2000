@@ -167,6 +167,9 @@ impl Terminals {
         };
         #[cfg(unix)]
         if path.is_none() {
+            // A login shell, as Terminal.app and iTerm start: apps opened from Finder get a
+            // bare PATH, and Homebrew and most installers extend it in ~/.zprofile.
+            command.arg("-l");
             command.arg("-i");
         }
         command.cwd(plain_path(root));
