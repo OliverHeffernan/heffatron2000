@@ -326,6 +326,71 @@ async fn codex_turns_take_steered_messages_and_later_turns_use_a_switched_model(
 }
 
 #[tokio::test]
+async fn inline_terminal_output_reaches_the_agent_once_with_the_next_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let peer = root.join("codex fixture.py");
+    fs::write(&peer, include_str!("fixtures/codex.py")).unwrap();
+    fs::set_permissions(&peer, fs::Permissions::from_mode(0o755)).unwrap();
+    let service = Service::open(root.join("state"), |_| {}).unwrap();
+    service
+        .save_settings(&Settings {
+            harness: "codex".into(),
+            executables: [("codex".to_string(), peer.to_string_lossy().into())].into(),
+            model: None,
+        })
+        .unwrap();
+    let task = service.create_task("", "Terminal", None).unwrap();
+    let terminal = service.add_inline_terminal(&task.id).unwrap();
+    let message = terminal.messages.last().unwrap().id.clone();
+    assert!(service
+        .save_terminal_transcript(&task.id, "missing", "x".into())
+        .is_err());
+    let first = "$ ls\nfirst-output.txt\n$";
+    let second = format!("{first} echo second\nsecond-output\n$");
+    let turns = [
+        (Some(first.to_string()), "One"),
+        (Some(second.clone()), "Two"),
+        // Nothing new: no terminal context at all.
+        (None, "Three"),
+    ];
+    for (transcript, prompt) in turns {
+        if let Some(text) = transcript {
+            service
+                .save_terminal_transcript(&task.id, &message, text)
+                .unwrap();
+        }
+        service
+            .start(&task.id, Action::Code(prompt.into(), vec![]))
+            .unwrap();
+        let pending = wait_for(&service, &task.id, |task| !task.approvals.is_empty()).await;
+        service
+            .approve(&task.id, &pending.approvals[0].id, "decline")
+            .await
+            .unwrap();
+        wait_for(&service, &task.id, |task| task.status == "idle").await;
+    }
+    let inputs: Vec<String> = fs::read_to_string(root.join("protocol.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|request| request["method"] == "turn/start")
+        .map(|request| request["params"]["input"].to_string())
+        .collect();
+    assert_eq!(inputs.len(), 3);
+    assert!(inputs[0].contains("first-output.txt"), "{}", inputs[0]);
+    assert!(!inputs[0].contains("second-output"));
+    assert!(inputs[1].contains("second-output"), "{}", inputs[1]);
+    assert!(!inputs[1].contains("first-output.txt"), "{}", inputs[1]);
+    assert!(!inputs[2].contains("Terminal 1"), "{}", inputs[2]);
+    // The transcript stays in the chat; it is not shown as a user message.
+    let saved = service.task(&task.id).unwrap();
+    let terminal = saved.messages.iter().find(|m| m.id == message).unwrap();
+    assert_eq!(terminal.role, "terminal");
+    assert_eq!(terminal.text, second);
+}
+
+#[tokio::test]
 async fn claude_code_steered_messages_that_start_their_own_turn_finish_in_the_same_run() {
     steer_running_turn("claude", include_str!("fixtures/claude.py")).await;
 }

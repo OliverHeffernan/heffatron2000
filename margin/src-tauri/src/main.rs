@@ -155,6 +155,19 @@ async fn approve(
     service.approve(&task_id, &approval_id, &decision).await
 }
 #[tauri::command]
+fn add_inline_terminal(service: State<'_, Arc<Service>>, task_id: String) -> Result<Task, String> {
+    service.add_inline_terminal(&task_id)
+}
+#[tauri::command]
+fn save_terminal_transcript(
+    service: State<'_, Arc<Service>>,
+    task_id: String,
+    message_id: String,
+    text: String,
+) -> Result<(), String> {
+    service.save_terminal_transcript(&task_id, &message_id, text)
+}
+#[tauri::command]
 async fn refresh_task(service: State<'_, Arc<Service>>, task_id: String) -> Result<Task, String> {
     let service = service.inner().clone();
     tauri::async_runtime::spawn_blocking(move || service.refresh(&task_id))
@@ -354,7 +367,7 @@ fn main() {
             app.manage(Terminals::new(move |event| { let _ = handle.emit("margin://terminal", event); }));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, load_config, set_task_archived, list_harnesses, list_models, pick_project, create_task, list_project_branches, send_message, steer_message, set_task_model, capture_review, interrupt, approve, refresh_task, list_files, list_branches, compare_branch, open_terminal, write_terminal, resize_terminal, close_terminal, take_cli_requests, update::check_for_update, update::install_update])
+        .invoke_handler(tauri::generate_handler![get_state, load_config, set_task_archived, list_harnesses, list_models, pick_project, create_task, list_project_branches, send_message, steer_message, set_task_model, capture_review, interrupt, approve, refresh_task, list_files, list_branches, compare_branch, add_inline_terminal, save_terminal_transcript, open_terminal, write_terminal, resize_terminal, close_terminal, take_cli_requests, update::check_for_update, update::install_update])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let service = window.state::<Arc<Service>>();

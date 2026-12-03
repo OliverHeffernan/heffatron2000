@@ -22,6 +22,8 @@ export function Conversation({ task, agent, openFile }: ConversationProps) {
       <Messages
         messages={task.messages}
         label="Coding conversation"
+        taskId={task.id}
+        harness={task.harness}
         worktreePath={task.worktreePath}
         openFile={openFile}
       />

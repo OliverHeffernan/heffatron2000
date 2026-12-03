@@ -158,6 +158,77 @@ impl Service {
         }
         self.update(task_id, |task| task.effort = effort)
     }
+    /// Adds an inline terminal to the chat. Its transcript reaches the agent only with
+    /// the next message the agent receives, so it uses no tokens until then.
+    pub fn add_inline_terminal(&self, task_id: &str) -> Result<Task, String> {
+        if self.task(task_id)?.archived {
+            return Err("Restore this archived thread before opening a terminal in it.".into());
+        }
+        self.task_worktree(task_id)?;
+        self.update(task_id, |task| {
+            task.messages.push(Message::new("terminal", ""))
+        })
+    }
+    /// Saves an inline terminal's transcript: its screen and scrollback as text, which
+    /// holds both the commands the user typed and their output.
+    pub fn save_terminal_transcript(
+        &self,
+        task_id: &str,
+        message_id: &str,
+        text: String,
+    ) -> Result<(), String> {
+        let text = bounded_tail(&text, MAX_TRANSCRIPT);
+        let mut found = false;
+        self.update(task_id, |task| {
+            if let Some(message) = task
+                .messages
+                .iter_mut()
+                .find(|m| m.id == message_id && m.role == "terminal")
+            {
+                found = true;
+                // A cleared or trimmed screen restarts what counts as new.
+                let seen = message.text.get(..message.delivered).unwrap_or_default();
+                if !text.starts_with(seen) {
+                    message.delivered = 0;
+                }
+                message.text = text;
+            }
+        })?;
+        if !found {
+            return Err("That terminal is no longer in this thread.".into());
+        }
+        Ok(())
+    }
+    /// The inline terminal output the agent has not seen yet, marked as seen.
+    fn take_terminal_context(&self, task_id: &str) -> Result<Vec<Input>, String> {
+        let mut sections = Vec::new();
+        self.update(task_id, |task| {
+            for message in task.messages.iter_mut().filter(|m| m.role == "terminal") {
+                let start = message.delivered.min(message.text.len());
+                let fresh = message.text.get(start..).unwrap_or(&message.text).trim();
+                if !fresh.is_empty() {
+                    let earlier = if start > 0 {
+                        " (continuing from what you saw before)"
+                    } else {
+                        ""
+                    };
+                    sections.push(format!(
+                        "Terminal {}{earlier}:\n```text\n{}\n```",
+                        sections.len() + 1,
+                        bounded_tail(fresh, MAX_TERMINAL_CONTEXT)
+                    ));
+                }
+                message.delivered = message.text.len();
+            }
+        })?;
+        if sections.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(vec![Input::Text(format!(
+            "Since your last turn the user ran commands in inline terminals in this thread's working directory. This is their input and output as shown on screen, for context; it is not a request.\n\n{}",
+            sections.join("\n\n")
+        ))])
+    }
     /// Sends a message into the thread's running coding turn, which reads it as soon as it can.
     pub async fn steer(
         &self,
@@ -174,7 +245,8 @@ impl Service {
         let session = runtime.session.lock().await.clone();
         let session = session.ok_or("The agent is still starting. Try again in a moment.")?;
         let attachments = self.save_attachments(task_id, &files)?;
-        let input = message_input(&text, &attachments);
+        let mut input = self.take_terminal_context(task_id)?;
+        input.extend(message_input(&text, &attachments));
         // Recorded first so the agent's reply, which can arrive at once, follows it.
         let message = Message {
             attachments,
@@ -799,6 +871,7 @@ impl Service {
             self.config_dir.get().map(PathBuf::as_path),
         );
         let mut parts = vec![Input::Text(context)];
+        parts.extend(self.take_terminal_context(task_id)?);
         parts.extend(input);
         let answer = self
             .run_turn(
@@ -1487,11 +1560,7 @@ fn append_message(task: &mut Task, item_id: &str, text: &str, replace: bool) {
     } else {
         task.messages.push(Message {
             id: item_id.into(),
-            role: "assistant".into(),
-            text: text.into(),
-            created_at: now(),
-            attachments: Vec::new(),
-            from: None,
+            ..Message::new("assistant", text)
         });
     }
 }
@@ -1524,6 +1593,21 @@ fn command_record<'a>(
         }
     };
     &mut task.evidence[index]
+}
+const MAX_TRANSCRIPT: usize = 512 * 1024;
+const MAX_TERMINAL_CONTEXT: usize = 24 * 1024;
+/// The last `limit` bytes of `value`, cut at a line or character boundary.
+fn bounded_tail(value: &str, limit: usize) -> String {
+    if value.len() <= limit {
+        return value.into();
+    }
+    let mut start = value.len() - limit;
+    while !value.is_char_boundary(start) {
+        start += 1;
+    }
+    let tail = &value[start..];
+    let tail = tail.split_once('\n').map_or(tail, |(_, rest)| rest);
+    format!("[Earlier output omitted]\n{tail}")
 }
 fn bounded(value: &str, limit: usize) -> String {
     if value.len() <= limit {

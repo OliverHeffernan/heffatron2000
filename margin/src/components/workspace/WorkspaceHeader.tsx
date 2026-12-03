@@ -1,5 +1,5 @@
 import { LoaderCircle, RefreshCw, Square } from "lucide-react";
-import { statusLabel, working } from "../../lib/format";
+import { interruptible, statusLabel, working } from "../../lib/format";
 import type { Task } from "../../lib/types";
 
 interface WorkspaceHeaderProps {
@@ -38,7 +38,7 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
               </button>
             </>
           )}
-          {active && interrupt && (
+          {interruptible(task) && interrupt && (
             <button className="danger" onClick={interrupt}>
               <Square size={12} />
               Interrupt

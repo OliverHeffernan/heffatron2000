@@ -1,10 +1,15 @@
+import "@fontsource-variable/inter";
+import "@fontsource-variable/jetbrains-mono";
 import { createRoot } from "react-dom/client";
 import { App } from "./components/app/App";
+import { ErrorBoundary } from "./components/app/ErrorBoundary";
 import { ConfigProvider } from "./components/ConfigProvider";
 import "./styles.css";
 
 createRoot(document.getElementById("root")!).render(
-  <ConfigProvider>
-    <App />
-  </ConfigProvider>,
+  <ErrorBoundary>
+    <ConfigProvider>
+      <App />
+    </ConfigProvider>
+  </ErrorBoundary>,
 );

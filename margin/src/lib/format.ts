@@ -28,3 +28,8 @@ export function errorText(error: unknown) {
 export function working(task: Task) {
   return ["running", "reviewing", "asking"].includes(task.status);
 }
+
+/** A turn is in progress, including one paused on a permission request. */
+export function interruptible(task: Task) {
+  return working(task) || task.status === "needsApproval";
+}

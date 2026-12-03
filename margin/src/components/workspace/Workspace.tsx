@@ -3,7 +3,7 @@ import { CircleAlert } from "lucide-react";
 import { toNewAttachment, useAttachments } from "../../hooks/useAttachments";
 import { api, desktop } from "../../lib/api";
 import type { FileReference } from "../../lib/fileReferences";
-import { errorText, working } from "../../lib/format";
+import { errorText, interruptible, working } from "../../lib/format";
 import { useHarnessName } from "../../lib/harnesses";
 import type { Widget } from "../../lib/layout";
 import type { ShortcutMap } from "../../lib/shortcuts";
@@ -83,6 +83,14 @@ export function Workspace({ task, update, tab, setTab, openReference, shortcuts 
       setDraft((current) => (current.trim() === text ? "" : current));
       attachments.remove(files.map((file) => file.id));
     };
+    // /term opens a shell in the chat instead of messaging the agent; attachments stay.
+    if (text === "/term") {
+      void run(
+        async () => update(await api.addInlineTerminal(task.id)),
+        () => setDraft((current) => (current.trim() === text ? "" : current)),
+      );
+      return;
+    }
     const send = steering ? api.steerMessage : api.sendMessage;
     void run(() => send(task.id, text, files.map(toNewAttachment)), clear);
   }
@@ -166,7 +174,7 @@ export function Workspace({ task, update, tab, setTab, openReference, shortcuts 
           tools={
             <ModelPicker task={task} choose={chooseModel} disabled={task.archived || pending} />
           }
-          interrupt={working(task) ? interrupt : undefined}
+          interrupt={interruptible(task) ? interrupt : undefined}
         />
       )}
       {!chat && (

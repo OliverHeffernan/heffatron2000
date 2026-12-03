@@ -32,10 +32,10 @@
   padding: 5px;
   overflow: hidden;
   border: 1px solid var(--border, #33362e);
-  border-radius: 6px;
-  background: var(--panel, #1c1d1b);
-  color: var(--fg, #e9e7df);
-  box-shadow: 0 6px 24px #0004;
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--fg);
+  box-shadow: var(--popup-shadow);
   font-size: calc(12px * var(--font-scale));
 }
 .search-select-popup .search-select-input {
@@ -59,14 +59,13 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 7px 8px;
-  border-radius: 3px;
+  padding: 5px 8px;
+  border-radius: 4px;
   cursor: pointer;
 }
+/* The keyboard row is a filled selection, as in JetBrains popups. */
 .search-select-option[data-active] {
-  background: var(--hover, #272925);
-  outline: 1px solid var(--focus, #b1c5dc);
-  outline-offset: -1px;
+  background: var(--selection);
 }
 .search-select-option-text {
   display: flex;

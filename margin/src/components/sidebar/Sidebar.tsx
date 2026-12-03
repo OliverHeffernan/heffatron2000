@@ -5,7 +5,13 @@ const key = "margin.sidebar-width";
 const maximum = () => Math.max(168, Math.min(520, window.innerWidth - 360));
 const clamp = (width: number) => Math.max(168, Math.min(maximum(), width));
 
-export function Sidebar({ right, children }: { right: boolean; children: ReactNode }) {
+interface SidebarProps {
+  right: boolean;
+  hidden: boolean;
+  children: ReactNode;
+}
+
+export function Sidebar({ right, hidden, children }: SidebarProps) {
   const [width, setWidth] = useState(() => {
     try {
       const saved = Number(localStorage.getItem(key));
@@ -28,7 +34,7 @@ export function Sidebar({ right, children }: { right: boolean; children: ReactNo
     return () => window.removeEventListener("resize", resize);
   }, []);
   return (
-    <aside className="sidebar resizable-sidebar" style={{ width, flexBasis: width }}>
+    <aside className="sidebar resizable-sidebar" hidden={hidden} style={{ width, flexBasis: width }}>
       {children}
       <div
         className={`sidebar-divider${right ? " on-right" : ""}`}

@@ -16,7 +16,8 @@ function projectName(task: Task) {
   return task.repoPath.split(/[\\/]/).filter(Boolean).at(-1) || task.repoPath || "No project";
 }
 
-/** A thread in the sidebar: its title, status, project and branch, and an archive button. */
+/** A thread in the sidebar: its title over its status and project, and an archive button.
+ *  The branch shows in its tooltip and, once selected, in the toolbar. */
 export function TaskRow({ task, selected, unread, label, select, onArchive }: TaskRowProps) {
   const blocked =
     !task.archived &&
@@ -25,31 +26,32 @@ export function TaskRow({ task, selected, unread, label, select, onArchive }: Ta
   const ArchiveIcon = task.archived ? ArchiveRestore : Archive;
   return (
     <span className={`task-row${onArchive ? " has-archive-action" : ""}`}>
-      <button className="task-card" aria-current={selected ? "page" : undefined} onClick={select}>
+      <button
+        className="task-card"
+        aria-current={selected ? "page" : undefined}
+        title={task.repoPath ? `${task.repoPath} · ${task.branch || "Preparing worktree"}` : "No project"}
+        onClick={select}
+      >
         <span className="task-card-title">{task.title}</span>
-        <span className={`task-card-status ${task.status}`}>
-          {unread && (
-            <span
-              className="done-indicator"
-              aria-label="Done, not yet viewed"
-              title="Finished since you last viewed this thread. This is not a check result."
-            >
-              <Check size={11} aria-hidden="true" /> Done
-            </span>
-          )}
-          {!unread && (
-            <>
-              <span className="status-dot" />
-              {label}
-            </>
-          )}
+        <span className="task-card-meta">
+          <span className={`task-card-status ${task.status}`}>
+            {unread ? (
+              <span
+                className="done-indicator"
+                aria-label="Done, not yet viewed"
+                title="Finished since you last viewed this thread. This is not a check result."
+              >
+                <Check size={11} aria-hidden="true" /> Done
+              </span>
+            ) : (
+              <>
+                <span className="status-dot" />
+                {label}
+              </>
+            )}
+          </span>
+          <span className="task-project">{projectName(task)}</span>
         </span>
-        <span className="task-project" title={task.repoPath || "No project"}>
-          {projectName(task)}
-        </span>
-        {!!task.repoPath && (
-          <span className="task-branch">{task.branch || "Preparing worktree"}</span>
-        )}
       </button>
       {onArchive && (
         <button

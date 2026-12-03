@@ -10,10 +10,10 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [{ "label": "main", "title": "heffatron2000", "width": 1440, "height": 940, "minWidth": 900, "minHeight": 650, "dragDropEnabled": false }],
+    "windows": [{ "label": "main", "title": "heffatron2000", "width": 1440, "height": 940, "minWidth": 900, "minHeight": 650, "dragDropEnabled": false, "titleBarStyle": "Overlay", "hiddenTitle": true, "trafficLightPosition": { "x": 16, "y": 20 } }],
     "security": {
       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: data:; connect-src ipc: http://ipc.localhost; font-src 'self'; object-src 'none'; base-uri 'self'; frame-src about:",
-      "capabilities": [{ "identifier": "main", "windows": ["main"], "permissions": ["core:default", "clipboard-manager:allow-write-text"] }]
+      "capabilities": [{ "identifier": "main", "windows": ["main"], "permissions": ["core:default", "core:window:allow-start-dragging", "core:window:allow-internal-toggle-maximize", "clipboard-manager:allow-write-text"] }]
     }
   },
   "bundle": {

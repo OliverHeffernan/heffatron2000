@@ -55,7 +55,7 @@ export function SubThreadMessage({ id }: { id: string }) {
           {status === "error" && <CircleAlert size={12} />}
           {fresh ? "Starting" : statusText[status]}
         </span>
-        {working && (
+        {(working || task.status === "needsApproval") && (
           <button
             type="button"
             className="icon sub-thread-stop"
@@ -86,6 +86,8 @@ export function SubThreadMessage({ id }: { id: string }) {
             (message, index) => index > 0 || message.role !== "system",
           )}
           label={`Sub-thread: ${task.title}`}
+          taskId={task.id}
+          harness={task.harness}
         />
       </div>
     </details>

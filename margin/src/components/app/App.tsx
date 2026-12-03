@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { LoaderCircle } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Archive, LoaderCircle, Minus, MessagesSquare, Plus } from "lucide-react";
 import { useAppState } from "../../hooks/useAppState";
 import { useCliRequests } from "../../hooks/useCliRequests";
 import { loadModels } from "../../hooks/useModelOptions";
@@ -14,8 +14,9 @@ import { errorText, statusText } from "../../lib/format";
 import type { CliRequest, Task } from "../../lib/types";
 import { useConfig } from "../ConfigProvider";
 import { NewTask } from "../new-task/NewTask";
+import { MainToolbar } from "./MainToolbar";
+import { StatusBar } from "./StatusBar";
 import { DemoTools } from "../sidebar/DemoTools";
-import { ModeIndicator } from "../sidebar/ModeIndicator";
 import { UpdateNotice } from "../sidebar/UpdateNotice";
 import { Sidebar } from "../sidebar/Sidebar";
 import { TaskList } from "../sidebar/TaskList";
@@ -33,6 +34,7 @@ interface Draft {
   key: number;
 }
 const blankDraft = { project: null, prompt: "", branch: null };
+const threadsKey = "margin.threads-window";
 
 /** A file `ht2 open` asked to show; each new nonce opens it once. */
 interface FileRequest {
@@ -47,6 +49,13 @@ export function App() {
   const [selected, setSelected] = useState("");
   const [navMode, setNavMode] = useState("threads");
   const [showArchived, setShowArchived] = useState(false);
+  const [threadsOpen, setThreadsOpen] = useState(() => {
+    try {
+      return localStorage.getItem(threadsKey) !== "hidden";
+    } catch {
+      return true;
+    }
+  });
   const [newTaskOpen, setNewTaskOpen] = useState(false);
   const [draft, setDraft] = useState<Draft>({ ...blankDraft, key: 0 });
   const [fileRequest, setFileRequest] = useState<FileRequest | null>(null);
@@ -80,6 +89,29 @@ export function App() {
       setSelected(visibleTasks[0]?.id ?? "");
     }
   }, [loaded, state.tasks, showArchived, selected]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(threadsKey, threadsOpen ? "shown" : "hidden");
+    } catch {
+      /* The choice still holds for this session. */
+    }
+  }, [threadsOpen]);
+  // THREADS mode reopens a hidden Threads window, then focuses the selected thread.
+  const focusThreads = useRef(false);
+  useEffect(() => {
+    const show = () => {
+      focusThreads.current = true;
+      setThreadsOpen(true);
+    };
+    window.addEventListener("margin:show-threads", show);
+    return () => window.removeEventListener("margin:show-threads", show);
+  }, []);
+  useEffect(() => {
+    if (!threadsOpen || !focusThreads.current) return;
+    focusThreads.current = false;
+    document.querySelector<HTMLElement>('.sidebar [aria-current="page"]')?.focus();
+  }, [threadsOpen]);
 
   useEffect(() => {
     if (!reveal) return;
@@ -156,6 +188,10 @@ export function App() {
     setSelected(next.tasks[0]?.id ?? "");
     setError(null);
   }
+  function newThread(project: string | null) {
+    setDraft((previous) => ({ ...blankDraft, project, key: previous.key + 1 }));
+    setNewTaskOpen(true);
+  }
   function closeNewTask(created?: Task) {
     setDraft((previous) => ({ ...previous, ...blankDraft }));
     setNewTaskOpen(false);
@@ -167,66 +203,118 @@ export function App() {
 
   return (
     <>
-      <div className={`app-layout${sidebarRight ? " sidebar-right" : ""}`}>
-        <Sidebar right={sidebarRight}>
-          {!desktop && <DemoTools load={loadDemo} />}
-          <div className="task-list">
-            <TaskList
-              tasks={threads}
-              selected={selected}
-              select={setSelected}
-              viewing={loaded && !newTaskOpen}
-              labels={statusText}
-              archivedView={showArchived}
-              onArchive={(id, archived) => void changeArchive(id, archived)}
-            />
-            {loaded && !visibleTasks.length && (
-              <p className="sidebar-empty">
-                {showArchived
-                  ? "No archived threads."
-                  : "Start a conversation with a project or a private scratch folder."}
-              </p>
-            )}
-          </div>
-          <UpdateNotice />
-          <ModeIndicator mode={navMode} />
-        </Sidebar>
-        <AllTasks.Provider value={state.tasks}>
-          <SelectThread.Provider value={selectThread}>
-            <main id="main" tabIndex={-1}>
-              {configError && <ConfigError error={configError} />}
-              {task?.archived && (
-                <ArchivedNotice restore={() => void changeArchive(task.id, false)} />
+      <div className="app-shell">
+        <MainToolbar task={task} newThread={newThread} disabled={!loaded} />
+        <div className={`app-layout${sidebarRight ? " sidebar-right" : ""}`}>
+          <nav className="tool-stripe" aria-label="Tool windows">
+            <button
+              type="button"
+              className="stripe-button"
+              aria-label="Threads"
+              aria-pressed={threadsOpen}
+              title={threadsOpen ? "Hide threads" : "Show threads"}
+              onClick={() => setThreadsOpen((open) => !open)}
+            >
+              <MessagesSquare size={18} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="stripe-button"
+              aria-label="Archived threads"
+              aria-pressed={showArchived}
+              title={showArchived ? "Show active threads" : "Show archived threads"}
+              onClick={() => {
+                setThreadsOpen(true);
+                setShowArchived((value) => !value);
+              }}
+            >
+              <Archive size={17} aria-hidden="true" />
+            </button>
+          </nav>
+          <Sidebar right={sidebarRight} hidden={!threadsOpen}>
+            <header className="tool-window-header">
+              <span className="tool-window-title">
+                {showArchived ? "Archived threads" : "Threads"}
+              </span>
+              <button
+                type="button"
+                className="icon"
+                aria-label="New thread"
+                title="New thread (Ctrl+N)"
+                disabled={!loaded}
+                onClick={() => setNewTaskOpen(true)}
+              >
+                <Plus size={16} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="icon"
+                aria-label="Hide threads"
+                title="Hide threads"
+                onClick={() => setThreadsOpen(false)}
+              >
+                <Minus size={16} aria-hidden="true" />
+              </button>
+            </header>
+            {!desktop && <DemoTools load={loadDemo} />}
+            <div className="task-list">
+              <TaskList
+                tasks={threads}
+                selected={selected}
+                select={setSelected}
+                viewing={loaded && !newTaskOpen}
+                labels={statusText}
+                archivedView={showArchived}
+                onArchive={(id, archived) => void changeArchive(id, archived)}
+              />
+              {loaded && !visibleTasks.length && (
+                <p className="sidebar-empty">
+                  {showArchived
+                    ? "No archived threads."
+                    : "Start a conversation with a project or a private scratch folder."}
+                </p>
               )}
-              {error && (
-                <ErrorBanner error={error} reconnect={reconnect} dismiss={() => setError(null)} />
-              )}
-              {!loaded && (
-                <div className="empty">
-                  <LoaderCircle className="spin" size={22} />
-                  <p>Opening your workspace…</p>
-                </div>
-              )}
-              {loaded && (
-                <>
-                  {threads.map((item) => (
-                    <ThreadWorkspace
-                      key={item.id}
-                      task={item}
-                      active={item.id === selected}
-                      update={update}
-                      mode={navMode}
-                      setMode={setNavMode}
-                      shortcuts={shortcuts}
-                      openRequest={fileRequest?.taskId === item.id ? fileRequest : undefined}
-                    />
-                  ))}
-                  {!visibleTasks.length && <Welcome archived={showArchived} />}
-                </>
-              )}
-            </main>
-          </SelectThread.Provider>
-        </AllTasks.Provider>
+            </div>
+            <UpdateNotice />
+          </Sidebar>
+          <AllTasks.Provider value={state.tasks}>
+            <SelectThread.Provider value={selectThread}>
+              <main id="main" tabIndex={-1}>
+                {configError && <ConfigError error={configError} />}
+                {task?.archived && (
+                  <ArchivedNotice restore={() => void changeArchive(task.id, false)} />
+                )}
+                {error && (
+                  <ErrorBanner error={error} reconnect={reconnect} dismiss={() => setError(null)} />
+                )}
+                {!loaded && (
+                  <div className="empty">
+                    <LoaderCircle className="spin" size={22} />
+                    <p>Opening your workspace…</p>
+                  </div>
+                )}
+                {loaded && (
+                  <>
+                    {threads.map((item) => (
+                      <ThreadWorkspace
+                        key={item.id}
+                        task={item}
+                        active={item.id === selected}
+                        update={update}
+                        mode={navMode}
+                        setMode={setNavMode}
+                        shortcuts={shortcuts}
+                        openRequest={fileRequest?.taskId === item.id ? fileRequest : undefined}
+                      />
+                    ))}
+                    {!visibleTasks.length && <Welcome archived={showArchived} />}
+                  </>
+                )}
+              </main>
+            </SelectThread.Provider>
+          </AllTasks.Provider>
+        </div>
+        <StatusBar mode={navMode} task={task} />
       </div>
       {newTaskOpen && (
         <NewTask

@@ -1,21 +1,15 @@
 import type { CSSProperties } from "react";
 import type { Region } from "../../lib/layout";
 
-/** Places a pane's frame, or with `body` its widget area under the tab bar, inside the
- *  layout surface, leaving 1px gutters between panes. */
+/** Places a pane's island, or with `body` its widget area under the tab bar, inside the
+ *  layout surface, leaving a gap of twice `--pane-gap` between islands. */
 export function position({ x, y, width, height }: Region, body = false): CSSProperties {
-  if (body) {
-    return {
-      left: `calc(${x}% + 2px)`,
-      top: `calc(${y}% + var(--pane-toolbar-height) + 2px)`,
-      width: `calc(${width}% - 4px)`,
-      height: `calc(${height}% - var(--pane-toolbar-height) - 4px)`,
-    };
-  }
+  const gap = "var(--pane-gap)";
+  const toolbar = body ? "var(--pane-toolbar-height)" : "0px";
   return {
-    left: `calc(${x}% + 1px)`,
-    top: `calc(${y}% + 1px)`,
-    width: `calc(${width}% - 2px)`,
-    height: `calc(${height}% - 2px)`,
+    left: `calc(${x}% + ${gap})`,
+    top: `calc(${y}% + ${toolbar} + ${gap})`,
+    width: `calc(${width}% - 2 * ${gap})`,
+    height: `calc(${height}% - ${toolbar} - 2 * ${gap})`,
   };
 }

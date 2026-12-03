@@ -6,18 +6,18 @@
 .diff-file > summary svg { flex-shrink: 0; color: var(--muted); }
 .diff-chevron { transition: transform 120ms ease; }
 .diff-file[open] > summary .diff-chevron { transform: rotate(90deg); }
-.diff-file-path { font-family: "IBM Plex Mono", monospace; overflow-wrap: anywhere; min-width: 0; }
+.diff-file-path { font-family: var(--mono); overflow-wrap: anywhere; min-width: 0; }
 .diff-file-status { margin-left: auto; color: var(--muted); font-size: calc(10px * var(--font-scale)); }
 .diff-file-status, .diff-stat-added, .diff-stat-removed { white-space: nowrap; }
 .diff-stat-added { color: var(--green); }
 .diff-stat-removed { color: var(--red); }
 .diff-code-scroll { overflow: auto; max-width: 100%; scrollbar-width: thin; }
-.diff-table { width: 100%; border-collapse: collapse; table-layout: fixed; font: calc(11px * var(--font-scale))/1.9 "IBM Plex Mono", monospace; }
+.diff-table { width: 100%; border-collapse: collapse; table-layout: fixed; font: calc(11px * var(--font-scale))/1.9 var(--mono); }
 .split .diff-table { min-width: 660px; }
 .unified .diff-table { min-width: 280px; }
 .diff-number-col { width: 46px; }
 .diff-sign-col { width: 22px; }
-.diff-table th { padding: 4px 10px; text-align: left; font: calc(10px * var(--font-scale))/1.8 "IBM Plex Mono", monospace; color: var(--muted); font-weight: 400; background: var(--panel); }
+.diff-table th { padding: 4px 10px; text-align: left; font: calc(10px * var(--font-scale))/1.8 var(--mono); color: var(--muted); font-weight: 400; background: var(--panel); }
 .diff-table td { padding: 0; vertical-align: top; }
 .diff-table .diff-number { text-align: right; color: var(--faint); padding: 0 10px 0 4px; user-select: none; }
 .diff-table .diff-code { padding: 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
@@ -29,7 +29,7 @@
 .diff-table .after { border-left: 1px solid var(--border); }
 .diff-table .diff-range td { padding: 7px 12px; color: var(--muted); background: color-mix(in srgb, var(--focus) 7%, var(--code)); font-size: calc(10px * var(--font-scale)); overflow-wrap: anywhere; }
 .diff-range span { float: right; margin-left: 12px; color: var(--faint); }
-.diff-no-newline { display: block; color: var(--muted); font: italic 10px/1.8 "IBM Plex Mono", monospace; }
+.diff-no-newline { display: block; color: var(--muted); font: italic 10px/1.8 var(--mono); }
 .diff-table .diff-metadata { padding: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .diff-empty { margin: 0; padding: 18px 12px; color: var(--muted); font-size: calc(12px * var(--font-scale)); }
 .diff-view-toggle { display: flex; gap: 2px; margin-left: auto; }

@@ -5,7 +5,7 @@
   max-width: 820px;
   margin: 0 auto;
   padding: 4px 12px;
-  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-family: var(--mono);
   font-size: calc(12px * var(--font-scale));
   color: var(--fg);
 }

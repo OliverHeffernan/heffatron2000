@@ -9,7 +9,7 @@ fn starter_config_runs_the_dark_theme_and_every_shipped_theme_sets_every_colour(
     assert!(loaded.error.is_none(), "{:?}", loaded.error);
     let config = loaded.config.unwrap();
     assert_eq!(config.scheme, "dark");
-    assert_eq!(config.colors["bg"], "#171817");
+    assert_eq!(config.colors["bg"], "#191a1c");
     for theme in ["dark", "light", "icecold"] {
         fs::write(dir.join("init.lua"), format!("require(\"themes.{theme}\")")).unwrap();
         let config = config::load(&dir).unwrap();
@@ -20,6 +20,20 @@ fn starter_config_runs_the_dark_theme_and_every_shipped_theme_sets_every_colour(
     // An existing config is never replaced by the starter files.
     fs::write(dir.join("init.lua"), "heffatron.scheme = \"light\"").unwrap();
     assert_eq!(config::read(&dir).config.unwrap().scheme, "light");
+
+    // A built-in theme an older version wrote is updated, even with Windows newlines;
+    // one the user edited is left alone.
+    let old_dark = include_str!("../config-templates/themes/previous/dark.lua");
+    let edited_light =
+        include_str!("../config-templates/themes/previous/light.lua").replace("#faf9f5", "#123456");
+    fs::write(dir.join("themes/dark.lua"), old_dark.replace('\n', "\r\n")).unwrap();
+    fs::write(dir.join("themes/light.lua"), &edited_light).unwrap();
+    fs::write(dir.join("init.lua"), "require(\"themes.dark\")").unwrap();
+    assert_eq!(config::read(&dir).config.unwrap().colors["bg"], "#191a1c");
+    assert_eq!(
+        fs::read_to_string(dir.join("themes/light.lua")).unwrap(),
+        edited_light
+    );
 }
 
 #[test]

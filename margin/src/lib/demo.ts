@@ -677,6 +677,13 @@ export const demoApi: MarginApi = {
   writeTerminal: terminalUnavailable,
   resizeTerminal: terminalUnavailable,
   closeTerminal: terminalUnavailable,
+  addInlineTerminal: async (taskId) => {
+    const task = taskFor(taskId);
+    task.messages.push(message("terminal", ""));
+    emit(task);
+    return copy(task);
+  },
+  saveTerminalTranscript: async () => {},
   // Subscribing is harmless; opening or controlling a terminal explicitly fails.
   subscribeTerminal: async () => () => {},
   subscribe: async (listener) => {

@@ -78,9 +78,16 @@ pub struct Message {
     /// Files the user attached to this message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
+    /// For a "terminal" message, whose text is an inline terminal's transcript: how many
+    /// bytes of it the agent has already been given.
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub delivered: usize,
     /// For a "thread" message: the ID of the thread whose agent sent it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
+}
+fn is_zero_usize(value: &usize) -> bool {
+    *value == 0
 }
 impl Message {
     pub fn new(role: &str, text: &str) -> Self {
@@ -90,6 +97,7 @@ impl Message {
             text: text.into(),
             created_at: now(),
             attachments: Vec::new(),
+            delivered: 0,
             from: None,
         }
     }

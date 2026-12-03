@@ -53,8 +53,14 @@ const directions = [
 ] as const;
 
 const focusTab = (tabId?: string | null) => document.getElementById(`tab-${tabId}`)?.focus();
-const focusThread = () =>
-  document.querySelector<HTMLElement>('.sidebar [aria-current="page"]')?.focus();
+/** Focuses the selected thread, first asking the app to show a hidden Threads window. */
+const focusThread = () => {
+  if (document.querySelector<HTMLElement>(".sidebar")?.hidden) {
+    window.dispatchEvent(new Event("margin:show-threads"));
+  } else {
+    document.querySelector<HTMLElement>('.sidebar [aria-current="page"]')?.focus();
+  }
+};
 
 /** Modal keyboard navigation inside a thread: PANES, then the widget modes (CHAT,
  *  TERMINAL, ...) and PROMPT. THREADS mode is handled by the app. */

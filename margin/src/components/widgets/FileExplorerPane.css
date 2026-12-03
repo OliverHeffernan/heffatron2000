@@ -9,7 +9,7 @@
 }
 .explorer-toolbar { display: flex; gap: 6px; padding: 4px 6px; min-height: 32px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
 .explorer-toolbar button { display: inline-flex; justify-content: center; min-height: 24px; width: 26px; padding: 3px; flex-shrink: 0; }
-.explorer-current-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: calc(10px * var(--font-scale)) "IBM Plex Mono", monospace; color: var(--muted); }
+.explorer-current-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: calc(10px * var(--font-scale)) var(--mono); color: var(--muted); }
 .explorer-tree { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; }
 .explorer-entries { list-style: none; padding: 0; margin: 0; }
 .explorer-entry { display: flex; align-items: center; gap: 5px; width: 100%; min-height: 27px; padding: 3px 7px; border: 0; border-radius: 0; background: transparent; font-size: calc(11px * var(--font-scale)); text-align: left; justify-content: flex-start; }

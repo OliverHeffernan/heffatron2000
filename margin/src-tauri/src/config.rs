@@ -130,10 +130,25 @@ const TEMPLATES: [(&str, &str); 4] = [
     ),
 ];
 
+/// Earlier versions of built-in themes, replaced by the current template only while
+/// the user's copy is still exactly what an older version wrote.
+const PREVIOUS_THEMES: [(&str, &str); 2] = [
+    (
+        "themes/dark.lua",
+        include_str!("../config-templates/themes/previous/dark.lua"),
+    ),
+    (
+        "themes/light.lua",
+        include_str!("../config-templates/themes/previous/light.lua"),
+    ),
+];
+
 /// Creates the starter config when there is no init.lua, appending `extra` (such as
-/// settings carried over from an older version) to it. Existing files are never overwritten.
+/// settings carried over from an older version) to it. Files the user changed are never
+/// overwritten; unedited built-in themes are updated to their current colours.
 pub fn ensure(dir: &Path, extra: &str) -> Result<(), String> {
     if dir.join("init.lua").exists() {
+        upgrade_themes(dir);
         return Ok(());
     }
     fs::create_dir_all(dir.join("themes")).map_err(|e| e.to_string())?;
@@ -149,6 +164,20 @@ pub fn ensure(dir: &Path, extra: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn upgrade_themes(dir: &Path) {
+    for (name, previous) in PREVIOUS_THEMES {
+        let path = dir.join(name);
+        // Git checkouts and editors on Windows may have turned the newlines into CRLF.
+        let unedited =
+            fs::read_to_string(&path).is_ok_and(|body| body.replace("\r\n", "\n") == previous);
+        let current = TEMPLATES.iter().find(|(file, _)| *file == name);
+        if let (true, Some((_, body))) = (unedited, current) {
+            // Best effort: a theme that cannot be updated keeps working as it is.
+            let _ = fs::write(&path, body);
+        }
+    }
 }
 
 /// Creates the starter config if needed, then runs it.

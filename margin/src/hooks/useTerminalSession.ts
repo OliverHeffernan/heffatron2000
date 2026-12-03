@@ -18,13 +18,17 @@ function exitStatus(program: string, exitCode: number | null) {
 }
 
 /** A native terminal drawn into `host`: Neovim on `file` when given, else a shell in the
- *  thread's worktree. Returns the opening or exit status and any error. */
+ *  thread's worktree. `onActivity` runs after output or input, and with `closing` once
+ *  more before the terminal is disposed. Returns the opening or exit status and any error. */
 export function useTerminalSession(
   host: RefObject<HTMLDivElement | null>,
   taskId: string,
   file?: FileReference,
+  onActivity?: (terminal: Terminal, closing?: boolean) => void,
 ) {
   const terminalRef = useRef<Terminal | null>(null);
+  const activity = useRef(onActivity);
+  activity.current = onActivity;
   const { theme } = useTheme();
   const palette = useRef(theme.terminal);
   palette.current = theme.terminal;
@@ -51,7 +55,7 @@ export function useTerminalSession(
     const terminal = new Terminal({
       cursorBlink: true,
       fontSize: 12,
-      fontFamily: '"IBM Plex Mono", "Margin Nerd Symbols", monospace',
+      fontFamily: '"JetBrains Mono Variable", "Margin Nerd Symbols", monospace',
       theme: palette.current,
       scrollback: 5000,
     });
@@ -69,14 +73,18 @@ export function useTerminalSession(
         return;
       }
       if (event.sessionId !== session) return;
-      if (event.data.length) terminal.write(new Uint8Array(event.data));
+      if (event.data.length) {
+        terminal.write(new Uint8Array(event.data), () => activity.current?.(terminal));
+      }
       if (event.exited) {
         exited = true;
+        activity.current?.(terminal);
         setStatus(exitStatus(path ? "Neovim" : "Shell", event.exitCode));
       }
     };
     const input = terminal.onData((data) => {
       if (session && !exited) void api.writeTerminal(session, data).catch(failure);
+      activity.current?.(terminal);
     });
     const resize = () => {
       cancelAnimationFrame(frame);
@@ -123,6 +131,7 @@ export function useTerminalSession(
       // The host also reaps exited sessions, so a failed close needs no handling.
       if (session) void api.closeTerminal(session).catch(() => undefined);
       terminalRef.current = null;
+      if (session) activity.current?.(terminal, true);
       terminal.dispose();
     };
   }, [taskId, path, line]);

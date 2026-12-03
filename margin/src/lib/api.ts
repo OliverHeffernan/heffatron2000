@@ -54,6 +54,9 @@ export const desktopApi: MarginApi = {
   writeTerminal: (sessionId, data) => invoke("write_terminal", { sessionId, data }),
   resizeTerminal: (sessionId, cols, rows) => invoke("resize_terminal", { sessionId, cols, rows }),
   closeTerminal: (sessionId) => invoke("close_terminal", { sessionId }),
+  addInlineTerminal: (taskId) => invoke<Task>("add_inline_terminal", { taskId }),
+  saveTerminalTranscript: (taskId, messageId, text) =>
+    invoke("save_terminal_transcript", { taskId, messageId, text }),
   subscribeTerminal: (listener) =>
     listen<TerminalEvent>("margin://terminal", (event) => listener(event.payload)),
   subscribe: (listener) => listen<Task>("margin://task", (event) => listener(event.payload)),
