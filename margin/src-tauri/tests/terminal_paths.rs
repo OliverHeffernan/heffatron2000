@@ -34,17 +34,24 @@ fn shell_starts_in_a_canonicalized_worktree() {
     });
     // A wide terminal keeps the long folder name on one line of output.
     let id = terminals.open(&root, 400, 24, None, None).unwrap();
-    terminals.write(&id, "echo DIR=%CD%\r\nexit 3\r\n").unwrap();
+    // ConPTY asks for the cursor position (ESC[6n) and waits for the answer before it shows
+    // output; xterm.js answers in the app, so the test answers in its place, then types.
     let mut output = Vec::new();
+    let mut typed = false;
     loop {
         let event = rx
             .recv_timeout(Duration::from_secs(20))
             .unwrap_or_else(|_| {
-                panic!("timed out: {}", String::from_utf8_lossy(&output));
+                panic!("timed out: {:?}", String::from_utf8_lossy(&output));
             });
         output.extend_from_slice(&event.data);
         if event.exited {
             break;
+        }
+        if !typed && String::from_utf8_lossy(&output).contains("\u{1b}[6n") {
+            typed = true;
+            terminals.write(&id, "\u{1b}[1;1R").unwrap();
+            terminals.write(&id, "echo DIR=%CD%\r\nexit 3\r\n").unwrap();
         }
     }
     let output = String::from_utf8_lossy(&output);
