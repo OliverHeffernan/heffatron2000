@@ -25,9 +25,9 @@ fn shell_terminals_run_the_login_profile_so_path_matches_a_normal_terminal() {
         .unwrap();
     let mut output = String::new();
     loop {
-        let event = rx.recv_timeout(Duration::from_secs(10)).unwrap_or_else(|e| {
-            panic!("terminal event timed out: {e}; output: {output:?}")
-        });
+        let event = rx
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap_or_else(|e| panic!("terminal event timed out: {e}; output: {output:?}"));
         output.push_str(&String::from_utf8_lossy(&event.data));
         if event.exited {
             break;
