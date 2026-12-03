@@ -7,7 +7,7 @@
     "dev": "rsbuild dev",
     "build": "tsc -b && vite build",
     "tauri": "tauri",
-    "desktop": "tauri dev",
+    "desktop": "tauri dev --config src-tauri/tauri.dev.conf.json",
     "desktop:build": "tauri build",
     "check": "tsc -b"
   },
