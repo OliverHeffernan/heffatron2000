@@ -180,7 +180,9 @@ impl Harness for Claude {
     }
 }
 
-/// Signed in when a token, an API key, or a third-party provider supplies credentials.
+/// Signed in when a token, an API key, a Claude.ai login, or a third-party provider
+/// supplies credentials. Since 2.1.335 a Claude.ai login reports only its email,
+/// organization and subscription, without a tokenSource.
 fn account(init: &Value) -> (bool, Option<String>) {
     let account = &init["account"];
     let source = |key: &str| {
@@ -191,11 +193,14 @@ fn account(init: &Value) -> (bool, Option<String>) {
     let provider = account["apiProvider"]
         .as_str()
         .filter(|p| *p != "firstParty");
-    let signed_in =
-        source("tokenSource").is_some() || source("apiKeySource").is_some() || provider.is_some();
-    let label = ["email", "organization", "subscriptionType"]
+    let login = ["email", "organization", "subscriptionType"]
         .into_iter()
-        .find_map(source)
+        .find_map(source);
+    let signed_in = login.is_some()
+        || source("tokenSource").is_some()
+        || source("apiKeySource").is_some()
+        || provider.is_some();
+    let label = login
         .or(provider)
         .or_else(|| source("tokenSource"))
         .or_else(|| source("apiKeySource"))

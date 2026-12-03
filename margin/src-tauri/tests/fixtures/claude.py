@@ -49,7 +49,7 @@ for line in sys.stdin:
     message = json.loads(line)
     if message["type"] == "control_request" and message["request"]["subtype"] == "initialize":
         send({"type": "control_response", "response": {"subtype": "success", "request_id": message["request_id"], "response": {
-            "account": {"tokenSource": "claude.ai", "apiProvider": "firstParty", "email": "dev@example.com"},
+            "account": {"email": "dev@example.com", "organization": "Example", "subscriptionType": "Claude Max", "apiProvider": "firstParty"},
             "models": [
                 {"value": "default", "resolvedModel": "claude-opus-5-5", "displayName": "Default (recommended)", "description": "Use the default model"},
                 {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus", "description": "Opus 5.5", "supportsEffort": True, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]},
