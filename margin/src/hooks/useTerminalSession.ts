@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { WebglAddon } from "@xterm/addon-webgl";
 import { useTheme } from "../components/ConfigProvider";
 import { api, desktop } from "../lib/api";
 import type { FileReference } from "../lib/fileReferences";
@@ -55,7 +56,12 @@ export function useTerminalSession(
     const terminal = new Terminal({
       cursorBlink: true,
       fontSize: 12,
-      fontFamily: '"JetBrains Mono Variable", "Margin Nerd Symbols", monospace',
+      // FiraCode Nerd Font is used when installed; the bundled symbols cover icons otherwise.
+      fontFamily:
+        '"FiraCode Nerd Font", "FiraCode Nerd Font Mono", "Fira Code", "JetBrains Mono Variable", "Margin Nerd Symbols", monospace',
+      lineHeight: 1,
+      // Drawn box, block and powerline glyphs fill their cells, so rows meet without gaps.
+      customGlyphs: true,
       theme: palette.current,
       scrollback: 5000,
     });
@@ -99,6 +105,14 @@ export function useTerminalSession(
       await loadIconFont();
       if (!alive) return;
       terminal.open(element);
+      try {
+        const webgl = new WebglAddon();
+        // A lost context falls back to xterm's DOM renderer.
+        webgl.onContextLoss(() => webgl.dispose());
+        terminal.loadAddon(webgl);
+      } catch {
+        // No WebGL: keep the DOM renderer.
+      }
       unsubscribe = await api.subscribeTerminal(receive);
       if (!alive) {
         unsubscribe();
