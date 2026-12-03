@@ -113,14 +113,14 @@ impl Harness for Claude {
         let mut args: Vec<String> = Vec::new();
         match &config.mode {
             Mode::Coding => {
-                // Edits inside the checkout (and extra writable folders) proceed;
-                // commands and other risky tools ask the app.
+                // Auto mode: Claude Code's classifier lets routine edits, reads and
+                // commands proceed and stops risky ones; anything it escalates asks the app.
                 args.extend(
                     [
                         "--permission-prompt-tool",
                         "stdio",
                         "--permission-mode",
-                        "acceptEdits",
+                        "auto",
                         // Echoes each user message when the CLI reads it, so steering knows
                         // whether the running turn took a message in.
                         "--replay-user-messages",
