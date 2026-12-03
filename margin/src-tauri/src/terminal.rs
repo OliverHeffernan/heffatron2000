@@ -44,6 +44,22 @@ fn size(cols: u16, rows: u16) -> Result<PtySize, String> {
     })
 }
 
+/// The ordinary form of a Windows verbatim path, such as `C:\dir` for `\\?\C:\dir`,
+/// which `fs::canonicalize` returns. cmd.exe cannot start in a verbatim path and falls
+/// back to C:\Windows. Other paths are returned unchanged.
+pub fn plain_path(path: &Path) -> PathBuf {
+    let Some(text) = path.to_str() else {
+        return path.to_path_buf();
+    };
+    if let Some(share) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{share}"));
+    }
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path.to_path_buf(),
+    }
+}
+
 // Accept an explicit search path so missing-editor tests never mutate process env.
 pub fn find_nvim(path: Option<&std::ffi::OsStr>, cwd: &Path) -> Result<PathBuf, String> {
     #[cfg(target_os = "macos")]
@@ -140,7 +156,7 @@ impl Terminals {
             }
             // Never interpolate a filename into shell commands or Ex commands.
             command.arg("--");
-            command.arg(full);
+            command.arg(plain_path(&full));
             command
         } else {
             #[cfg(unix)]
@@ -153,7 +169,7 @@ impl Terminals {
         if path.is_none() {
             command.arg("-i");
         }
-        command.cwd(root);
+        command.cwd(plain_path(root));
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
         let mut state = self.state.lock().unwrap();
