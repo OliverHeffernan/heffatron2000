@@ -1550,3 +1550,36 @@ async fn agents_start_sub_threads_in_their_own_worktrees_and_see_their_results()
     assert!(text(&child_turn).starts_with("You are a sub-thread"));
     assert!(!text(&turns[0]).contains("You are a sub-thread"));
 }
+
+/// Nerd Font icons, Powerline glyphs and emoji are four-byte or private-use characters;
+/// a restored inline terminal must get every one back exactly, even when trimmed.
+#[test]
+fn inline_terminal_transcripts_keep_every_unicode_character_across_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("state");
+    let text = "\u{e0b6}\u{f0001} main \u{e0b0} 🚀 👩‍💻 é\u{301}\n$ ls\n\u{f0219} src";
+    // Long enough to be trimmed, with the cut landing inside a four-byte character.
+    let long = format!("{}\n{text}", "\u{f0001}".repeat(512 * 1024 / 4 + 1));
+    let (task_id, message, other) = {
+        let service = Service::open(data.clone(), |_| {}).unwrap();
+        let task = service.create_task("", "Icons", None).unwrap();
+        let first = service.add_inline_terminal(&task.id).unwrap();
+        let message = first.messages.last().unwrap().id.clone();
+        let second = service.add_inline_terminal(&task.id).unwrap();
+        let other = second.messages.last().unwrap().id.clone();
+        service
+            .save_terminal_transcript(&task.id, &message, text.into())
+            .unwrap();
+        service
+            .save_terminal_transcript(&task.id, &other, long.clone())
+            .unwrap();
+        (task.id, message, other)
+    };
+    let service = Service::open(data, |_| {}).unwrap();
+    let task = service.task(&task_id).unwrap();
+    let saved = |id: &str| task.messages.iter().find(|m| m.id == id).unwrap().text.clone();
+    assert_eq!(saved(&message), text);
+    let trimmed = saved(&other);
+    assert!(trimmed.ends_with(text), "{:?}", &trimmed[trimmed.len() - 80..]);
+    assert!(!trimmed.contains('\u{fffd}'));
+}

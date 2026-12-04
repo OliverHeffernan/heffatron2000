@@ -4,7 +4,6 @@ import { useTerminalSession } from "../../hooks/useTerminalSession";
 import { api } from "../../lib/api";
 import type { Message } from "../../lib/types";
 import "@xterm/xterm/css/xterm.css";
-import "../widgets/TerminalPane.css";
 
 const SAVE_EVERY_MS = 1000;
 

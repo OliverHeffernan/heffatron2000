@@ -1,9 +1,23 @@
+/* Locally bundled Nerd Fonts v3.4.0 symbols-only, single-cell Mono variant, for terminal
+   icons. Loaded globally so a saved inline terminal transcript shows them too, not only a live
+   xterm. Latin text continues to use the monospace stack. See assets/terminal/README.md. */
+@font-face {
+  font-family: "Margin Nerd Symbols";
+  src: url("./assets/terminal/SymbolsNerdFontMono-Regular.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+}
 :root {
   /* Scales every font size in the app. */
   --font-scale: 1.1;
   /* JetBrains IDEs ship Inter for the interface and JetBrains Mono for code. */
   --sans: "Inter Variable", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "Cascadia Code", Consolas, monospace;
+  /* Terminal text: Nerd Font icons, Powerline glyphs and other private-use characters come
+     from a Nerd Font when installed, else the bundled symbols. Keep in step with the xterm
+     fontFamily in hooks/useTerminalSession.ts. */
+  --terminal-mono: "FiraCode Nerd Font", "FiraCode Nerd Font Mono", "Fira Code", "JetBrains Mono Variable", "Margin Nerd Symbols", monospace;
   font-family: var(--sans);
   font-size: calc(13px * var(--font-scale));
   line-height: 1.5;
@@ -1341,7 +1355,7 @@ kbd { display: inline-block; padding: 1px 5px; border: 1px solid var(--border); 
 .inline-terminal-note { font-weight: 400; color: var(--faint); }
 .inline-terminal-host { height: 260px; min-height: 120px; max-height: 70dvh; padding: 6px 8px; resize: vertical; overflow: hidden; }
 .inline-terminal-host .xterm { height: 100%; }
-.inline-terminal-transcript { margin: 0; max-height: 260px; overflow: auto; padding: 8px 10px; font: calc(11px * var(--font-scale)) / 1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.inline-terminal-transcript { margin: 0; max-height: 260px; overflow: auto; padding: 8px 10px; font: calc(11px * var(--font-scale)) / 1.45 var(--terminal-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .inline-terminal-closed { margin: 0; padding: 10px; color: var(--muted); }
 
 /* ── Islands, after IntelliJ IDEA's default theme ──────────────────────────────────────
