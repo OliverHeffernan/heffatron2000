@@ -199,6 +199,14 @@ fn set_task_model(
     service.set_task_model(&task_id, model)
 }
 #[tauri::command]
+async fn provide_secrets(
+    service: State<'_, Arc<Service>>,
+    task_id: String,
+    values: std::collections::HashMap<String, String>,
+) -> Result<(), String> {
+    service.provide_secrets(&task_id, values)
+}
+#[tauri::command]
 fn capture_diff(service: State<'_, Arc<Service>>, task_id: String) -> Result<(), String> {
     service.capture_diff(&task_id)
 }
@@ -428,7 +436,7 @@ fn main() {
             app.manage(Terminals::new(move |event| { let _ = handle.emit("margin://terminal", event); }));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, load_config, set_task_archived, rename_task, reveal_worktree, open_worktree_terminal, project_icons, pick_project_icon, reset_project_icon, thread_details, list_harnesses, list_models, pick_project, create_task, list_project_branches, send_message, steer_message, set_task_model, capture_diff, interrupt, approve, refresh_task, list_files, list_branches, compare_branch, add_inline_terminal, save_terminal_transcript, open_terminal, write_terminal, resize_terminal, close_terminal, take_cli_requests, update::check_for_update, update::install_update])
+        .invoke_handler(tauri::generate_handler![get_state, load_config, set_task_archived, rename_task, reveal_worktree, open_worktree_terminal, project_icons, pick_project_icon, reset_project_icon, thread_details, list_harnesses, list_models, pick_project, create_task, list_project_branches, send_message, steer_message, provide_secrets, set_task_model, capture_diff, interrupt, approve, refresh_task, list_files, list_branches, compare_branch, add_inline_terminal, save_terminal_transcript, open_terminal, write_terminal, resize_terminal, close_terminal, take_cli_requests, update::check_for_update, update::install_update])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let service = window.state::<Arc<Service>>();

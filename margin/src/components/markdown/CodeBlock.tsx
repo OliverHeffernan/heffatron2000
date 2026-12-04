@@ -15,5 +15,7 @@ export function CodeBlock({ children }: { children?: ReactNode }) {
   }
   // The app starts these; each one is shown as its own sub-thread row instead.
   if (artifacts && language === "language-sub-threads") return null;
+  // Answered with the secret form below the conversation, never in the chat.
+  if (artifacts && language === "language-request-secret") return null;
   return <pre>{children}</pre>;
 }

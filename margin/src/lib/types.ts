@@ -196,6 +196,8 @@ export interface MarginApi {
   resetProjectIcon(repoPath: string): Promise<void>;
   threadDetails(taskId: string): Promise<ThreadDetails>;
   sendMessage(taskId: string, text: string, attachments?: NewAttachment[]): Promise<void>;
+  /** Saves the secrets the latest reply asked for and starts a turn with their file paths. */
+  provideSecrets(taskId: string, values: Record<string, string>): Promise<void>;
   /** Adds a message to the thread's running turn, which reads it as soon as it can. */
   steerMessage(taskId: string, text: string, attachments?: NewAttachment[]): Promise<void>;
   /** Chooses the model for the thread's next turns; null uses the CLI default. */

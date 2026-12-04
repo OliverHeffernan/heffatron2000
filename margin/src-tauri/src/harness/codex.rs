@@ -314,12 +314,81 @@ struct EffortOption {
     reasoning_effort: String,
 }
 
+/// The permission profile every thread runs under. Codex's sandbox enforces it for
+/// every command, so only a command the user approves to run outside the sandbox escapes it.
+const PROFILE: &str = "heffatron2000";
+/// Env files the sandbox keeps unreadable and unwritable anywhere under a root.
+const ENV_FILES: [&str; 3] = ["**/.env", "**/.env.*", "**/*.env"];
+/// Package registries commands may download from without asking, through Codex's
+/// network proxy. Every other host is refused, including Git remotes, so pushing
+/// and other network access still ask.
+const REGISTRIES: [&str; 14] = [
+    "registry.npmjs.org",
+    "registry.yarnpkg.com",
+    "pypi.org",
+    "files.pythonhosted.org",
+    "crates.io",
+    "index.crates.io",
+    "static.crates.io",
+    "proxy.golang.org",
+    "sum.golang.org",
+    "rubygems.org",
+    "repo.maven.apache.org",
+    "codeload.github.com",
+    "objects.githubusercontent.com",
+    "raw.githubusercontent.com",
+];
+
+/// Codex config that selects [`PROFILE`]: the `:workspace` profile plus the extra
+/// writable folders and the checkout's Git folder, downloads from package registries,
+/// and no access to env files in the checkout or the other folders the session protects.
+fn permissions(config: &SessionConfig) -> Value {
+    let deny: serde_json::Map<String, Value> = ENV_FILES
+        .iter()
+        .map(|glob| (glob.to_string(), json!("deny")))
+        .collect();
+    let mut filesystem = serde_json::Map::new();
+    // Linux and Windows list matching files when each command starts; macOS matches patterns.
+    filesystem.insert("glob_scan_max_depth".into(), json!(8));
+    filesystem.insert(":workspace_roots".into(), Value::Object(deny.clone()));
+    for dir in config.writable {
+        filesystem.insert(dir.to_string_lossy().into(), json!("write"));
+    }
+    for dir in config.protected {
+        filesystem.insert(dir.to_string_lossy().into(), Value::Object(deny.clone()));
+    }
+    // Commits and branches without asking. `:workspace` keeps .git read-only so that
+    // nothing can plant a hook or config that later runs outside the sandbox; those stay so.
+    for git in config.git {
+        // Codex protects a worktree's own Git folder by name, so it needs its own rule.
+        filesystem.insert(git.to_string_lossy().into(), json!("write"));
+        for name in ["hooks", "config"] {
+            // A rule needs an existing path: the Linux sandbox refuses missing ones.
+            let path = git.join(name);
+            if path.exists() {
+                filesystem.insert(path.to_string_lossy().into(), json!("read"));
+            }
+        }
+    }
+    let domains: serde_json::Map<String, Value> = REGISTRIES
+        .iter()
+        .map(|host| (host.to_string(), json!("allow")))
+        .collect();
+    json!({
+        "default_permissions": PROFILE,
+        "features": {"network_proxy": true},
+        "permissions": {PROFILE: {
+            "extends": ":workspace",
+            "filesystem": filesystem,
+            "network": {"enabled": true, "domains": domains},
+        }},
+    })
+}
+
 struct CodexSession {
     client: Arc<Client>,
     thread: String,
     cwd: String,
-    /// The checkout and any extra folders coding turns may write.
-    writable: Vec<String>,
     model: Option<String>,
     effort: Option<String>,
     turn: Mutex<Option<String>>,
@@ -341,31 +410,28 @@ impl CodexSession {
             return Err(NOT_SIGNED_IN.into());
         }
         let cwd = cwd.to_string_lossy().to_string();
-        let mut writable = vec![cwd.clone()];
-        writable.extend(
-            config
-                .writable
-                .iter()
-                .map(|p| p.to_string_lossy().to_string()),
-        );
-        let (sandbox, approval) = ("workspace-write", "on-request");
-        let thread = if let Some(thread) = config.resume {
-            client.request("thread/resume", json!({"threadId":thread,"cwd":cwd,"model":config.model,"sandbox":sandbox,"approvalPolicy":approval})).await?;
-            thread.to_string()
+        // No "sandbox" here: Codex ignores a permission profile when one is set.
+        let mut params = json!({"cwd":cwd,"approvalPolicy":"on-request","model":config.model,"config":permissions(&config)});
+        let (thread, response) = if let Some(thread) = config.resume {
+            params["threadId"] = thread.into();
+            let response = client.request("thread/resume", params).await?;
+            (thread.to_string(), response)
         } else {
-            let params =
-                json!({"cwd":cwd,"sandbox":sandbox,"approvalPolicy":approval,"model":config.model});
             let response = client.request("thread/start", params).await?;
-            response["thread"]["id"]
+            let thread = response["thread"]["id"]
                 .as_str()
                 .ok_or("Codex did not return a thread ID")?
-                .to_string()
+                .to_string();
+            (thread, response)
         };
+        // Fail closed: without the profile, env files would be readable.
+        if response["activePermissionProfile"]["id"] != PROFILE {
+            return Err("Codex did not apply heffatron2000's sandbox profile, which keeps .env files unreadable, so the turn was not started. Check that no managed Codex requirements restrict permission profiles.".into());
+        }
         Ok(Self {
             client,
             thread,
             cwd,
-            writable,
             model: config.model.map(String::from),
             effort: config.effort.map(String::from),
             turn: Mutex::new(None),
@@ -388,7 +454,6 @@ impl Session for CodexSession {
             "model": self.model,
             "effort": self.effort,
             "approvalPolicy": "on-request",
-            "sandboxPolicy": {"type":"workspaceWrite","writableRoots":self.writable,"networkAccess":false},
         });
         self.final_text.lock().await.clear();
         let response = self.client.request("turn/start", params).await?;

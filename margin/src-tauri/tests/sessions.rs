@@ -168,9 +168,19 @@ async fn project_free_threads_keep_private_files_and_resume_chat_without_saved_d
         .iter()
         .find(|r| r["method"] == "turn/start")
         .unwrap();
+    // Every thread runs under heffatron2000's profile, which denies env files in the checkout.
+    let thread = requests
+        .iter()
+        .find(|r| r["method"] == "thread/start")
+        .unwrap();
+    let config = &thread["params"]["config"];
+    assert!(thread["params"].get("sandbox").is_none());
+    assert_eq!(config["default_permissions"], "heffatron2000");
+    let profile = &config["permissions"]["heffatron2000"];
+    assert_eq!(profile["extends"], ":workspace");
     assert_eq!(
-        turn["params"]["sandboxPolicy"]["writableRoots"],
-        serde_json::json!([task.worktree_path])
+        profile["filesystem"][":workspace_roots"],
+        serde_json::json!({"**/.env": "deny", "**/.env.*": "deny", "**/*.env": "deny"})
     );
     let context = turn_context(turn);
     assert_eq!(context["projectAttached"], false);
@@ -469,15 +479,18 @@ async fn attachments_are_saved_outside_the_checkout_and_sent_to_the_agent() {
     assert_eq!(input[2]["type"], "localImage");
     assert_eq!(input[2]["path"], sent.attachments[0].path.as_str());
     assert_eq!(input[3]["text"], "What do these show?");
-    let roots = turn["params"]["sandboxPolicy"]["writableRoots"]
-        .as_array()
+    let thread = fs::read_to_string(root.join("protocol.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|request| request["method"] == "thread/start")
         .unwrap();
+    let filesystem = &thread["params"]["config"]["permissions"]["heffatron2000"]["filesystem"];
     let readable = data.join("attachments").join(&task.id);
-    assert!(
-        roots
-            .iter()
-            .any(|r| r == readable.to_string_lossy().as_ref()),
-        "{roots:?}"
+    assert_eq!(
+        filesystem[readable.to_string_lossy().as_ref()],
+        "write",
+        "{filesystem}"
     );
 }
 
@@ -939,11 +952,41 @@ async fn local_sessions_preserve_revisions_approvals_evidence_and_restart_histor
         assert_eq!(ready.status, "idle", "{:?}", ready.error);
     }
     let requests = assert_protocol_model(root, &restored.task(&task.id).unwrap());
+    // Started and resumed sessions also deny env files left in the project's own checkout.
+    let project = fs::canonicalize(&repo).unwrap();
+    let sessions: Vec<_> = requests
+        .iter()
+        .filter(|r| r["method"] == "thread/start" || r["method"] == "thread/resume")
+        .collect();
+    assert!(sessions.iter().any(|r| r["method"] == "thread/resume"));
+    for request in sessions {
+        let filesystem = &request["params"]["config"]["permissions"]["heffatron2000"]["filesystem"];
+        assert_eq!(
+            filesystem[project.to_string_lossy().as_ref()]["**/.env"],
+            "deny",
+            "{filesystem}"
+        );
+        // Commits write the project's .git without asking; its hooks and config stay read-only.
+        let git = project.join(".git");
+        assert_eq!(filesystem[git.to_string_lossy().as_ref()], "write");
+        assert_eq!(
+            filesystem[git.join("hooks").to_string_lossy().as_ref()],
+            "read"
+        );
+        assert_eq!(
+            filesystem[git.join("config").to_string_lossy().as_ref()],
+            "read"
+        );
+        let config = &request["params"]["config"];
+        assert_eq!(config["features"]["network_proxy"], true);
+        let network = &config["permissions"]["heffatron2000"]["network"];
+        assert_eq!(network["enabled"], true);
+        assert_eq!(network["domains"]["registry.npmjs.org"], "allow");
+        assert!(network["domains"].get("github.com").is_none());
+    }
     let coding: Vec<_> = requests
         .iter()
-        .filter(|r| {
-            r["method"] == "turn/start" && r["params"]["sandboxPolicy"]["type"] == "workspaceWrite"
-        })
+        .filter(|r| r["method"] == "turn/start" && r["params"].get("sandboxPolicy").is_none())
         .collect();
     assert_eq!(coding.len(), 3);
     assert!(coding[0]["params"]["input"][0]["text"]
@@ -954,7 +997,6 @@ async fn local_sessions_preserve_revisions_approvals_evidence_and_restart_histor
         // Saved diffs stay in the app; they are not sent to the agent.
         assert!(turn_context(request).get("latestSnapshot").is_none());
         assert_eq!(request["params"]["approvalPolicy"], "on-request");
-        assert_eq!(request["params"]["sandboxPolicy"]["networkAccess"], false);
     }
     for (request, prompt) in coding.iter().zip([
         "Update the policy",
@@ -980,7 +1022,7 @@ async fn local_sessions_preserve_revisions_approvals_evidence_and_restart_histor
     assert!(requests.iter().any(|r| r["method"] == "thread/resume"));
     assert!(requests.iter().all(|r| r["method"] != "turn/start"
         || (r["params"].get("outputSchema").is_none()
-            && r["params"]["sandboxPolicy"]["type"] == "workspaceWrite")));
+            && r["params"].get("sandboxPolicy").is_none())));
     assert_protocol_model(root, &restored.task(&second.id).unwrap());
     restored
         .start(
@@ -1442,7 +1484,7 @@ async fn agents_start_sub_threads_in_their_own_worktrees_and_see_their_results()
         .filter(|r| {
             r["method"] == "turn/start"
                 && r["cwd"] == parent.worktree_path
-                && r["params"]["sandboxPolicy"]["type"] == "workspaceWrite"
+                && r["params"].get("sandboxPolicy").is_none()
         })
         .collect();
     let first = turn_context(&turns[0]);

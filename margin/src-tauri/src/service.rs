@@ -300,9 +300,9 @@ impl Service {
             }
             task.archived = archived;
             store.save(&task)?;
+            (self.emit)(task.clone());
             task
         };
-        (self.emit)(task.clone());
         Ok(task)
     }
     /// Whether the thread made its own worktree and branch, rather than working in
@@ -502,9 +502,11 @@ impl Service {
                 task.status_since = Some(now());
             }
             store.save(&task)?;
+            // Emitted under the lock, so the app gets a thread's saves in order and an
+            // older copy, such as one from a streaming turn, never replaces a newer one.
+            (self.emit)(task.clone());
             task
         };
-        (self.emit)(task.clone());
         Ok(task)
     }
     pub fn create_task(
@@ -740,6 +742,57 @@ impl Service {
         });
         Ok(())
     }
+    /// Saves the secrets the thread's latest answer asked for, each in its own
+    /// private file, and starts a turn that tells the agent the files' paths.
+    /// The values never enter the thread's history or the agent's input.
+    pub fn provide_secrets(
+        self: &Arc<Self>,
+        task_id: &str,
+        values: HashMap<String, String>,
+    ) -> Result<(), String> {
+        let task = self.task(task_id)?;
+        // Only an answer the user has not replied to yet can still ask.
+        let answer = task
+            .messages
+            .iter()
+            .rev()
+            .take_while(|m| m.role != "user" && m.role != "thread")
+            .find(|m| m.role == "assistant")
+            .ok_or("This thread is not waiting for secrets.")?;
+        let requests = match prompts::secret_requests(&answer.text) {
+            Some(Ok(requests)) => requests,
+            _ => return Err("This thread is not waiting for secrets.".into()),
+        };
+        if values.len() != requests.len() {
+            return Err("Enter every secret the agent asked for.".into());
+        }
+        if self.active.lock().unwrap().contains_key(task_id) {
+            return Err("Wait for the current turn to finish before entering secrets.".into());
+        }
+        let folder = self.data_dir.join("secrets").join(task_id);
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(&folder).map_err(|e| e.to_string())?;
+        let mut saved = Vec::new();
+        for request in &requests {
+            let value = values
+                .get(&request.name)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| format!("Enter a value for {}.", request.name))?;
+            if value.len() > 64 * 1024 {
+                return Err(format!("{} is longer than 64 KB.", request.name));
+            }
+            let path = folder.join(&request.name);
+            crate::cli::ipc::write_private(&path, value.as_bytes())?;
+            saved.push((request.name.clone(), path));
+        }
+        self.start(
+            task_id,
+            Action::Code(prompts::secrets_provided(&saved), Vec::new()),
+        )
+    }
     fn attachments_dir(&self, task_id: &str) -> PathBuf {
         self.data_dir.join("attachments").join(task_id)
     }
@@ -816,11 +869,32 @@ impl Service {
         if attachments.is_dir() {
             writable.push(attachments);
         }
+        // The project's .git, and for a worktree also its own folder inside it.
+        let mut git: Vec<PathBuf> = Vec::new();
+        if !task.repo_path.is_empty() {
+            for which in ["--git-common-dir", "--git-dir"] {
+                let dir = git::text(&checkout, &["rev-parse", "--path-format=absolute", which])
+                    .ok()
+                    .and_then(|dir| fs::canonicalize(dir).ok());
+                if let Some(dir) = dir.filter(|dir| !git.contains(dir)) {
+                    git.push(dir);
+                }
+            }
+        }
+        // A worktree leaves untracked .env files behind in the project's own checkout.
+        let protected: Vec<PathBuf> = (!task.repo_path.is_empty())
+            .then(|| fs::canonicalize(&task.repo_path).ok())
+            .flatten()
+            .filter(|project| *project != checkout)
+            .into_iter()
+            .collect();
         let config = SessionConfig {
             model: task.model.as_deref(),
             effort: task.effort.as_deref(),
             resume,
             writable: &writable,
+            protected: &protected,
+            git: &git,
         };
         let session = harness.start(&executable, &checkout, config).await?;
         *runtime.session.lock().await = Some(session.clone());
@@ -877,6 +951,9 @@ impl Service {
         }
         if let Some(requests) = prompts::message_requests(&answer) {
             self.send_messages(&task, requests, hops, runtime);
+        }
+        if let Some(Err(error)) = prompts::secret_requests(&answer) {
+            self.note(task_id, &format!("No secrets were requested: {error}"));
         }
         // A sub-thread's work is inspected by its parent, not with a saved diff of its own.
         if task.repo_path.is_empty() || task.parent_id.is_some() {
@@ -1024,7 +1101,7 @@ impl Service {
         if delivery.hops > prompts::HOP_LIMIT {
             return Err(format!("it would be message {} in a chain of messages between threads, and heffatron2000 stops such chains after {} hops from the user's last message so threads cannot keep each other running in a loop.", delivery.hops, prompts::HOP_LIMIT));
         }
-        let task = {
+        {
             let store = self.store.lock().unwrap();
             let mut task = store
                 .task(to)
@@ -1037,9 +1114,8 @@ impl Service {
             }
             task.automatic_messages += 1;
             store.save(&task)?;
-            task
-        };
-        (self.emit)(task);
+            (self.emit)(task);
+        }
         self.inbox
             .lock()
             .unwrap()

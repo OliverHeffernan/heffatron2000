@@ -25,6 +25,12 @@ pub struct SessionConfig<'a> {
     pub resume: Option<&'a str>,
     /// Folders outside the checkout that coding turns may also edit, such as the app's config.
     pub writable: &'a [PathBuf],
+    /// Folders outside the checkout whose env files (.env, .env.*, *.env) the agent must
+    /// not read, such as the project a worktree was made from.
+    pub protected: &'a [PathBuf],
+    /// The checkout's Git folders, which commits and branches write: its shared one and,
+    /// for a worktree, its own one inside it.
+    pub git: &'a [PathBuf],
 }
 
 /// One part of a turn's input.

@@ -1,5 +1,6 @@
 #![cfg(unix)]
-//! Messages between threads: sub-thread results, questions, steering and loop guards.
+//! Messages between threads: sub-thread results, questions, steering and loop guards;
+//! and the secrets a turn asks the user for.
 use margin_core::{
     model::{Settings, Task},
     service::{Action, Service},
@@ -314,5 +315,91 @@ async fn a_thread_takes_a_bounded_number_of_messages_until_the_user_writes_to_it
         t.status == "idle" && received(t).len() == 40
     })
     .await;
+    service.shutdown().await;
+}
+
+#[tokio::test]
+async fn secrets_a_turn_asks_for_reach_the_agent_only_as_private_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = service(dir.path());
+    let task = service.create_task("", "Deploy", None).unwrap();
+    let request = serde_json::json!([{"name": "API_TOKEN", "description": "Deploy key"}]);
+    send(&service, &task.id, format!("REQUEST_SECRET {request}")).await;
+
+    let secret = "hunter2-very-secret";
+    let wrong = [("OTHER".to_string(), secret.to_string())].into();
+    let error = service.provide_secrets(&task.id, wrong).unwrap_err();
+    assert_eq!(error, "Enter a value for API_TOKEN.");
+
+    let values = [("API_TOKEN".to_string(), secret.to_string())].into();
+    service.provide_secrets(&task.id, values).unwrap();
+    let done = wait_for(&service, &task.id, |t| {
+        t.status == "idle" && answers(t).len() == 2
+    })
+    .await;
+    assert_eq!(answers(&done)[1], "Using the secret files.");
+
+    let file = dir
+        .path()
+        .join("state/secrets")
+        .join(&task.id)
+        .join("API_TOKEN");
+    assert_eq!(fs::read_to_string(&file).unwrap(), secret);
+    assert_eq!(
+        fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    // The agent is told where the file is, and nothing it was sent holds the value.
+    let told = &done
+        .messages
+        .iter()
+        .rfind(|m| m.role == "user")
+        .unwrap()
+        .text;
+    assert!(told.contains(&file.display().to_string()), "{told}");
+    let protocol = fs::read_to_string(dir.path().join("protocol.jsonl")).unwrap();
+    assert!(protocol.contains("API_TOKEN") && !protocol.contains(secret));
+    assert!(!serde_json::to_string(&done).unwrap().contains(secret));
+
+    // Once answered, the request is closed.
+    let again = [("API_TOKEN".to_string(), "x".to_string())].into();
+    assert!(service.provide_secrets(&task.id, again).is_err());
+
+    send(
+        &service,
+        &task.id,
+        "REQUEST_SECRET [{\"name\": \"1BAD\", \"description\": \"x\"}]".into(),
+    )
+    .await;
+    let last = notes(&service.task(&task.id).unwrap())
+        .into_iter()
+        .last()
+        .unwrap()
+        .to_string();
+    assert!(
+        last.starts_with("No secrets were requested: \"1BAD\" is not a valid"),
+        "{last}"
+    );
+    service.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_codex_thread_without_the_env_denying_profile_does_not_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = service(dir.path());
+    let task = service.create_task("", "Unprotected", None).unwrap();
+    // The fixture then answers like a Codex whose managed config overrides the profile.
+    fs::write(Path::new(&task.worktree_path).join("IGNORE_PROFILE"), "").unwrap();
+    let done = send(&service, &task.id, "QUICK hello".into()).await;
+    assert_eq!(done.status, "error");
+    assert!(
+        done.error
+            .as_deref()
+            .unwrap()
+            .contains("keeps .env files unreadable"),
+        "{:?}",
+        done.error
+    );
+    assert!(answers(&done).is_empty());
     service.shutdown().await;
 }

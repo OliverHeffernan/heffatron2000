@@ -83,7 +83,7 @@ const demoHarnessName = (harness: string) =>
   demoHarnesses.find((item) => item.id === harness)?.name ?? harness;
 
 export type DemoExample =
-  "finished" | "artifacts" | "threads" | "subthreads" | "failed" | "stale" | "approval" | "empty";
+  "finished" | "artifacts" | "secrets" | "threads" | "subthreads" | "failed" | "stale" | "approval" | "empty";
 const now = () => new Date().toISOString();
 let sequence = 0;
 const id = () => `demo-${++sequence}`;
@@ -175,6 +175,24 @@ td:last-child{color:var(--accent)}tr:last-child td:last-child{color:#efbc98}
 <tr><td>POST / PUT / DELETE</td><td>Any status</td><td>Do not replay</td></tr></tbody></table>
 </main>
 \`\`\`\n\nUse **Source** to inspect the HTML. The preview cannot run scripts, load external resources, or access your files.`,
+      ),
+    ];
+    return [task];
+  }
+  if (kind === "secrets") {
+    const task = example("finished")[0];
+    task.messages = [
+      message("user", "Deploy the preview build to Vercel."),
+      message(
+        "assistant",
+        "**Illustrative request.** I need a Vercel token to deploy. Enter it below; I will only see the path of the file it is saved in.\n\n```request-secret\n" +
+          JSON.stringify([
+            {
+              name: "VERCEL_TOKEN",
+              description: "Create one at vercel.com/account/tokens with access to this project.",
+            },
+          ]) +
+          "\n```",
       ),
     ];
     return [task];
@@ -632,6 +650,20 @@ export const demoApi: MarginApi = {
     pending.delete(task.id);
     task.status = "interrupted";
     emit(task);
+  },
+  provideSecrets: async (taskId, values) => {
+    const task = taskFor(taskId);
+    const names = Object.keys(values);
+    task.messages.push(
+      message(
+        "user",
+        `I entered the secrets you asked for: ${names.join(", ")}. (Browser demo: nothing was saved.)`,
+      ),
+    );
+    task.status = "running";
+    void later(task, () =>
+      task.messages.push(message("assistant", "Simulated response: the demo never uses secrets.")),
+    );
   },
   approve: async (taskId, approvalId, decision) => {
     const task = taskFor(taskId);

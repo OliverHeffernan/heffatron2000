@@ -278,7 +278,7 @@ pub fn call(data_dir: &Path, request: &Request) -> Option<Result<Value, String>>
 }
 
 /// Atomically replaces `path` with a file only the current user can read.
-fn write_private(path: &Path, body: &[u8]) -> Result<(), String> {
+pub(crate) fn write_private(path: &Path, body: &[u8]) -> Result<(), String> {
     let temporary = path.with_extension("tmp");
     let _ = fs::remove_file(&temporary);
     let mut options = fs::OpenOptions::new();

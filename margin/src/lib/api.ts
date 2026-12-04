@@ -44,6 +44,7 @@ export const desktopApi: MarginApi = {
     invoke("send_message", { taskId, text, attachments }),
   steerMessage: (taskId, text, attachments = []) =>
     invoke("steer_message", { taskId, text, attachments }),
+  provideSecrets: (taskId, values) => invoke("provide_secrets", { taskId, values }),
   setTaskModel: (taskId, model) => invoke<Task>("set_task_model", { taskId, model }),
   captureDiff: (taskId) => invoke("capture_diff", { taskId }),
   interrupt: (taskId) => invoke("interrupt", { taskId }),

@@ -8,6 +8,7 @@ import { errorText, interruptible, working } from "../../lib/format";
 import { useHarnessName } from "../../lib/harnesses";
 import type { Widget } from "../../lib/layout";
 import type { ShortcutMap } from "../../lib/shortcuts";
+import { openSecretRequests } from "../../lib/secrets";
 import type { Task } from "../../lib/types";
 import { ApprovalRequest } from "./ApprovalRequest";
 import { ChatSearch } from "./ChatSearch";
@@ -15,6 +16,7 @@ import { Composer } from "./Composer";
 import { Conversation } from "./Conversation";
 import { EvidencePanel } from "./EvidencePanel";
 import { ModelPicker } from "./ModelPicker";
+import { SecretForm } from "./SecretForm";
 import { SnapshotNotices } from "./SnapshotNotices";
 import { WorkspaceFooter } from "./WorkspaceFooter";
 import { WorkspaceHeader } from "./WorkspaceHeader";
@@ -36,10 +38,14 @@ export function Workspace({ task, update, tab, openReference, shortcuts }: Works
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const snapshot = task.snapshots.at(-1);
+  const secrets = task.archived || working(task) ? [] : openSecretRequests(task);
   const busy = task.archived || working(task) || pending || task.approvals.length > 0;
   /** While the agent works on a message, a new one steers that turn instead of waiting. */
   const steering = task.status === "running";
-  const composerBlocked = busy && !(steering && !pending && !task.approvals.length);
+  /** /term opens a shell at once, even while the agent works or waits on an approval. */
+  const terminal = draft.trim() === "/term" && !task.archived;
+  const composerBlocked =
+    busy && !terminal && !(steering && !pending && !task.approvals.length);
   const chat = tab === "conversation";
   /** The chat follows new output while the reader is at its end. */
   const follow = useStickToBottom<HTMLDivElement>(chat, task.id);
@@ -69,11 +75,16 @@ export function Workspace({ task, update, tab, openReference, shortcuts }: Works
       attachments.remove(files.map((file) => file.id));
     };
     // /term opens a shell in the chat instead of messaging the agent; attachments stay.
+    // It does not wait for other actions, such as a steer the agent has not read yet.
     if (text === "/term") {
-      void run(
-        async () => update(await api.addInlineTerminal(task.id)),
-        () => setDraft((current) => (current.trim() === text ? "" : current)),
-      );
+      setError(null);
+      follow.pin();
+      setDraft((current) => (current.trim() === text ? "" : current));
+      // The thread's own update shows the terminal; the reply could be older than it.
+      api.addInlineTerminal(task.id).catch((failure) => {
+        setError(errorText(failure));
+        setDraft((current) => current || text);
+      });
       return;
     }
     const send = steering ? api.steerMessage : api.sendMessage;
@@ -118,6 +129,18 @@ export function Workspace({ task, update, tab, openReference, shortcuts }: Works
             decide={(decision) => void run(() => api.approve(task.id, approval.id, decision))}
           />
         ))}
+        {chat && secrets.length > 0 && (
+          <SecretForm
+            key={task.messages.at(-1)?.id}
+            requests={secrets}
+            agent={agent}
+            pending={pending}
+            submit={(values) => {
+              follow.pin();
+              void run(() => api.provideSecrets(task.id, values));
+            }}
+          />
+        )}
       </div>
       {chat && <ChatSearch />}
       {chat && (

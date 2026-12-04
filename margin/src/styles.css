@@ -1517,3 +1517,21 @@ button.toolbar-widget:hover:not(:disabled) { background: color-mix(in srgb, var(
 .main-toolbar.title-bar { height: 42px; padding-left: 84px; }
 /* Banners inside an island keep clear of its edges. */
 .workspace-scroll > .banner { margin: 12px 16px 0; border-radius: 8px; }
+.secret-form {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent) 6%, var(--bg));
+}
+.secret-form h3 {
+  color: var(--accent);
+}
+.secret-field {
+  display: grid;
+  gap: 4px;
+  margin: 12px 0;
+}
+.secret-field span {
+  color: var(--muted);
+}
+.secret-field input {
+  font-family: var(--mono, monospace);
+}

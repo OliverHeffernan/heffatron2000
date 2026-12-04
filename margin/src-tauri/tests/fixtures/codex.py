@@ -44,7 +44,8 @@ def send_messages(messages):
 def run(params, turn, cancelled):
     thread = params["threadId"]
     prompt = params["input"][-1]["text"]
-    coding = params["sandboxPolicy"]["type"] == "workspaceWrite"
+    # Coding turns run under the thread's permission profile, not a per-turn sandbox.
+    coding = params.get("sandboxPolicy") is None
     if coding and "SPAWN_SUB_THREADS" in prompt:
         answer = "Starting two.\n\n```sub-threads\n" + json.dumps([
             {"title": "Write notes A", "prompt": "QUICK write a.txt"},
@@ -56,6 +57,10 @@ def run(params, turn, cancelled):
         # The rest of the prompt is the block's body, as is, so tests can send invalid blocks.
         body = prompt.split("SEND_MESSAGE ", 1)[1].replace("PARENT", str(context(params)["parentThread"]))
         answer = "Sending.\n\n```send-message\n" + body + "\n```"
+    elif coding and "REQUEST_SECRET " in prompt:
+        answer = "I need a token.\n\n```request-secret\n" + prompt.split("REQUEST_SECRET ", 1)[1] + "\n```"
+    elif coding and prompt.startswith("I entered the secrets"):
+        answer = "Using the secret files."
     elif coding and "ASK_PARENT" in prompt:
         answer = send_messages([{"to": context(params)["parentThread"], "text": "ANSWER_ME: which file should I write?"}])
     elif coding and "ANSWER_ME" in prompt:
@@ -134,6 +139,10 @@ for line in sys.stdin:
         }}
     elif method in ("thread/start", "thread/resume"):
         result = {"thread": {"id": params.get("threadId", str(uuid.uuid4()))}}
+        # Like Codex, report the permission profile the thread's config selected.
+        profile = (params.get("config") or {}).get("default_permissions")
+        if profile and not Path(params["cwd"], "IGNORE_PROFILE").exists():
+            result["activePermissionProfile"] = {"id": profile, "extends": ":workspace"}
     elif method == "turn/start":
         turn = str(uuid.uuid4())
         cancelled = threading.Event()
