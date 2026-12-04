@@ -43,7 +43,12 @@ export function useThreadNavigation(options: ThreadNavigation) {
           select(next.id);
           requestAnimationFrame(focusSelectedThread);
         }
-      } else if (match("enter") && selected && (!control || target?.closest(".task-card"))) {
+      } else if (
+        match("enter") &&
+        selected &&
+        // The row itself, not the rename field that replaces its contents.
+        (!control || target?.closest("button.task-card"))
+      ) {
         event.preventDefault();
         event.stopPropagation();
         focusActiveTab();
