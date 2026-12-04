@@ -31,6 +31,7 @@ pub const COLORS: &[&str] = &[
     "syntax-number",
     "syntax-function",
     "syntax-comment",
+    "canvas",
 ];
 pub const TERMINAL: &[&str] = &[
     "background",

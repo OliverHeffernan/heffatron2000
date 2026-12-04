@@ -1349,12 +1349,10 @@ kbd { display: inline-block; padding: 1px 5px; border: 1px solid var(--border); 
    split. A main toolbar runs across the top, a tool window stripe down the side, and the
    status bar along the bottom, all on the canvas. */
 :root {
-  --canvas: color-mix(in srgb, var(--panel) 85%, var(--bg));
   --island-border: color-mix(in srgb, var(--fg) 6%, var(--bg));
   --island-radius: 10px;
 }
 :root[data-theme="light"] {
-  --canvas: color-mix(in srgb, var(--panel), var(--fg) 7%);
   --island-border: color-mix(in srgb, var(--fg) 9%, var(--bg));
 }
 html, body, .app-shell { background: var(--canvas); }
@@ -1499,7 +1497,8 @@ html, body, .app-shell { background: var(--canvas); }
    Islands are raised off a canvas darker than they are: a soft shadow below, a faint
    highlight along the top edge, and headers a shade lighter than the body. The focused
    island lifts further and glows with the accent. Everything derives from the theme's
-   colours, so custom themes get the same depth. */
+   colours, so custom themes get the same depth. heffatron.colors.canvas, when set, replaces
+   the derived --canvas through an inline style on the root (see ConfigProvider). */
 :root {
   --canvas: color-mix(in srgb, var(--bg) 78%, #000);
   --island-border: color-mix(in srgb, var(--fg) 8%, var(--bg));

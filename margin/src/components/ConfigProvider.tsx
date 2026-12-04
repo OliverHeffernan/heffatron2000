@@ -54,6 +54,8 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
     root.style.colorScheme = theme.scheme;
     for (const [key, value] of Object.entries(theme.colors))
       root.style.setProperty(`--${key}`, value);
+    // Unset, --canvas falls back to the stylesheet's value derived from --bg.
+    if (!theme.colors.canvas) root.style.removeProperty("--canvas");
     for (const [key, value] of Object.entries(theme.terminal))
       root.style.setProperty(`--terminal-${key}`, value);
   }, [theme]);
