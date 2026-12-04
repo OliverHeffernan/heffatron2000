@@ -13,7 +13,10 @@ fn starter_config_runs_the_dark_theme_and_every_shipped_theme_sets_every_colour(
     for theme in ["dark", "light", "icecold"] {
         fs::write(dir.join("init.lua"), format!("require(\"themes.{theme}\")")).unwrap();
         let config = config::load(&dir).unwrap();
-        assert_eq!(config.colors.len(), COLORS.len(), "{theme}");
+        // canvas is optional: themes leave it unset so it is derived from bg.
+        for name in COLORS.iter().filter(|name| **name != "canvas") {
+            assert!(config.colors.contains_key(*name), "{theme} {name}");
+        }
         assert_eq!(config.terminal.len(), TERMINAL.len(), "{theme}");
     }
     assert_eq!(config::load(&dir).unwrap().colors["accent"], "#77f1fc");
@@ -82,6 +85,22 @@ fn lua_drives_themes_keymaps_and_files_and_each_run_starts_fresh() {
     assert_eq!(config.scheme, "dark");
     assert_eq!(config.colors.keys().collect::<Vec<_>>(), ["fg"]);
     assert!(config.keymap.is_empty());
+}
+
+#[test]
+fn canvas_colour_is_accepted_and_optional() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    fs::write(
+        dir.join("init.lua"),
+        "heffatron.colors.canvas = \"#0B0C0D\"",
+    )
+    .unwrap();
+    let loaded = config::read(dir);
+    assert!(loaded.error.is_none(), "{:?}", loaded.error);
+    assert_eq!(loaded.config.unwrap().colors["canvas"], "#0b0c0d");
+    fs::write(dir.join("init.lua"), "heffatron.colors.bg = \"#000000\"").unwrap();
+    assert!(!config::load(dir).unwrap().colors.contains_key("canvas"));
 }
 
 #[test]

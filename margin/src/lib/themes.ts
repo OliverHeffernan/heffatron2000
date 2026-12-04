@@ -45,7 +45,8 @@ export interface Theme {
   id: string;
   name: string;
   scheme: "dark" | "light";
-  colors: Record<keyof typeof colorLabels, string>;
+  /** canvas is optional: unset, the stylesheet derives it from bg. */
+  colors: Record<keyof typeof colorLabels, string> & { canvas?: string };
   terminal: Record<keyof typeof terminalLabels, string>;
 }
 const dark: Theme = {

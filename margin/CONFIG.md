@@ -18,7 +18,7 @@ heffatron.keymap.set("terminal_back", "ctrl+g")  -- remap an action
 | | |
 |---|---|
 | `heffatron.scheme = "dark" \| "light"` | Base theme for any colour left unset. |
-| `heffatron.colors.<name> = "#rrggbb"` | `bg panel code hover fg muted faint border accent green red warning focus input-focus syntax-keyword syntax-string syntax-number syntax-function syntax-comment`. Use `heffatron.colors["input-focus"]` for hyphenated names. |
+| `heffatron.colors.<name> = "#rrggbb"` | `bg panel code hover fg muted faint border accent green red warning focus input-focus syntax-keyword syntax-string syntax-number syntax-function syntax-comment canvas`. Use `heffatron.colors["input-focus"]` for hyphenated names. |
 | `heffatron.terminal.<name> = "#rrggbb"` | `background foreground cursor selectionBackground black red green yellow blue magenta cyan white brightBlack brightRed brightGreen brightYellow brightBlue brightMagenta brightCyan brightWhite` |
 | `heffatron.keymap.set(action, key)` | Actions below. Keys are modifiers (`ctrl`, `shift`, `alt`, `meta`/`cmd`) joined with `+`, then a letter, digit, symbol (such as `/` or `?`), `space`, `enter`, `escape`, `tab` or an arrow name. Separate keys with spaces for a sequence, such as `"g g"`. |
 | `heffatron.agent = "codex" \| "claude"` | Default agent for new threads. Unset uses Codex. |
