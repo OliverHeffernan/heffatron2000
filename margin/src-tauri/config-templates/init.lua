@@ -20,7 +20,7 @@
 --
 -- Colours: bg panel code hover fg muted faint border accent green red warning
 --   focus input-focus syntax-keyword syntax-string syntax-number syntax-function
---   syntax-comment
+--   syntax-comment canvas (the window behind the panes; unset, derived from bg)
 -- Terminal: background foreground cursor selectionBackground black red green
 --   yellow blue magenta cyan white brightBlack brightRed brightGreen brightYellow
 --   brightBlue brightMagenta brightCyan brightWhite
