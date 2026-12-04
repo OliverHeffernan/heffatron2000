@@ -1,6 +1,6 @@
 #![cfg(unix)]
 use margin_core::{
-    cli::ipc::{call, Request, Server},
+    cli::ipc::{call, Request, Server, UiRequest},
     git,
     model::Settings,
     service::Service,
@@ -13,7 +13,7 @@ use std::{
 };
 
 #[tokio::test(flavor = "multi_thread")]
-async fn ht2_starts_tasks_without_the_window_and_forwards_popup_requests() {
+async fn ht2_turns_terminals_into_chats_in_their_folder() {
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path();
     let peer = root.join("codex.py");
@@ -41,7 +41,7 @@ async fn ht2_starts_tasks_without_the_window_and_forwards_popup_requests() {
             model: None,
         })
         .unwrap();
-    let window: Arc<Mutex<Vec<Request>>> = Arc::default();
+    let window: Arc<Mutex<Vec<UiRequest>>> = Arc::default();
     let server = Server::bind(&data).await.unwrap();
     let seen = window.clone();
     tokio::spawn(server.run(service.clone(), move |request| {
@@ -52,16 +52,16 @@ async fn ht2_starts_tasks_without_the_window_and_forwards_popup_requests() {
         tokio::task::spawn_blocking(move || call(&data, &request))
     };
 
-    // A prompt from a subfolder starts a task in the current checkout, as ht2 sends
-    // by default, without showing the window.
-    let current = git::text(&repo, &["symbolic-ref", "-q", "HEAD"]).unwrap();
-    let start = Request::Start {
-        project: repo.join("src").to_string_lossy().into(),
+    // A prompt from a subfolder of an app terminal starts a chat in the current
+    // checkout, and asks the window to put it in that terminal's tab.
+    let start = Request::Chat {
+        folder: repo.join("src").to_string_lossy().into(),
         prompt: "Fix the flaky login test\nIt fails one run in five.".into(),
         model: None,
         agent: None,
-        branch: Some(current),
-        reuse: true,
+        branch: None,
+        new_worktree: false,
+        terminal: Some("terminal-1".into()),
     };
     let reply = ask(start).await.unwrap().unwrap().unwrap();
     let id = reply["id"].as_str().unwrap().to_owned();
@@ -77,10 +77,11 @@ async fn ht2_starts_tasks_without_the_window_and_forwards_popup_requests() {
     })
     .await
     .unwrap();
-    assert_eq!(
-        task.repo_path,
-        fs::canonicalize(&repo).unwrap().to_string_lossy()
-    );
+    let canonical_repo = fs::canonicalize(&repo)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(task.repo_path, canonical_repo);
     assert_eq!(task.worktree_path, task.repo_path);
     assert_eq!(
         task.messages
@@ -90,16 +91,24 @@ async fn ht2_starts_tasks_without_the_window_and_forwards_popup_requests() {
             .text,
         "Fix the flaky login test\nIt fails one run in five."
     );
-    assert!(window.lock().unwrap().is_empty());
+    assert_eq!(
+        window.lock().unwrap().drain(..).collect::<Vec<_>>(),
+        vec![UiRequest::ShowChat {
+            task_id: id.clone(),
+            folder: canonical_repo.clone(),
+            terminal: Some("terminal-1".into()),
+        }]
+    );
 
     // An unknown branch is refused before anything is created.
-    let error = ask(Request::Start {
-        project: repo.to_string_lossy().into(),
+    let error = ask(Request::Chat {
+        folder: repo.to_string_lossy().into(),
         prompt: "Another".into(),
         model: None,
         agent: None,
         branch: Some("does-not-exist".into()),
-        reuse: false,
+        new_worktree: false,
+        terminal: None,
     })
     .await
     .unwrap()
@@ -107,26 +116,65 @@ async fn ht2_starts_tasks_without_the_window_and_forwards_popup_requests() {
     .unwrap_err();
     assert!(error.contains("does-not-exist"), "{error}");
     assert_eq!(service.state().unwrap().tasks.len(), 1);
+    assert!(window.lock().unwrap().is_empty());
 
-    // Files outside the thread's worktree are refused; the popup request reaches the window.
-    let error = ask(Request::Open {
-        task_id: id.clone(),
-        // The fixture beside the project exists, but is outside the checkout.
-        file: Some("../codex.py".into()),
-        line: None,
+    // Outside Git, a chat without a prompt works directly in the folder, waiting for
+    // its first message, and opens in that folder's workspace.
+    let plain = root.join("notes");
+    fs::create_dir_all(&plain).unwrap();
+    let reply = ask(Request::Chat {
+        folder: plain.to_string_lossy().into(),
+        prompt: String::new(),
+        model: None,
+        agent: None,
+        branch: None,
+        new_worktree: false,
+        terminal: None,
+    })
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
+    let canonical_plain = fs::canonicalize(&plain).unwrap();
+    assert_eq!(reply["title"], "Chat in notes");
+    let notes = service.task(reply["id"].as_str().unwrap()).unwrap();
+    assert_eq!(notes.repo_path, "");
+    assert_eq!(notes.worktree_path, canonical_plain.to_string_lossy());
+    assert!(!notes.messages.iter().any(|m| m.role == "user"));
+    assert_eq!(service.task_worktree(&notes.id).unwrap(), canonical_plain);
+    // Archiving a plain-folder chat leaves the folder alone.
+    service.set_task_archived(&notes.id, true).unwrap();
+    assert!(canonical_plain.is_dir());
+
+    // Resuming shows an existing thread; archived threads must be restored first.
+    let error = ask(Request::Resume {
+        task_id: notes.id.clone(),
+        folder: plain.to_string_lossy().into(),
+        terminal: None,
     })
     .await
     .unwrap()
     .unwrap()
     .unwrap_err();
-    assert!(error.contains("inside this task worktree"), "{error}");
-    let popup = Request::NewPrompt {
-        project: Some(repo.to_string_lossy().into()),
-        prompt: String::new(),
-        branch: None,
-    };
-    ask(popup.clone()).await.unwrap().unwrap().unwrap();
-    assert_eq!(*window.lock().unwrap(), vec![popup]);
+    assert!(error.contains("archived"), "{error}");
+    window.lock().unwrap().clear();
+    ask(Request::Resume {
+        task_id: id.clone(),
+        folder: repo.join("src").to_string_lossy().into(),
+        terminal: Some("terminal-2".into()),
+    })
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        *window.lock().unwrap(),
+        vec![UiRequest::ShowChat {
+            task_id: id.clone(),
+            folder: canonical_repo,
+            terminal: Some("terminal-2".into()),
+        }]
+    );
 
     // A request with someone else's token is refused.
     let endpoint = data.join("cli.json");

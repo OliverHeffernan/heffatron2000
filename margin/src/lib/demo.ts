@@ -698,6 +698,8 @@ export const demoApi: MarginApi = {
   },
   openTerminal: terminalUnavailable,
   writeTerminal: terminalUnavailable,
+  terminalState: terminalUnavailable,
+  removeCleanWorktrees: async () => [],
   resizeTerminal: terminalUnavailable,
   closeTerminal: terminalUnavailable,
   addInlineTerminal: async (taskId) => {

@@ -1,6 +1,6 @@
 export type ShortcutName =
-  | "next_thread"
-  | "previous_thread"
+  | "next_workspace"
+  | "previous_workspace"
   | "enter"
   | "back"
   | "pane_left"
@@ -37,8 +37,8 @@ export type ChatMotion = (typeof chatMotions)[number];
 
 export type ShortcutMap = Record<ShortcutName, string>;
 export const defaultShortcuts: ShortcutMap = {
-  next_thread: "j",
-  previous_thread: "k",
+  next_workspace: "j",
+  previous_workspace: "k",
   enter: "enter",
   back: "escape",
   pane_left: "h",
@@ -69,14 +69,14 @@ export const defaultShortcuts: ShortcutMap = {
   chat_previous_match: "shift+n",
 };
 
-/** The navigation mode a focused element belongs to: THREADS > PANES > widget > PROMPT. */
+/** The navigation mode a focused element belongs to: WORKSPACES > PANES > widget > PROMPT. */
 export function navigationMode(target: Element): string | null {
   if (target.closest(".chat-search")) return "search";
   if (target.closest(".composer")) return "prompt";
-  if (target.closest(".sidebar")) return "threads";
+  if (target.closest(".sidebar")) return "workspaces";
   if (target.closest('[role="tablist"]')) return "panes";
   const widget = target.closest<HTMLElement>("[data-widget]")?.dataset.widget;
-  return widget === "conversation" ? "chat" : (widget ?? null);
+  return widget ?? null;
 }
 
 export function matchesShortcut(event: KeyboardEvent, shortcut: string): boolean {

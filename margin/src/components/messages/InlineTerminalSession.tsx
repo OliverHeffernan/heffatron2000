@@ -66,7 +66,7 @@ export default function InlineTerminalSession({
     [save, onClose],
   );
   useEffect(() => () => window.clearTimeout(timer.current), []);
-  const { status, error: sessionError } = useTerminalSession(host, taskId, undefined, activity);
+  const { status, error: sessionError } = useTerminalSession(host, { taskId }, undefined, { onActivity: activity });
   return (
     <>
       {status && (

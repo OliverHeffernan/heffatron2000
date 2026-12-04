@@ -1,13 +1,15 @@
 import type { KeyboardEvent } from "react";
 import type { PaneDragHandlers } from "../../hooks/usePaneDrag";
-import { tabLabel, type Pane, type WidgetTab } from "../../lib/layout";
+import type { Pane, WidgetTab } from "../../lib/layout";
+import type { TabStatus } from "../../lib/tabStatus";
 import { tabIcon } from "./tabIcons";
 
 interface PaneTabProps {
   pane: Pane;
   item: WidgetTab;
   index: number;
-  menuOpen: boolean;
+  label: string;
+  status?: TabStatus;
   enabled: () => boolean;
   select: (tabId: string) => void;
   openMenu: (x: number, y: number) => void;
@@ -30,18 +32,44 @@ function arrowTarget(event: KeyboardEvent, index: number, count: number) {
   }
 }
 
+const statusText: Record<TabStatus, string> = {
+  working: "Working",
+  attention: "Needs you",
+  failed: "Failed",
+  done: "Finished",
+};
+
+/** Three pulsing dots while working; otherwise a coloured dot. */
+function TabIndicator({ status }: { status: TabStatus }) {
+  return (
+    <span className={`tab-indicator tab-${status}`} role="img" aria-label={statusText[status]}>
+      {status === "working" ? (
+        <>
+          <i />
+          <i />
+          <i />
+        </>
+      ) : (
+        <i />
+      )}
+    </span>
+  );
+}
+
 /** One tab in a pane's tab bar. Right-click or Shift+F10 opens its menu; drag it to move it. */
 export function PaneTab({
   pane,
   item,
   index,
-  menuOpen,
+  label,
+  status,
   enabled,
   select,
   openMenu,
   drag,
 }: PaneTabProps) {
-  const Icon = tabIcon(item);
+  // A terminal tab is named after its program, so the name picks its icon.
+  const Icon = tabIcon(item, label);
   const selected = item.id === pane.activeTab;
   return (
     <button
@@ -51,10 +79,8 @@ export function PaneTab({
       aria-controls={`widget-${item.id}`}
       tabIndex={selected ? 0 : -1}
       draggable
-      title={item.file?.path}
-      data-empty-tab={item.widget === "empty" ? item.id : undefined}
+      title={`${item.file?.path ?? label}${status ? ` · ${statusText[status]}` : ""}`}
       aria-haspopup="menu"
-      aria-expanded={menuOpen}
       aria-keyshortcuts="Shift+F10"
       onClick={() => select(item.id)}
       onContextMenu={(event) => {
@@ -88,7 +114,8 @@ export function PaneTab({
       }}
     >
       <Icon size={13} aria-hidden="true" />
-      <span>{tabLabel(item)}</span>
+      <span className="pane-tab-label">{label}</span>
+      {status && <TabIndicator status={status} />}
     </button>
   );
 }

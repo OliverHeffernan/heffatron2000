@@ -197,3 +197,7 @@
   flex-shrink: 0;
   color: var(--accent);
 }
+
+.task-archive-action.confirming {
+  color: var(--danger, #e55b5b);
+}

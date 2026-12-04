@@ -18,9 +18,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The environment variable that tells `ht2` which app terminal it runs in.
+pub const TERMINAL_ENV: &str = "HT2_TERMINAL";
+
 pub struct Terminals {
     state: Mutex<(bool, HashMap<String, Arc<Session>>)>,
     emit: Arc<dyn Fn(TerminalEvent) + Send + Sync>,
+    /// Where `ht2` in these terminals finds its app: (data folder, folder holding an `ht2`).
+    app: Mutex<Option<(PathBuf, Option<PathBuf>)>>,
 }
 struct Session {
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
@@ -129,10 +134,18 @@ impl Terminals {
         Arc::new(Self {
             state: Mutex::new((false, HashMap::new())),
             emit: Arc::new(emit),
+            app: Mutex::new(None),
         })
     }
 
-    /// Callers must resolve `root` from a validated task, never from arbitrary IPC paths.
+    /// Makes `ht2` in new shells talk to this app: it reads `data_dir`, and `bin`, when
+    /// given, goes first on PATH so its `ht2` is this build's.
+    pub fn set_app(&self, data_dir: PathBuf, bin: Option<PathBuf>) {
+        *self.app.lock().unwrap() = Some((data_dir, bin));
+    }
+
+    /// `root` is a validated task's worktree or a workspace folder the user chose; files
+    /// opened in Neovim must be inside it.
     pub fn open(
         self: &Arc<Self>,
         root: &Path,
@@ -175,6 +188,19 @@ impl Terminals {
         command.cwd(plain_path(root));
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
+        // `ht2` run in this terminal names it, so the app can turn the tab into a chat.
+        let session_id = id();
+        command.env(TERMINAL_ENV, &session_id);
+        if let Some((data_dir, bin)) = self.app.lock().unwrap().clone() {
+            command.env("HT2_DATA_DIR", data_dir);
+            if let Some(bin) = bin {
+                let rest = std::env::var_os("PATH").unwrap_or_default();
+                let paths = std::iter::once(bin).chain(std::env::split_paths(&rest));
+                if let Ok(path) = std::env::join_paths(paths) {
+                    command.env("PATH", path);
+                }
+            }
+        }
         let mut state = self.state.lock().unwrap();
         if state.0 || state.1.len() >= 16 {
             return Err("Terminals are shutting down or the 16-session limit was reached.".into());
@@ -215,7 +241,6 @@ impl Terminals {
             pid: child.process_id(),
             worker: Mutex::new(None),
         });
-        let session_id = id();
         state.1.insert(session_id.clone(), session.clone());
         let weak = Arc::downgrade(self);
         let emit = self.emit.clone();
@@ -306,6 +331,38 @@ impl Terminals {
         }
         writer.flush().map_err(|e| e.to_string())
     }
+    /// The shell's current folder, and whether a command runs in its foreground. A
+    /// builtin such as `cd` never makes it busy. The folder is None where it cannot be read.
+    pub fn state(&self, id: &str) -> Result<TerminalState, String> {
+        let session = self.session(id)?;
+        if session.finished.load(Ordering::Acquire) {
+            return Err("Terminal has exited.".into());
+        }
+        #[cfg(unix)]
+        {
+            let pid = session.pid.ok_or("The shell's process is unknown.")?;
+            let group = session
+                .master
+                .lock()
+                .unwrap()
+                .as_ref()
+                .and_then(|master| master.process_group_leader());
+            let foreground = group
+                .filter(|group| *group > 0)
+                .map_or(pid, |group| group as u32);
+            Ok(TerminalState {
+                cwd: process_cwd(pid).map(|path| path.to_string_lossy().into_owned()),
+                busy: foreground != pid,
+                program: program_name(foreground).or_else(|| process_name(pid)),
+            })
+        }
+        #[cfg(not(unix))]
+        Ok(TerminalState {
+            cwd: None,
+            busy: false,
+            program: None,
+        })
+    }
     pub fn resize(&self, id: &str, cols: u16, rows: u16) -> Result<(), String> {
         let session = self.session(id)?;
         let master = session.master.lock().unwrap();
@@ -338,6 +395,151 @@ impl Terminals {
         }
     }
 }
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalState {
+    pub cwd: Option<String>,
+    pub busy: bool,
+    /// The foreground program's name, such as zsh or nvim.
+    pub program: Option<String>,
+}
+
+/// Interpreters whose scripts are often installed as commands, such as npm (a node
+/// script) or pip (a python one).
+const INTERPRETERS: [&str; 8] = [
+    "node", "python", "python3", "ruby", "perl", "bun", "deno", "php",
+];
+
+/// What a terminal's tab is named after: the process's name, or for an interpreter
+/// running a command without an extension (`node /opt/homebrew/bin/npm`), that command.
+/// `node server.js` stays node.
+#[cfg(unix)]
+pub fn program_name(pid: u32) -> Option<String> {
+    let name = process_name(pid)?;
+    // macOS framework builds call python "Python"; versioned builds "python3.12".
+    let lower = name.to_lowercase();
+    let interpreter = INTERPRETERS.contains(&lower.as_str()) || lower.starts_with("python3.");
+    if !interpreter {
+        return Some(name);
+    }
+    let script = process_args(pid)
+        .and_then(|args| args.into_iter().skip(1).find(|arg| !arg.starts_with('-')))
+        .and_then(|arg| {
+            let file = Path::new(&arg).file_name()?.to_string_lossy().into_owned();
+            (!file.contains('.') && !file.is_empty()).then_some(file)
+        });
+    Some(script.unwrap_or(name))
+}
+
+/// A process's arguments, its own name first.
+#[cfg(target_os = "macos")]
+fn process_args(pid: u32) -> Option<Vec<String>> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int];
+    let mut size: libc::size_t = 0;
+    let found = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            std::ptr::null_mut(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if found != 0 || size < 4 {
+        return None;
+    }
+    let mut buffer = vec![0u8; size];
+    let read = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buffer.as_mut_ptr() as *mut libc::c_void,
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if read != 0 || size < 4 {
+        return None;
+    }
+    buffer.truncate(size);
+    // argc, then the executable's path, NUL padding, and argc NUL-terminated arguments.
+    let argc = i32::from_ne_bytes(buffer[..4].try_into().ok()?) as usize;
+    let rest = &buffer[4..];
+    let start = rest.iter().position(|byte| *byte == 0)?;
+    let args = rest[start..]
+        .split(|byte| *byte == 0)
+        .skip_while(|part| part.is_empty())
+        .take(argc)
+        .map(|part| String::from_utf8_lossy(part).into_owned())
+        .collect::<Vec<_>>();
+    (!args.is_empty()).then_some(args)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn process_args(pid: u32) -> Option<Vec<String>> {
+    let raw = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let args = raw
+        .split(|byte| *byte == 0)
+        .filter(|part| !part.is_empty())
+        .map(|part| String::from_utf8_lossy(part).into_owned())
+        .collect::<Vec<_>>();
+    (!args.is_empty()).then_some(args)
+}
+
+/// A process's name, without the dash a login shell's name starts with.
+#[cfg(unix)]
+fn process_name(pid: u32) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    let name = {
+        let mut buffer = [0u8; 256];
+        let length = unsafe {
+            libc::proc_name(
+                pid as libc::c_int,
+                buffer.as_mut_ptr() as *mut libc::c_void,
+                buffer.len() as u32,
+            )
+        };
+        if length <= 0 {
+            return None;
+        }
+        String::from_utf8_lossy(&buffer[..length as usize]).into_owned()
+    };
+    #[cfg(not(target_os = "macos"))]
+    let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    let name = name.trim().trim_start_matches('-');
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+#[cfg(target_os = "macos")]
+fn process_cwd(pid: u32) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+    let read = unsafe {
+        libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDVNODEPATHINFO,
+            0,
+            &mut info as *mut _ as *mut libc::c_void,
+            size,
+        )
+    };
+    if read != size {
+        return None;
+    }
+    let bytes: &[u8] =
+        unsafe { std::slice::from_raw_parts(info.pvi_cdir.vip_path.as_ptr() as *const u8, 1024) };
+    let end = bytes.iter().position(|byte| *byte == 0)?;
+    (end > 0).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(&bytes[..end])))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn process_cwd(pid: u32) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+}
+
 impl Drop for Terminals {
     fn drop(&mut self) {
         self.shutdown();

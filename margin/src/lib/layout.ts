@@ -1,10 +1,19 @@
 import type { FileReference } from "./fileReferences";
 
-/** Pane layouts: a binary tree of splits whose leaves are panes of widget tabs. These
- *  functions never mutate a layout; each returns a new one. */
+/** Pane layouts: a binary tree of splits whose leaves are panes of tabs. Every tab is a
+ *  terminal or a chat. These functions never mutate a layout; each returns a new one. */
 
-export type Widget = "conversation" | "evidence" | "diff" | "terminal" | "explorer";
-export type WidgetTab = { id: string; widget: Widget | "empty"; file?: FileReference };
+export type Widget = "terminal" | "chat";
+/** A terminal tab is a shell started in `cwd` (else its workspace's folder), or Neovim on
+ *  `file` in the worktree of the chat `taskId` it was opened from. A chat tab shows
+ *  thread `taskId`. */
+export type WidgetTab = {
+  id: string;
+  widget: Widget;
+  file?: FileReference;
+  taskId?: string;
+  cwd?: string;
+};
 export type Pane = { id: string; tabs: WidgetTab[]; activeTab: string | null };
 export type LayoutNode =
   | Pane
@@ -16,48 +25,22 @@ export type LayoutNode =
       second: LayoutNode;
     };
 export type Layout = LayoutNode | null;
-/** Every widget, with its tab name. */
-export const widgets: [Widget, string][] = [
-  ["conversation", "Chat"],
-  ["evidence", "Evidence"],
-  ["diff", "Full diff"],
-  ["terminal", "Terminal"],
-  ["explorer", "File explorer"],
-];
-/** The key that picks each widget in an empty tab. */
-export const widgetKeys: Record<Widget, string> = {
-  conversation: "c",
-  evidence: "e",
-  diff: "d",
-  terminal: "t",
-  explorer: "f",
-};
-/** A tab's name: the file for an editor tab, otherwise the widget. */
-export const tabLabel = (item: WidgetTab) =>
-  item.widget === "empty"
-    ? "New tab"
-    : item.widget === "terminal" && item.file
-      ? item.file.path.split(/[\\/]/).at(-1)!
-      : widgets.find(([key]) => key === item.widget)![1];
-/** Widgets older layouts saved: "file" tabs became terminals, and the removed Change
- *  brief opens as the Full diff it explained. */
-type LegacyWidget = "file" | "brief";
-const isWidget = (value: unknown): value is WidgetTab["widget"] | LegacyWidget =>
-  value === "empty" ||
-  value === "file" ||
-  value === "brief" ||
-  widgets.some(([key]) => key === value);
-const currentWidget = (widget: WidgetTab["widget"] | LegacyWidget): WidgetTab["widget"] =>
-  widget === "file" ? "terminal" : widget === "brief" ? "diff" : widget;
-export const tab = (widget: WidgetTab["widget"]): WidgetTab => ({
+export const terminalTab = (cwd?: string): WidgetTab => ({
   id: crypto.randomUUID(),
-  widget,
+  widget: "terminal",
+  ...(cwd ? { cwd } : {}),
 });
-/** The layout of a new thread: one pane with a Chat tab. */
-export const leaf = (): Pane => {
-  const initial = tab("conversation");
-  return { id: crypto.randomUUID(), tabs: [initial], activeTab: initial.id };
-};
+export const chatTab = (taskId: string): WidgetTab => ({
+  id: crypto.randomUUID(),
+  widget: "chat",
+  taskId,
+});
+/** A pane holding one tab. */
+export const leaf = (item: WidgetTab = terminalTab()): Pane => ({
+  id: crypto.randomUUID(),
+  tabs: [item],
+  activeTab: item.id,
+});
 export function isFileReference(value: unknown): value is FileReference {
   if (!value || typeof value !== "object") return false;
   const file = value as Record<string, unknown>;
@@ -77,8 +60,23 @@ export function isFileReference(value: unknown): value is FileReference {
   );
 }
 
-// Undefined is corrupt; null is an intentionally empty workspace. Prune old empty
-// leaves only after validating them, so malformed siblings cannot silently disappear.
+function readTab(value: unknown): WidgetTab | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const item = value as Record<string, unknown>;
+  if (typeof item.id !== "string" || !item.id) return undefined;
+  const taskId = typeof item.taskId === "string" && item.taskId ? item.taskId : undefined;
+  if (item.widget === "chat") return taskId ? { id: item.id, widget: "chat", taskId } : undefined;
+  if (item.widget !== "terminal") return undefined;
+  // An editor needs the chat whose worktree holds its file.
+  if (item.file !== undefined) {
+    if (!isFileReference(item.file) || !taskId) return undefined;
+    return { id: item.id, widget: "terminal", file: item.file, taskId };
+  }
+  const cwd = typeof item.cwd === "string" && item.cwd ? item.cwd : undefined;
+  return { id: item.id, widget: "terminal", ...(cwd ? { cwd } : {}) };
+}
+
+// Undefined is corrupt; null is an intentionally empty workspace.
 export function readLayout(value: unknown): Layout | undefined {
   const paneIds = new Set<string>();
   const tabIds = new Set<string>();
@@ -88,50 +86,13 @@ export function readLayout(value: unknown): Layout | undefined {
     const node = value as Record<string, unknown>;
     if (typeof node.id !== "string" || !node.id || paneIds.has(node.id)) return undefined;
     paneIds.add(node.id);
-    if ("widget" in node) {
-      if (
-        !isWidget(node.widget) ||
-        tabIds.has(node.id) ||
-        (node.file !== undefined && !isFileReference(node.file)) ||
-        (node.widget === "file" && !isFileReference(node.file))
-      )
-        return undefined;
-      tabIds.add(node.id);
-      return {
-        id: node.id,
-        tabs: [
-          {
-            id: node.id,
-            widget: currentWidget(node.widget),
-            ...((node.widget === "file" || node.widget === "terminal") && node.file
-              ? { file: node.file as FileReference }
-              : {}),
-          },
-        ],
-        activeTab: node.id,
-      };
-    }
     if (Array.isArray(node.tabs)) {
       const tabs: WidgetTab[] = [];
-      for (const item of node.tabs) {
-        if (
-          !item ||
-          typeof item.id !== "string" ||
-          !item.id ||
-          !isWidget(item.widget) ||
-          tabIds.has(item.id) ||
-          (item.file !== undefined && !isFileReference(item.file)) ||
-          (item.widget === "file" && !isFileReference(item.file))
-        )
-          return undefined;
+      for (const value of node.tabs) {
+        const item = readTab(value);
+        if (!item || tabIds.has(item.id)) return undefined;
         tabIds.add(item.id);
-        tabs.push({
-          id: item.id,
-          widget: currentWidget(item.widget),
-          ...((item.widget === "file" || item.widget === "terminal") && item.file
-            ? { file: item.file }
-            : {}),
-        });
+        tabs.push(item);
       }
       if (tabs.length ? !tabs.some((item) => item.id === node.activeTab) : node.activeTab !== null)
         return undefined;
@@ -153,6 +114,54 @@ export function readLayout(value: unknown): Layout | undefined {
       : (first ?? second);
   }
   return read(value, 0);
+}
+/** Every pane in a layout. */
+export const panesOf = (root: Layout): Pane[] =>
+  layoutRegions(root)
+    .map((region) => region.node)
+    .filter((node): node is Pane => "tabs" in node);
+/** The pane holding a tab, and the tab. */
+export function findTab(root: Layout, tabId: string) {
+  for (const pane of panesOf(root)) {
+    const item = pane.tabs.find((tab) => tab.id === tabId);
+    if (item) return { pane, item };
+  }
+  return undefined;
+}
+/** Puts `next` in place of tab `tabId`, keeping its place and selection. */
+export function replaceTab(root: Layout, tabId: string, next: WidgetTab): Layout {
+  const found = findTab(root, tabId);
+  if (!found) return root;
+  return replacePane(root, found.pane.id, (current) =>
+    "tabs" in current
+      ? {
+          ...current,
+          tabs: current.tabs.map((item) => (item.id === tabId ? next : item)),
+          activeTab: current.activeTab === tabId ? next.id : current.activeTab,
+        }
+      : current,
+  );
+}
+/** Adds `item` to a pane (the given one, else the first) and selects it. */
+export function addTab(root: Layout, item: WidgetTab, paneId?: string): Layout {
+  if (!root) return leaf(item);
+  const panes = panesOf(root);
+  const pane = panes.find((node) => node.id === paneId) ?? panes[0];
+  return pane
+    ? replacePane(root, pane.id, (current) =>
+        "tabs" in current
+          ? { ...current, tabs: [...current.tabs, item], activeTab: item.id }
+          : current,
+      )
+    : root;
+}
+/** Selects a tab in its pane. */
+export function selectTab(root: Layout, tabId: string): Layout {
+  const found = findTab(root, tabId);
+  if (!found) return root;
+  return replacePane(root, found.pane.id, (current) =>
+    "tabs" in current ? { ...current, activeTab: tabId } : current,
+  );
 }
 function join(node: Exclude<LayoutNode, Pane>, first: Layout, second: Layout): Layout {
   return first && second ? { ...node, first, second } : (first ?? second);
@@ -188,69 +197,6 @@ export function closeWidget(root: Layout, paneId: string, tabId: string): Layout
     };
   });
 }
-export function openEmptyTab(root: Layout, paneId?: string): Layout {
-  const item = tab("empty");
-  if (!root) return { id: crypto.randomUUID(), tabs: [item], activeTab: item.id };
-  const pane =
-    layoutRegions(root).find(({ node }) => node.id === paneId && "tabs" in node)?.node ??
-    layoutRegions(root).find(({ node }) => "tabs" in node)?.node;
-  return pane
-    ? replacePane(root, pane.id, (current) =>
-        "tabs" in current
-          ? { ...current, tabs: [...current.tabs, item], activeTab: item.id }
-          : current,
-      )
-    : root;
-}
-// Unmodified chooser keys belong only to the focused empty tab/chooser, never to
-// an editor, another widget, or a popup layered over this workspace.
-export function emptyTabWidget(
-  event: Pick<
-    KeyboardEvent,
-    | "key"
-    | "altKey"
-    | "shiftKey"
-    | "metaKey"
-    | "ctrlKey"
-    | "repeat"
-    | "isComposing"
-    | "defaultPrevented"
-  >,
-  target: Element | null,
-): Widget | undefined {
-  if (
-    event.defaultPrevented ||
-    event.repeat ||
-    event.isComposing ||
-    event.altKey ||
-    event.shiftKey ||
-    event.metaKey ||
-    event.ctrlKey ||
-    !target?.closest("[data-empty-tab]") ||
-    target.closest(
-      'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="menu"], [role="listbox"], [hidden], [inert]',
-    )
-  )
-    return;
-  return widgets.find(([widget]) => widgetKeys[widget] === event.key.toLowerCase())?.[0];
-}
-export function changeWidget(root: Layout, tabId: string, widget: Widget): Layout {
-  const pane = layoutRegions(root).find(
-    ({ node }) => "tabs" in node && node.tabs.some((item) => item.id === tabId),
-  )?.node;
-  return pane
-    ? replacePane(root, pane.id, (current) =>
-        "tabs" in current
-          ? {
-              ...current,
-              tabs: current.tabs.map((item) =>
-                item.id !== tabId || widget === item.widget ? item : { id: item.id, widget },
-              ),
-            }
-          : current,
-      )
-    : root;
-}
 export function openEditorTab(root: Layout, sourceTabId: string, reference: FileReference): Layout {
   if (!isFileReference(reference)) return root;
   // Resolve ownership from the current tree, not the pane where a host was
@@ -259,8 +205,11 @@ export function openEditorTab(root: Layout, sourceTabId: string, reference: File
     ({ node }) => "tabs" in node && node.tabs.some((item) => item.id === sourceTabId),
   )?.node;
   if (!pane || !("tabs" in pane)) return root;
+  // Neovim runs in the worktree of the chat that referenced the file.
+  const source = pane.tabs.find((item) => item.id === sourceTabId);
+  if (!source?.taskId) return root;
   // Never restart an existing shell/editor: it may contain unsaved work.
-  const opened: WidgetTab = { ...tab("terminal"), file: { ...reference } };
+  const opened: WidgetTab = { ...terminalTab(), file: { ...reference }, taskId: source.taskId };
   return replacePane(root, pane.id, () => ({
     ...pane,
     tabs: [...pane.tabs, opened],
@@ -336,11 +285,11 @@ export function splitPane(
   paneId: string,
   edge: SplitEdge,
   id = crypto.randomUUID(),
+  opened: WidgetTab = terminalTab(),
 ): Layout {
-  const empty = tab("empty");
   return replacePane(root, paneId, (current) => {
     if (!("tabs" in current)) return current;
-    const added: Pane = { id, tabs: [empty], activeTab: empty.id };
+    const added: Pane = { id, tabs: [opened], activeTab: opened.id };
     const before = edge === "left" || edge === "top";
     return {
       id: crypto.randomUUID(),

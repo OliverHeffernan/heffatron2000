@@ -1,63 +1,63 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { usePaneDrag } from "../../hooks/usePaneDrag";
 import { usePaneKeys, type FocusTarget } from "../../hooks/usePaneKeys";
-import { useSavedLayout } from "../../hooks/useSavedLayout";
 import { useTabShortcuts } from "../../hooks/useTabShortcuts";
+import { showContextMenu } from "../../lib/contextMenu";
 import type { FileReference } from "../../lib/fileReferences";
 import {
-  changeWidget,
-  closePane,
+  addTab,
   closeWidget,
+  findTab,
   isFileReference,
   layoutRegions,
   openEditorTab,
-  openEmptyTab,
   replacePane,
   splitPreview,
-  tab,
+  type Layout,
   type LayoutNode,
   type PaneRegion,
-  type Widget,
   type WidgetTab,
 } from "../../lib/layout";
 import { navigationMode, type ShortcutMap } from "../../lib/shortcuts";
+import type { TabStatus } from "../../lib/tabStatus";
 import { EmptyWorkspace } from "./EmptyWorkspace";
 import { PaneDivider } from "./PaneDivider";
 import { PaneFrame } from "./PaneFrame";
 import { position } from "./position";
-import { TabMenu, type MenuPosition } from "./TabMenu";
 import { WidgetHost } from "./WidgetHost";
 import "./PaneLayout.css";
 
 type OpenFile = (reference: FileReference) => void;
 
 interface PaneLayoutProps {
-  taskId: string;
+  workspaceId: string;
+  layout: Layout;
+  setLayout: Dispatch<SetStateAction<Layout>>;
   active?: boolean;
   mode?: string;
   setMode?: (mode: string) => void;
   shortcuts?: ShortcutMap;
-  /** A file to open in the focused pane; each new nonce opens it once. */
-  openRequest?: { file: FileReference; nonce: number };
-  /** Renders a widget. `change` swaps the tab's widget; `openFile` opens Neovim beside it. */
-  render: (
-    widget: Widget,
-    change: (widget: Widget) => void,
-    id: string,
-    file: FileReference | undefined,
-    openFile: OpenFile,
-  ) => ReactNode;
+  /** A tab to focus once it is in the layout; each new nonce focuses it once. */
+  focusRequest?: { tabId: string; nonce: number };
+  /** A tab's name. */
+  label: (item: WidgetTab) => string;
+  /** What a tab shows beside its name, if anything. */
+  status: (item: WidgetTab) => TabStatus | undefined;
+  /** A terminal tab that starts where tab `from` is. */
+  newTerminal: (from?: string | null) => Promise<WidgetTab>;
+  /** Renders a tab's widget. `openFile` opens Neovim beside it; `close` closes the tab. */
+  render: (item: WidgetTab, openFile: OpenFile, close: () => void) => ReactNode;
 }
 
-/** A thread's split panes of widget tabs, with keyboard modes, drag and drop and resizing. */
+/** A workspace's split panes of terminal and chat tabs, with keyboard modes, drag and drop
+ *  and resizing. */
 export function PaneLayout(props: PaneLayoutProps) {
-  const { taskId, render, active = true, mode = "threads", setMode = () => {}, shortcuts } = props;
-  const { openRequest } = props;
+  const { workspaceId, layout, setLayout, render, label, shortcuts, focusRequest } = props;
+  const { newTerminal } = props;
+  const { active = true, mode = "workspaces", setMode = () => {} } = props;
   const surface = useRef<HTMLDivElement>(null);
   const restoreFocus = useRef<FocusTarget | null>(null);
-  const opened = useRef(0);
-  const [layout, setLayout] = useSavedLayout(taskId);
-  const [menu, setMenu] = useState<MenuPosition | null>(null);
+  const focusNonce = useRef(0);
   const [animating, setAnimating] = useState(false);
   const regions = layoutRegions(layout);
   const panes = regions.filter((region): region is PaneRegion => "tabs" in region.node);
@@ -68,43 +68,58 @@ export function PaneLayout(props: PaneLayoutProps) {
     !surface.current?.closest("[hidden], [inert]") &&
     !document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]');
 
-  const closeMenu = () => setMenu(null);
   const update = (id: string, action: (node: LayoutNode) => LayoutNode | null) =>
     setLayout((previous) => replacePane(previous, id, action));
   const select = (paneId: string, tabId: string) =>
     update(paneId, (node) => ("tabs" in node ? { ...node, activeTab: tabId } : node));
-  const change = (id: string, widget: Widget) =>
-    setLayout((previous) => changeWidget(previous, id, widget));
+  function closeTab(tabId: string) {
+    setLayout((previous) => {
+      const found = findTab(previous, tabId);
+      return found ? closeWidget(previous, found.pane.id, tabId) : previous;
+    });
+  }
   function openFile(id: string, reference: FileReference) {
     if (!enabled() || !isFileReference(reference)) return;
     restoreFocus.current = { sourceTabId: id };
     setLayout((previous) => openEditorTab(previous, id, reference));
   }
-  function addEmpty(paneId?: string) {
-    restoreFocus.current = { paneId };
-    setMenu(null);
-    setLayout((previous) => openEmptyTab(previous, paneId));
+  /** A new tab is always a terminal, starting where the pane's current tab is. */
+  async function addTerminal(paneId?: string) {
+    const source = panes.find(({ node }) => node.id === (paneId ?? focused))?.node.activeTab;
+    const item = await newTerminal(source);
+    restoreFocus.current = { tabId: item.id, paneId };
+    setLayout((previous) => addTab(previous, item, paneId));
   }
+  /** A tab's native right-click menu. */
   function openMenu(paneId: string, tabId: string, x: number, y: number) {
     if (!enabled()) return;
     setFocusedId(paneId);
-    setMenu({
-      paneId,
-      tabId,
-      x: Math.max(4, Math.min(x, window.innerWidth - 164)),
-      y: Math.max(4, Math.min(y, window.innerHeight - 48)),
-    });
-  }
-  function dismissMenu() {
-    if (menu) restoreFocus.current = { tabId: menu.tabId, paneId: menu.paneId };
-    setMenu(null);
-  }
-  function addWidget(widget: Widget) {
-    const item = tab(widget);
-    const pane = { id: crypto.randomUUID(), tabs: [item], activeTab: item.id };
-    restoreFocus.current = { tabId: item.id, paneId: pane.id };
-    setFocusedId(pane.id);
-    setLayout(pane);
+    const pane = panes.find(({ node }) => node.id === paneId)?.node;
+    if (!pane) return;
+    const toRight = pane.tabs.slice(pane.tabs.findIndex((item) => item.id === tabId) + 1);
+    void showContextMenu(
+      [
+        {
+          text: "Close Tab",
+          action: () => {
+            restoreFocus.current = { paneId };
+            closeTab(tabId);
+          },
+        },
+        {
+          text: "Close Tabs to the Right",
+          enabled: toRight.length > 0,
+          action: () => {
+            restoreFocus.current = { tabId, paneId };
+            setLayout((previous) =>
+              toRight.reduce((layout, item) => closeWidget(layout, paneId, item.id), previous),
+            );
+          },
+        },
+      ],
+      x,
+      y,
+    );
   }
 
   const drag = usePaneDrag({
@@ -113,46 +128,34 @@ export function PaneLayout(props: PaneLayoutProps) {
     setLayout,
     setFocusedId,
     animate: () => setAnimating(true),
-    closeMenu,
   });
   usePaneKeys({
     active,
     shortcuts,
     mode,
-    menuOpen: !!menu,
     panes,
     focused,
     enabled,
     setFocusedId,
     setLayout,
     restoreFocus,
+    newTerminal,
   });
   useTabShortcuts({
     active,
     focused,
-    panes,
-    menuOpen: !!menu,
-    surface,
     enabled,
-    addEmpty,
-    closeMenu,
+    addTerminal,
     setLayout,
     restoreFocus,
   });
   useEffect(() => {
-    if (!openRequest || openRequest.nonce === opened.current) return;
-    if (!isFileReference(openRequest.file)) return;
-    opened.current = openRequest.nonce;
-    const pane = panes.find(({ node }) => node.id === focused) ?? panes[0];
-    const source = pane?.node.activeTab;
-    if (!source) {
-      const editor: WidgetTab = { ...tab("terminal"), file: { ...openRequest.file } };
-      setLayout({ id: crypto.randomUUID(), tabs: [editor], activeTab: editor.id });
-      return;
-    }
-    restoreFocus.current = { sourceTabId: source };
-    setLayout((previous) => openEditorTab(previous, source, openRequest.file));
-  }, [openRequest]);
+    if (!focusRequest || focusRequest.nonce === focusNonce.current) return;
+    focusNonce.current = focusRequest.nonce;
+    restoreFocus.current = { tabId: focusRequest.tabId, sourceTabId: focusRequest.tabId };
+    const pane = panes.find(({ node }) => node.tabs.some((item) => item.id === focusRequest.tabId));
+    if (pane) setFocusedId(pane.node.id);
+  }, [focusRequest, layout]);
   useEffect(() => {
     // Mode follows focus, so clicking into a widget or the chat box sets it too.
     if (!active) return;
@@ -182,13 +185,9 @@ export function PaneLayout(props: PaneLayoutProps) {
     if (pane) setFocusedId(pane.id);
     const target =
       (pending.tabId && document.getElementById(`tab-${pending.tabId}`)) ||
-      (pane?.activeTab && document.getElementById(`tab-${pane.activeTab}`)) ||
-      surface.current?.querySelector<HTMLElement>('[aria-label="New tab"]');
+      (pane?.activeTab && document.getElementById(`tab-${pane.activeTab}`));
     if (target) target.focus();
-  }, [layout, menu]);
-  useEffect(() => {
-    if (!active) setMenu(null);
-  }, [active]);
+  }, [layout]);
 
   // Frames and ALL widget hosts are flat siblings. A widget's parent and key never change,
   // even across pane moves/reordering; portals into changing containers would remount it.
@@ -202,7 +201,14 @@ export function PaneLayout(props: PaneLayoutProps) {
     : undefined;
   const preview =
     targetRegion && dropTarget?.edge ? splitPreview(targetRegion, dropTarget.edge) : null;
-  const animation = animating ? " pane-layout-animating" : "";
+  // When a pane closes, the panes left glide into its space.
+  const paneCount = useRef(panes.length);
+  const shrunk = panes.length < paneCount.current;
+  useEffect(() => {
+    if (panes.length < paneCount.current) setAnimating(true);
+    paneCount.current = panes.length;
+  }, [panes.length]);
+  const animation = animating || shrunk ? " pane-layout-animating" : "";
 
   return (
     <div
@@ -218,7 +224,7 @@ export function PaneLayout(props: PaneLayoutProps) {
           }
         }}
       >
-        {!layout && <EmptyWorkspace addTab={() => addEmpty()} addWidget={addWidget} />}
+        {!layout && <EmptyWorkspace addTab={() => void addTerminal()} />}
         {regions.map((region) => {
           const { node } = region;
           if (!("tabs" in node)) {
@@ -245,16 +251,12 @@ export function PaneLayout(props: PaneLayoutProps) {
               region={region as PaneRegion}
               focused={focused === node.id}
               dropTarget={dropTarget?.paneId === node.id && !dropTarget.edge}
-              menuTabId={menu?.tabId}
               enabled={enabled}
               focus={() => setFocusedId(node.id)}
               select={(tabId) => select(node.id, tabId)}
               openMenu={(tabId, x, y) => openMenu(node.id, tabId, x, y)}
-              addTab={() => addEmpty(node.id)}
-              close={() => {
-                restoreFocus.current = {};
-                setLayout((previous) => closePane(previous, node.id));
-              }}
+              label={label}
+              status={props.status}
               drag={drag}
             />
           );
@@ -266,39 +268,18 @@ export function PaneLayout(props: PaneLayoutProps) {
             item={item}
             drag={drag}
             focus={() => setFocusedId(region.node.id)}
-            choose={(widget) => {
-              restoreFocus.current = { tabId: item.id, paneId: region.node.id };
-              change(item.id, widget);
-            }}
           >
-            {item.widget !== "empty" &&
-              render(
-                item.widget,
-                (widget) => change(item.id, widget),
-                item.id,
-                item.file,
-                (reference) => openFile(item.id, reference),
-              )}
+            {render(
+              item,
+              (reference) => openFile(item.id, reference),
+              () => closeTab(item.id),
+            )}
           </WidgetHost>
         ))}
         {preview && (
           <div className="pane-drop-preview" style={position(preview)} role="status">
             Split {dropTarget!.edge}
           </div>
-        )}
-        {menu && active && (
-          <TabMenu
-            menu={menu}
-            taskId={taskId}
-            enabled={enabled}
-            dismiss={dismissMenu}
-            hide={closeMenu}
-            closeTab={() => {
-              restoreFocus.current = { paneId: menu.paneId };
-              setLayout((previous) => closeWidget(previous, menu.paneId, menu.tabId));
-              setMenu(null);
-            }}
-          />
         )}
       </div>
     </div>

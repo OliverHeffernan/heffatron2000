@@ -1,40 +1,44 @@
 # heffatron2000
 
-A local-first coding workspace that makes the change—not the chat log—the main thing to review. Built with **Tauri 2, Rust, React, and TypeScript** for Windows and macOS. No Electron, hosted runners, or new agent harness.
+A terminal multiplexer with a GUI chat inside it. Each workspace is a set of split panes holding terminal tabs; run `ht2` in any of them and that tab becomes a chat with a coding agent, working in that folder. Built with **Tauri 2, Rust, React and TypeScript** for macOS and Windows. No Electron, hosted runners or new agent harness.
 
-heffatron2000 drives your existing **Codex CLI through `codex app-server` over stdio**. Codex owns model access, authentication, tool execution, and its sandbox. heffatron2000 owns tasks, local worktrees, saved diffs, and the interface.
+heffatron2000 drives the agent CLIs you already have: **Codex through `codex app-server`** and **Claude Code**, over stdio. The CLI owns model access, sign-in, tool execution and its sandbox. heffatron2000 owns workspaces, terminals, threads, worktrees and the interface.
 
-Previously called Margin. The source directory and internal protocol names still use `margin`; the app is packaged as **heffatron2000** with identifier `dev.heffatron2000.desktop`. This is a fresh app profile: it does not import the old `dev.margin.desktop` data or delete it.
+Previously called Margin. The source directory and internal protocol names still use `margin`; the app is packaged as **heffatron2000** with identifier `dev.heffatron2000.desktop` (development builds use their own ID, so they never share data with an installed copy).
 
 ## What works
 
-- Choose a local or cached remote-tracking branch when starting a thread. Create an isolated task branch/worktree from it, or reuse the last existing checkout on a local branch without switching, resetting, or cleaning its staged, unstaged, or untracked changes. Any number of threads can run at once; threads sharing a checkout cannot run turns at the same time.
-- Themes, keyboard shortcuts, the default agent and model, CLI paths and the sidebar side come from a Lua config, `~/.config/heffatron2000/init.lua`, that reloads on save; agents can edit it for you. See [CONFIG.md](margin/CONFIG.md).
-- Ask an agent to work in parallel and it can start sub-threads: separate agent runs in their own worktrees, shown inside the parent chat with their provider, task and status rather than in the sidebar. Each time a sub-thread's turn ends (finished, failed or stopped), its result is sent to the parent, which starts a turn to handle it, or reads it in its current turn if it is already working. Their branches and results are also in the parent agent's context on later turns.
-- Threads can message each other. An agent ends its answer with a `send-message` block addressed to a thread ID from the list in its context, such as its parent, a sub-thread, a sibling or an unrelated thread. A working recipient reads the message in its current turn; an idle one starts a turn for it; one waiting on an approval gets it once it can continue. Parents can send running or finished sub-threads more instructions this way, and a sub-thread can ask its parent a question and get the answer in its next turn. Delivered messages show in the chat as from the sending thread, with a link to it. Archived threads cannot receive messages, and anything undelivered, including a malformed block or unknown thread, leaves a note in the sender's chat.
-- Secrets without the chat: when an agent needs an API key, token or password, it ends its answer with a `request-secret` block and the chat shows a masked form instead of asking you to paste it. Each value is saved in its own file under the app's data folder (`secrets/<thread>/<NAME>`, readable only by you), and the agent's next turn gets the file paths, never the values; nothing you type is stored in the thread's history. Sub-threads cannot ask, since nobody is looking at their chat.
-- Codex threads cannot read env files. Every Codex thread runs under a `heffatron2000` permission profile (Codex's `:workspace` profile) that denies reading or writing `.env`, `.env.*` and `*.env` files in its checkout and in the project it was made from; Codex's sandbox enforces it for every command, so `cat .env` fails with "Permission denied". If Codex reports that the profile is not active, for example because managed requirements forbid it, the turn does not start. Limits: a command you approve to run outside the sandbox is not restricted; an env file committed to Git is still readable through `git show`; on Linux and Windows, files are matched up to 8 folders deep and when each command starts. Claude Code threads are not restricted this way.
-- Fewer Codex approvals: the same profile lets commits and branches write the project's `.git` (its `hooks` and `config` stay read-only, so nothing can plant code that runs outside the sandbox), and lets commands download from package registries (npm, Yarn, PyPI, crates.io, Go, RubyGems, Maven Central and GitHub's download hosts) through Codex's network proxy. Every other host, including Git remotes, and anything outside the checkout still asks.
-- `/term` opens its terminal at once, even while the agent is working, has a steer it has not read yet, or waits on an approval.
-- Loop guard: a chain of messages between threads stops after 8 hops from the user's last message, and each thread accepts at most 30 messages from other threads until the user messages it again. Sending it a message, or steering its running turn, resets both.
-- A per-thread split-pane workspace with widget tabs: split side by side or stacked, resize dividers, and add Chat, Evidence, Full diff, File explorer, or Terminal tabs. Drag a tab onto another tab bar to reorder or group it, or onto the left, right, top, or bottom of a pane to create a split with an animated half-pane preview. Drag empty tab-bar space onto another pane to swap whole tab groups; there is no separate drag handle. Empty source panes collapse, while drafts and terminal sessions stay mounted. Motion respects the system's reduced-motion preference. Layouts persist locally, and a border identifies the focused pane.
-- A prompt-first task popup opened with `⌘N` / `Ctrl+N`, with project, model, branch, and checkout choices below the prompt. The selected model is saved with that task and does not change other sessions or global settings. A blank model uses the CLI default. Rounded, icon-labelled tabs show just the filename for Neovim editors. `⌘T` / `Ctrl+T` or **+** opens an empty tab with widget choices: **C** Chat, **E** Evidence, **D** Full diff, **T** Terminal, **F** File explorer. Right-click a tab for **Close tab**, or use `⌘W` / `Ctrl+W` to close the focused pane's active tab. Empty panes collapse automatically, including when their final tab moves elsewhere. New-tab shortcuts also recover a fully closed workspace without closing the thread or app.
-- A fixed sidebar independent of the pane tree, with a draggable, persistent width on either side. Appearance, sidebar position, Codex configuration, and CLI diagnostics live in Settings, accessed through the sidebar gear.
-- Working threads sit at the bottom of the sidebar, independently scrollable from idle and attention-needed threads above. Each thread shows its project. A **Done** indicator marks a completed result you have not viewed; opening that thread in the focused app clears it. Viewed-result markers persist locally across restarts. Done does not mean checks passed.
-- Archive inactive threads from their sidebar row and find them using the archive toggle beside Settings. Restore them before sending a new message. Archiving keeps conversations, evidence and branches. A thread that made its own worktree has that worktree removed, and restoring it checks the branch out again; a worktree with uncommitted changes cannot be archived until they are committed or discarded. A thread working in an existing checkout leaves it untouched. Threads with active turns or unresolved approvals cannot be archived.
-- Settings includes heffatron2000 Dark, heffatron2000 Light, and an adaptation of the user's `iceColdTheme` Neovim palette. Create named custom themes with live preview, editable interface/syntax colours and terminal defaults, save/cancel, and reversible editing or confirmed deletion. Preferences persist on this device. Theme changes do not restart terminals or replace shell/Neovim configuration. `iceColdTheme` authors transparent Normal and no ANSI palette, so app surfaces and ANSI defaults are adaptations, not claimed original colours.
-- The worktree's diff saved automatically after each coding turn in a project. **Capture diff** in the Full diff widget's saved source saves it again on request, such as after edits made outside a turn.
-- One ordinary conversation and pinned composer per Chat widget. Questions and edit requests use the same Codex session and approval flow; there are no read-only step modes, walkthroughs, or separate edit confirmations.
-- Searchable full-diff comparison against local and cached remote-tracking branches, including `origin/*`, with explicit refresh. Comparisons include the dirty worktree but do not fetch, check out branches, or replace saved diffs.
-- File explorer with expandable, Git-ignore-aware folders. Files and chat file references open **Neovim inside an embedded Terminal tab in the same pane**, at the referenced line (or the start of a range). Each click opens a dedicated editor session without restarting existing terminals or unsaved editors. There is no separate file viewer; existing saved file-viewer tabs migrate to Neovim terminals.
-- Right-aligned user bubbles and consecutive tool calls grouped under expandable counts, with highlighted code and output.
-- Inline HTML artifacts in assistant Chat messages: Codex can return a fenced `html-artifact` block to show self-contained HTML/CSS directly in the conversation, with Preview/Source controls and a vertically resizable preview. Ordinary `html` examples, user messages and tool output stay inert code. Previews use an opaque-origin, script-free sandbox with restrictive CSP: no JavaScript, external resources, forms, app/native APIs or local-file access. Inline CSS, SVG and data-URL images work; interactive JavaScript artifacts are not supported. Artifacts persist as part of the ordinary message history, with no generated files to manage.
-- Interactive native terminals in task worktrees, with 24-bit RGB colour support, bundled Nerd Font symbols, input, resize, UTF-8 output, interruption, and shell cleanup on pane/app close. Shells and Neovim receive `TERM=xterm-256color` and `COLORTERM=truecolor`; user startup configuration can override these values. Terminal commands run directly on your machine, **outside Codex's sandbox and approval flow**. Deliberately detached/disowned jobs may outlive a terminal.
-- Immutable saved patch content, full-diff inspection, and warnings when files change after a saved diff.
-- Execution evidence reported by Codex: command, working directory, exit status, output, and revision association. Failed, interrupted, unverified, and stale results remain visibly distinct.
-- Local SQLite history, streaming updates, command/file-change approvals, cancellation, native folder picking, connection diagnostics, and dark/light themes. File references launch Neovim with separate filename arguments, never interpolated shell commands. Neovim is your local editor and can write files outside Codex's approval flow.
+### Workspaces and panes
 
-This is an **unsigned development MVP**, not a production release. No task merge/push UI, dependency bootstrap, task deletion, cloud execution, or other harness adapters are implemented yet. Finish integrating changes using normal Git tools in the task's displayed worktree; the app never automatically merges them into your original checkout.
+- **Workspaces** are the top level, listed in the sidebar. A new one (`⌘N` / `Ctrl+N`, or the sidebar's button) opens a terminal in your home folder. Workspaces and their layouts persist across restarts, and every workspace you have visited keeps its terminals running in the background.
+- **Right-click a workspace** for a native menu to rename or close it; double-clicking its name renames it too. Closing a workspace stops its terminals; its chats stay available through `ht2 ls` and `ht2 resume`. If the workspace was in a **linked Git worktree** (its folder, a terminal's current folder, or a chat's worktree) that has no uncommitted or untracked changes and that no other workspace or running thread is using, that worktree is removed with `git worktree remove`. The branch is kept, and main checkouts are never removed.
+- **Split panes of tabs.** There are two kinds of tab: terminal and chat. `⌘T` / `Ctrl+T` opens a terminal in the same folder as the current tab (a shell's current directory, or a chat's worktree), so aliases and anything else that changes directory carry over. `⌘W` / `Ctrl+W` closes a tab; right-click a tab for a native menu with **Close Tab** and **Close Tabs to the Right**.
+- **Drag a tab** onto another tab bar to move it, or onto a pane's edge to split it, with a preview of the new half. **Drag empty tab-bar space** to lift the whole tab group, which follows the pointer and swaps places with the pane you drop it on; Escape or dropping elsewhere springs it back. Drag the gaps between panes to resize them. Closing tabs and panes animates, and all motion respects the system's reduced-motion setting.
+- **Tabs name themselves** after the program in front, such as `zsh`, `nvim` or `npm` (scripts run through an interpreter are named after the script), and show its icon on a coloured tile. Brand icons come from [Simple Icons](https://simpleicons.org) (CC0).
+- **Tab status.** A tab shows three dots while working, an amber dot when it needs you, and a red or green dot when something you were not watching failed or finished. Chats take this from their thread. Terminals count as working while a program other than the shell prints output on its own; a bell or a desktop notification (OSC 9 or 777) asks for attention; a finished command is marked failed when the shell reports a non-zero exit code through OSC 133. Marks clear once the tab is on screen.
+- **Islands UI.** Each pane's contents sit on a raised island, with the tab bar on the window background above it. Two or more tabs sit together in a rounded tray; a lone tab is just its icon and name. On macOS there is no title bar: the window buttons float over the top-left corner and the pane or sidebar there leaves room for them, and that space drags the window. Windows and Linux keep their system title bar.
+- **The sidebar** opens and closes with a slide; hovering its button while it is closed pops it out over the panes without resizing them, and so does going back to WORKSPACES mode from the keyboard. Its width is draggable and it can sit on either side.
+- **Keyboard modes**: WORKSPACES > PANES > CHAT or TERMINAL > PROMPT, with Vim-style keys for moving between workspaces, panes and tabs, splitting, and scrolling and searching chats. See [CONFIG.md](margin/CONFIG.md#navigation-modes).
+
+### Terminals
+
+- Native terminals (xterm.js on a real PTY) with 24-bit colour, bundled Nerd Font symbols and a WebGL renderer. Shells and Neovim get `TERM=xterm-256color` and `COLORTERM=truecolor`, plus `HT2_TERMINAL` (the session's ID) and `HT2_DATA_DIR`, and the app's own `ht2` first on `PATH`, so `ht2` in a terminal always talks to the app it runs in.
+- Terminal commands run directly on your machine, **outside any agent's sandbox and approval flow**. Deliberately detached or disowned jobs may outlive their terminal.
+- File references in chats open **Neovim** in a terminal tab beside the chat, at the referenced line, in that chat's worktree.
+
+### Chats
+
+- **`ht2` turns a terminal tab into a chat** in that folder; outside the app it opens the chat in the workspace for that folder. In a Git checkout on a branch the chat works in that checkout directly; `--new-worktree` or `-b BRANCH` gives it its own new worktree and branch instead. Outside Git it works directly in the folder. A chat made without a prompt is named after its first message.
+- One conversation and composer per chat, with grouped tool calls, highlighted code, inline HTML artifacts (sandboxed: no scripts or external resources), approvals and cancellation. The diff of each coding turn is saved and available with `ht2 diff`.
+- Sub-threads: an agent can start parallel runs in their own worktrees, shown inside its chat. Each sub-thread's result is sent back to the parent when its turn ends, and threads can message each other. A loop guard stops a chain of messages after 8 hops from your last message, and each thread accepts at most 30 messages from other threads until you message it again.
+- Secrets without the chat: when an agent needs an API key or password, the chat shows a masked form. Each value is saved in its own file under the app's data folder, readable only by you, and the agent gets the file path, never the value.
+- Codex threads cannot read env files: they run under a permission profile that denies reading or writing `.env`, `.env.*` and `*.env` in their checkout and project, enforced by Codex's sandbox. The same profile lets commits write the project's `.git` (not its hooks or config) and lets commands download from common package registries without asking. A command you approve to run outside the sandbox is not restricted, and Claude Code threads are not restricted this way.
+
+### Configuration
+
+Themes, keyboard shortcuts, the default agent and model, CLI paths, font size and the sidebar side come from a Lua config, `~/.config/heffatron2000/init.lua`, that reloads on save; agents can edit it for you. There is no settings panel. See [CONFIG.md](margin/CONFIG.md).
+
+This is an **unsigned development build**, not a production release. There is no merge or push UI; finish integrating a chat's changes with normal Git tools in its worktree. The embedded terminal uses xterm.js; libghostty is being considered for later.
 
 ## Install
 
@@ -69,18 +73,10 @@ Running the install command again also updates to the latest release.
 Requirements:
 
 - Node.js 22+, pnpm 10.12.1, Git, and current stable Rust.
-- Neovim (`nvim`) on PATH to open file references in the embedded terminal. macOS also checks `/opt/homebrew/bin/nvim` and `/usr/local/bin/nvim`. Install it separately; heffatron2000 does not bundle or install Neovim or replace your configuration.
-- An existing Git project with at least one commit.
-- **Codex CLI 0.172.x**. This adapter is developed against **0.172.0** and deliberately rejects other protocol versions rather than silently misinterpreting them.
-- Windows 10/11: Microsoft C++ Build Tools with “Desktop development with C++,” the Windows SDK, and WebView2. Use native Windows Git and Codex, not executables inside WSL. Initial packaging targets Windows x64.
-- macOS 13+: Xcode Command Line Tools (`xcode-select --install`). The native package uses system WKWebView; it does not bundle Chromium. Build on the desired architecture, or use the universal build below.
-
-Install Codex if needed and sign in through its own terminal flow:
-
-```sh
-npm install -g @openai/codex@0.172.0
-codex login
-```
+- An agent CLI: **Codex CLI 0.172.x** (the adapter rejects other protocol versions rather than misreading them) or **Claude Code**. Sign in through the CLI's own flow, such as `codex login`.
+- Neovim (`nvim`) on PATH to open file references. macOS also checks `/opt/homebrew/bin/nvim` and `/usr/local/bin/nvim`.
+- Windows 10/11: Microsoft C++ Build Tools with "Desktop development with C++", the Windows SDK, and WebView2. Use native Windows Git and agent CLIs, not ones inside WSL.
+- macOS 13+: Xcode Command Line Tools (`xcode-select --install`). The app uses the system WKWebView.
 
 From the repository root:
 
@@ -89,27 +85,23 @@ pnpm --dir margin install --frozen-lockfile
 pnpm --dir margin desktop
 ```
 
-Open **Settings → CLI diagnostics**. If the executable is not found, supply its absolute path. On Windows, the official global npm `codex.cmd` shim is supported by invoking its JavaScript entry with Node directly; arbitrary batch wrappers are refused. On macOS, Homebrew and common user binary locations are also searched. heffatron2000 never copies your Codex credentials into its database.
-
-Press `⌘N` / `Ctrl+N`, describe the change, and choose a Git project and optional model at the bottom of the popup. The searchable model picker reads the installed Codex CLI's available models; it does not start a task or model turn. Enter submits the popup prompt; Shift+Enter adds a newline. Escape or clicking outside dismisses it. `⌘+Enter` / `Ctrl+Enter` also starts the task from any popup field. Use `⌘T` / `Ctrl+T` or the pane header's **+** to add an empty tab, then choose its widget by name or key. Drag a tab onto a pane's edge to put **Full diff** beside **Chat**; there are no split buttons. Drag dividers to resize, use their arrow keys for keyboard resizing, or double-click a divider to reset it halfway. `Ctrl+Enter` / `⌘+Enter` submits from the single chat composer. Messages may result in worktree changes, subject to the agent's approvals. Coding turns save the diff automatically; **Capture diff** in **Full diff** saves it again on request.
-
-The Branch picker lists local and cached remote-tracking refs without fetching. New worktrees start at the selected branch's committed tip, or the project's committed HEAD by default; dependencies, ignored files, local environment files, and uncommitted changes are not copied or set up. **Last checkout on this branch** is available only for an existing local checkout already on that branch. Its files are used directly, including uncommitted changes; the agent can modify them. Use only repositories and CLI configuration you trust.
+The app opens with a terminal in your home folder. Run `ht2` there to turn it into a chat, or `ht2 "fix the flaky login test"` to start one with a first message. `ht2 doctor` checks Git, Neovim, the agent CLIs and the app. heffatron2000 never copies your agent credentials into its database.
 
 ## The `ht2` command
 
-`ht2` is the app binary run under another name. The install scripts put it on your PATH, and an installed (release) build also checks this when it starts: on macOS and Linux as a symlink in `~/.local/bin`, and on Windows as an `ht2.cmd` shim in `%LOCALAPPDATA%\heffatron2000\bin`, which is added to your user PATH. An existing working `ht2` is left alone. To point `ht2` at a development build, run `margin/src-tauri/target/debug/margin --cli install`.
+`ht2` is the app binary run under another name. The install scripts put it on your PATH, and an installed build also checks this when it starts: on macOS and Linux as a symlink in `~/.local/bin`, and on Windows as an `ht2.cmd` shim in `%LOCALAPPDATA%\heffatron2000\bin`. Inside the app's own terminals, `ht2` is always that build's, whatever else is on your PATH.
 
 ```sh
-ht2                         # open the new-task popup for this checkout
-ht2 "fix the flaky login test"   # start a task in this checkout right away, without focusing the app
-ht2 --new-worktree "try a refactor"   # give the task its own new worktree and branch instead
-pbpaste | ht2               # open the popup with the piped text as the prompt
-ht2 - < spec.md             # start a task with the prompt from stdin
-ht2 -b origin/main -m gpt-5 -w "add tests"   # branch, model, and wait for the turn
-ht2 ls | status | cd | diff | wait | open [FILE[:LINE]] | archive | config | doctor
+ht2                               # turn this terminal tab into a chat in this folder
+ht2 "fix the flaky login test"    # the same, sending a first message
+ht2 --new-worktree "try a refactor"   # give the chat its own new worktree and branch
+ht2 -b origin/main -a claude -m opus "add tests"   # worktree from a branch, agent, model
+pbpaste | ht2                     # first message from piped text
+ht2 resume [THREAD]               # turn this tab into an existing thread's chat
+ht2 ls | status | cd | diff | wait | archive | config | doctor | install
 ```
 
-By default `ht2` works in the checkout you run it from, on its current branch, like choosing **Last checkout** in the popup: the agent edits those files directly, and another thread active in the same checkout blocks it. Outside a branch (detached HEAD) it falls back to a new worktree. Run `ht2 help` for every option. Commands that only read history (`ls`, `status`, `cd`, `diff`, `wait`) open the database read-only and work while the app is closed. Commands that change something ask the running app, starting it first if needed; a task started from a prompt starts the app in the background. The app accepts these requests on a localhost port with a random token stored in `cli.json` in its data folder, readable only by your user. `ht2` cannot answer approvals; do that in the app.
+Run `ht2 help` for every option. Commands that only read history (`ls`, `status`, `cd`, `diff`, `wait`) open the database read-only and work while the app is closed. Commands that change something ask the running app, starting it if needed, over a localhost port with a random token stored in `cli.json` in the app's data folder, readable only by your user. `--wait` waits for the first turn to finish, outside the app only. `ht2` cannot answer approvals; do that in the chat.
 
 ## Build packages
 
@@ -171,33 +163,31 @@ GitHub provides `GITHUB_TOKEN` itself; the publish job asks for `contents: write
 pnpm --dir margin dev
 ```
 
-Opening the page in a browser runs a clearly marked, in-memory **interactive demo**, not a desktop runner. Finished-task, failed-check, stale, approval, and empty examples are selectable from the sidebar's demo disclosure. Replies, branch listings, and comparisons are canned illustrations; no model, command, or local file is connected. The terminal explicitly reports that it is unavailable. The native app never silently switches to demo data if its backend fails.
+Opening the page in a browser runs a clearly marked, in-memory **demo**: example chats are selectable from the sidebar, replies are canned, and terminals report that they are unavailable. The native app never silently switches to demo data if its backend fails.
 
-Development uses **Rsbuild's bundled server with React hot reload**, avoiding a serial ES-module request waterfall on high-latency portals. Production still uses the original **Vite build**, targets, and Tauri packaging. On identical frozen source, five cache-disabled Chromium runs at 250 ms emulated latency measured a median UI-ready time of **1.75 s → 0.79 s**, with **23 → 6 HTTP requests** (21 → 3 scripts). Direct HTML TTFB was approximately 1–2 ms for both servers. These are controlled development measurements, not a promise about every remote connection.
+Development uses **Rsbuild's bundled server with React hot reload**; production uses the **Vite build** and Tauri packaging.
 
 ## Checks
 
 ```sh
-pnpm --dir margin test
+pnpm --dir margin check
 pnpm --dir margin build
 cargo test --manifest-path margin/src-tauri/Cargo.toml --no-default-features
 cargo check --manifest-path margin/src-tauri/Cargo.toml
 cargo fmt --manifest-path margin/src-tauri/Cargo.toml --check
 ```
 
-Core tests use disposable Git repositories and, on Unix, a deterministic protocol-fixture subprocess. They exercise real worktree edits and a real verification command, not a model call. An explicitly ignored smoke test initializes the installed real Codex CLI, reads account state, and starts a read-only thread **without sending a model turn**. Run it with `MARGIN_CODEX_PATH` pointing at the CLI executable and `cargo test --manifest-path margin/src-tauri/Cargo.toml --no-default-features real_codex_initializes -- --ignored`.
+The frontend has no unit tests by design: check it by typechecking, building and using it. Backend behaviour is tested in Rust under `margin/src-tauri/tests`, with disposable Git repositories, real PTYs and, on Unix, a deterministic protocol-fixture subprocess instead of a model. The PTY tests start your login shell, so an unusual shell or Neovim configuration can make them fail. An ignored smoke test starts the installed Codex CLI **without sending a model turn**: set `MARGIN_CODEX_PATH` and run `cargo test --manifest-path margin/src-tauri/Cargo.toml --no-default-features real_codex_initializes -- --ignored`.
 
 ## Boundaries and data
 
-- Codex coding sessions use Codex's workspace-write sandbox, with network access off by default and supported execution/file-change escalations presented for approval. Unknown server capability requests are refused.
-- “Local” means CLI processes, worktrees, and heffatron2000's database live on your machine. **Codex still sends context to its configured model provider.** Questions are ordinary chat turns and may result in edits. heffatron2000 is not an offline model runtime or an independent security sandbox.
-- SQLite history and worktrees live in Tauri's per-user application data directory for `dev.heffatron2000.desktop`. They include code excerpts, conversations, and tool output and are **not encrypted**. Treat that directory like your source code; logs or assistant output can themselves contain sensitive information.
-- Snapshots compare the task worktree against the task's starting commit, including staged, unstaged, deleted, and nonignored untracked files. Binary and oversized content is explicitly inventoried, not shown as text. Text captures are limited to 256 KiB per file and 512 KiB per patch. Filenames must be UTF-8. Renames currently appear as delete/add pairs.
-- Evidence freshness is conservative and source-based: observed file writes invalidate previous executions; saved source fingerprints catch later differences. This is **not** continuous filesystem auditing or reproducibility proof. Ignored dependencies, environment variables, dirty submodule contents, external services, and unobserved change-then-revert sequences are outside that guarantee. Command output is limited to 64 KB per record.
-- On restart, active turns are marked interrupted and are never automatically replayed. Check partial changes before continuing. Approval support is intentionally limited to known command/file-change requests; tasks requiring interactive terminal input or unsupported Codex capabilities must continue in the CLI.
+- Codex sessions use Codex's workspace-write sandbox with network access off by default, apart from the package registries above; supported command and file-change escalations ask for approval, and unknown capability requests are refused.
+- "Local" means the CLI processes, worktrees and heffatron2000's database live on your machine. **The agent CLI still sends context to its model provider.** heffatron2000 is not an offline model runtime or an independent security sandbox.
+- Thread history and worktrees live in the app's per-user data folder. They include code excerpts, conversations and tool output and are **not encrypted**; treat that folder like your source code. Workspaces and layouts are kept in the app's local storage.
+- On restart, active turns are marked interrupted and never replayed automatically. Check partial changes before continuing.
 
 ## Layout
 
-- `margin/src`: task UI, chat, evidence and diff widgets, native IPC bridge, and isolated browser demo.
-- `margin/src-tauri/src`: Codex protocol client, session orchestration, Git snapshots, SQLite persistence, and desktop commands.
-- `margin/src-tauri/tests`: public-service, snapshot, and protocol integration tests.
+- `margin/src`: workspaces, panes and tabs, chat and terminal widgets, the native IPC bridge, and the browser demo.
+- `margin/src-tauri/src`: agent protocol clients, thread orchestration, terminals, Git worktrees and snapshots, SQLite persistence, the `ht2` CLI, the Lua config, and desktop commands.
+- `margin/src-tauri/tests`: service, CLI, terminal, worktree, config and protocol integration tests.

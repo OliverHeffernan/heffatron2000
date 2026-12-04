@@ -14,6 +14,7 @@ import {
   splitTab,
   type Layout,
   type PaneRegion,
+  type WidgetTab,
 } from "../lib/layout";
 import {
   chatMotions,
@@ -34,14 +35,15 @@ interface PaneKeys {
   active: boolean;
   shortcuts?: ShortcutMap;
   mode: string;
-  menuOpen: boolean;
   panes: PaneRegion[];
   focused?: string;
-  /** False while the thread is hidden or a dialog is open. */
+  /** False while the workspace is hidden or a dialog is open. */
   enabled: () => boolean;
   setFocusedId: (id: string) => void;
   setLayout: Dispatch<SetStateAction<Layout>>;
   restoreFocus: MutableRefObject<FocusTarget | null>;
+  /** A terminal tab that starts where tab `from` is. */
+  newTerminal: (from?: string | null) => Promise<WidgetTab>;
 }
 
 /** [focus, move, split, edge] for each direction in PANES mode. */
@@ -53,20 +55,15 @@ const directions = [
 ] as const;
 
 const focusTab = (tabId?: string | null) => document.getElementById(`tab-${tabId}`)?.focus();
-/** Focuses the selected thread, first asking the app to show a hidden Threads window. */
-const focusThread = () => {
-  if (document.querySelector<HTMLElement>(".sidebar")?.hidden) {
-    window.dispatchEvent(new Event("margin:show-threads"));
-  } else {
-    document.querySelector<HTMLElement>('.sidebar [aria-current="page"]')?.focus();
-  }
-};
+/** Asks the app to show the sidebar, popping it out if it is closed, and focus the
+ *  selected workspace. */
+const focusWorkspace = () => window.dispatchEvent(new Event("margin:show-workspaces"));
 
-/** Modal keyboard navigation inside a thread: PANES, then the widget modes (CHAT,
- *  TERMINAL, ...) and PROMPT. THREADS mode is handled by the app. */
+/** Modal keyboard navigation inside a workspace: PANES, then the widget modes (CHAT,
+ *  TERMINAL) and PROMPT. WORKSPACES mode is handled by the app. */
 export function usePaneKeys(options: PaneKeys) {
-  const { active, shortcuts, mode, menuOpen, panes, focused, enabled } = options;
-  const { setFocusedId, setLayout, restoreFocus } = options;
+  const { active, shortcuts, mode, panes, focused, enabled } = options;
+  const { setFocusedId, setLayout, restoreFocus, newTerminal } = options;
   // How much of a key sequence such as "g g" has been typed, and when.
   const sequence = useRef({ typed: 0, at: 0 });
   useEffect(() => {
@@ -89,9 +86,11 @@ export function usePaneKeys(options: PaneKeys) {
         const [, move, split, edge] = direction;
         if (match(event, split)) {
           const newPaneId = crypto.randomUUID();
-          restoreFocus.current = { paneId: newPaneId };
-          setFocusedId(newPaneId);
-          setLayout((previous) => splitPane(previous, pane.id, edge, newPaneId));
+          void newTerminal(pane.activeTab).then((item) => {
+            restoreFocus.current = { paneId: newPaneId };
+            setFocusedId(newPaneId);
+            setLayout((previous) => splitPane(previous, pane.id, edge, newPaneId, item));
+          });
         } else if (match(event, move)) {
           const tabId = pane.activeTab;
           const target = nearestPane(panes, region, edge);
@@ -134,7 +133,7 @@ export function usePaneKeys(options: PaneKeys) {
         (host.querySelector<HTMLElement>(".messages, .xterm textarea") ?? host).focus();
       } else if (match(event, "back")) {
         stop(event);
-        focusThread();
+        focusWorkspace();
       }
     }
 
@@ -188,7 +187,7 @@ export function usePaneKeys(options: PaneKeys) {
 
     const keydown = (event: KeyboardEvent) => {
       // The chat search box handles its own keys, including Escape.
-      const ignored = event.defaultPrevented || event.isComposing || menuOpen || mode === "search";
+      const ignored = event.defaultPrevented || event.isComposing || mode === "search";
       if (ignored || !enabled()) return;
       const target = event.target instanceof Element ? event.target : null;
       if (target?.closest('[role="menu"], [role="listbox"], [role="combobox"]')) return;
@@ -201,5 +200,5 @@ export function usePaneKeys(options: PaneKeys) {
     };
     document.addEventListener("keydown", keydown, true);
     return () => document.removeEventListener("keydown", keydown, true);
-  }, [active, shortcuts, mode, focused, menuOpen, panes]);
+  }, [active, shortcuts, mode, focused, panes]);
 }

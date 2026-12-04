@@ -1,29 +1,29 @@
 import { useEffect } from "react";
 import { matchesShortcut, type ShortcutMap } from "../lib/shortcuts";
-import type { Task } from "../lib/types";
 
-interface ThreadNavigation {
+interface WorkspaceNavigation {
   shortcuts?: ShortcutMap;
   /** Off while loading or while a dialog is open. */
   enabled: boolean;
   mode: string;
-  threads: Task[];
+  /** The workspaces' IDs, in sidebar order. */
+  ids: string[];
   selected: string;
   select: (id: string) => void;
 }
 
-const focusSelectedThread = () =>
-  document.querySelector<HTMLElement>(`[aria-current="page"]`)?.focus();
+const focusSelected = () =>
+  document.querySelector<HTMLElement>('.sidebar [aria-current="page"]')?.focus();
 const focusActiveTab = () =>
   document
-    .querySelector<HTMLElement>('.thread-workspace:not([hidden]) [role="tab"][tabindex="0"]')
+    .querySelector<HTMLElement>('.workspace-view:not([hidden]) [role="tab"][tabindex="0"]')
     ?.focus();
 
-/** THREADS mode: next and previous thread, and Enter to go down into the thread's panes. */
-export function useThreadNavigation(options: ThreadNavigation) {
-  const { shortcuts, enabled, mode, threads, selected, select } = options;
+/** WORKSPACES mode: next and previous workspace, and Enter to go down into its panes. */
+export function useWorkspaceNavigation(options: WorkspaceNavigation) {
+  const { shortcuts, enabled, mode, ids, selected, select } = options;
   useEffect(() => {
-    if (!shortcuts || !enabled || mode !== "threads") return;
+    if (!shortcuts || !enabled || mode !== "workspaces") return;
     const keydown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || document.querySelector("dialog[open]")) {
         return;
@@ -33,15 +33,15 @@ export function useThreadNavigation(options: ThreadNavigation) {
         'button, a, summary, input, select, textarea, [contenteditable="true"]',
       );
       const match = (name: keyof ShortcutMap) => matchesShortcut(event, shortcuts[name]);
-      const step = match("next_thread") ? 1 : match("previous_thread") ? -1 : 0;
+      const step = match("next_workspace") ? 1 : match("previous_workspace") ? -1 : 0;
       if (step && !target?.closest("input, textarea, select")) {
         event.preventDefault();
         event.stopPropagation();
-        const index = threads.findIndex((item) => item.id === selected);
-        const next = threads[Math.max(0, Math.min(threads.length - 1, index + step))];
+        const index = ids.indexOf(selected);
+        const next = ids[Math.max(0, Math.min(ids.length - 1, index + step))];
         if (next) {
-          select(next.id);
-          requestAnimationFrame(focusSelectedThread);
+          select(next);
+          requestAnimationFrame(focusSelected);
         }
       } else if (
         match("enter") &&
@@ -56,5 +56,5 @@ export function useThreadNavigation(options: ThreadNavigation) {
     };
     document.addEventListener("keydown", keydown, true);
     return () => document.removeEventListener("keydown", keydown, true);
-  }, [shortcuts, enabled, mode, threads, selected]);
+  }, [shortcuts, enabled, mode, ids.join("\n"), selected]);
 }

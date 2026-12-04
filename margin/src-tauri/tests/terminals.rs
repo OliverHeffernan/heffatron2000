@@ -41,7 +41,7 @@ fn real_interactive_pty_streams_utf8_cwd_resize_input_and_exit() {
     terminals.resize(&id, 111, 37).unwrap();
     assert!(terminals.resize(&id, 0, 10).is_err());
     // Octal output avoids confusing command echo with proof of UTF-8 delivery.
-    terminals.write(&id, "test -t 0 && test -t 1 && printf '\\120\\124\\131-\\303\\251\\342\\234\\223\\n'; printf '\\103\\117\\114\\117\\122:%s/%s\\n' \"$TERM\" \"$COLORTERM\"; printf '\\033[38;2;17;93;201m\\033[48;2;203;67;19mRGB\\033[0m\\n'; pwd; stty size; exit 7\r").unwrap();
+    terminals.write(&id, "test -t 0 && test -t 1 && printf '\\120\\124\\131-\\303\\251\\342\\234\\223\\n'; printf '\\103\\117\\114\\117\\122:%s/%s\\n' \"$TERM\" \"$COLORTERM\"; printf '\\111\\104:%s\\n' \"$HT2_TERMINAL\"; printf '\\033[38;2;17;93;201m\\033[48;2;203;67;19mRGB\\033[0m\\n'; pwd; stty size; exit 7\r").unwrap();
     let (bytes, event) = until(&rx, &id, |_, event| event.exited);
     let output = String::from_utf8(bytes).expect("raw bytes reconstruct valid UTF-8");
     assert!(output.contains("PTY-é✓"), "{output}");
@@ -53,6 +53,8 @@ fn real_interactive_pty_streams_utf8_cwd_resize_input_and_exit() {
         output.contains("\u{1b}[38;2;17;93;201m\u{1b}[48;2;203;67;19mRGB\u{1b}[0m"),
         "{output}"
     );
+    // ht2 run in the terminal names it with its session ID.
+    assert!(output.contains(&format!("ID:{id}")), "{output}");
     assert!(output.contains(root.path().to_str().unwrap()), "{output}");
     assert!(output.contains("37 111"), "{output}");
     assert_eq!(event.exit_code, Some(7));

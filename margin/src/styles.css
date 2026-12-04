@@ -1251,7 +1251,7 @@ main > .banner { margin: 8px 12px; flex-shrink: 0; max-height: 25dvh; overflow: 
 .pane-layout { flex: 1; display: flex; overflow: hidden; padding: 6px; }
 .pane-surface { position: relative; flex: 1; overflow: hidden; }
 .pane { display: flex; flex-direction: column; flex: 1; height: 100%; overflow: hidden; border: 1px solid var(--border); border-radius: 5px; background: var(--bg); container-type: inline-size; }
-.pane-toolbar { flex-shrink: 0; display: flex; align-items: center; gap: 3px; min-height: 35px; padding: 0; border-bottom: 1px solid var(--border); background: var(--panel); overflow: auto; }
+.pane-toolbar { flex-shrink: 0; display: flex; align-items: center; gap: 3px; min-height: 35px; padding: 0; overflow: auto; }
 .pane-toolbar select { width: 130px; flex-shrink: 1; min-width: 75px; border: 0; background: transparent; font-size: calc(11px * var(--font-scale)); padding: 3px 5px; min-height: 25px; }
 .pane-toolbar-space { flex: 1; }
 .pane-toolbar .icon { width: 26px; min-width: 26px; height: 25px; min-height: 25px; padding: 4px; border-color: transparent; }
@@ -1345,7 +1345,7 @@ kbd { display: inline-block; padding: 1px 5px; border: 1px solid var(--border); 
 .inline-terminal-closed { margin: 0; padding: 10px; color: var(--muted); }
 
 /* ── Islands, after IntelliJ IDEA's default theme ──────────────────────────────────────
-   The window is a canvas holding rounded islands: the Threads tool window and each editor
+   The window is a canvas holding rounded islands: the Workspaces tool window and each editor
    split. A main toolbar runs across the top, a tool window stripe down the side, and the
    status bar along the bottom, all on the canvas. */
 :root {
@@ -1359,45 +1359,7 @@ kbd { display: inline-block; padding: 1px 5px; border: 1px solid var(--border); 
 }
 html, body, .app-shell { background: var(--canvas); }
 
-.main-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  flex-shrink: 0;
-  height: 40px;
-  padding: 0 8px 0 6px;
-  background: linear-gradient(90deg, color-mix(in srgb, var(--project-color) 18%, var(--canvas)), var(--canvas) 460px);
-}
-.toolbar-widget {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  height: 30px;
-  min-height: 30px;
-  padding: 0 9px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--fg);
-  font-size: calc(13px * var(--font-scale));
-  font-weight: 500;
-  white-space: nowrap;
-}
-button.toolbar-widget:hover:not(:disabled) { background: color-mix(in srgb, var(--fg) 9%, transparent); }
-.branch-widget { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-weight: 400; }
-.branch-widget svg { flex-shrink: 0; }
-.project-icon {
-  display: inline-grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
-  background: linear-gradient(135deg, var(--project-color), color-mix(in srgb, var(--project-color) 70%, #000));
-  color: #fff;
-  font: 700 calc(9.5px * var(--font-scale)) / 1 var(--sans);
-  letter-spacing: 0.03em;
-}
-.main-toolbar-space { flex: 1; }
+
 
 .app-layout { gap: 0; padding: 0 3px 0 0; background: transparent; }
 .app-layout.sidebar-right { padding: 0 0 0 3px; }
@@ -1421,8 +1383,8 @@ button.toolbar-widget:hover:not(:disabled) { background: color-mix(in srgb, var(
 .stripe-button:hover:not(:disabled) { color: var(--fg); background: color-mix(in srgb, var(--fg) 9%, transparent); }
 .stripe-button[aria-pressed="true"] { color: var(--fg); background: color-mix(in srgb, var(--fg) 13%, transparent); }
 
-/* The Threads tool window is an island. */
-.app-layout > .sidebar {
+/* The Workspaces tool window is an island. */
+.sidebar-slot > .sidebar {
   height: auto;
   margin: 3px;
   padding: 0 6px 6px;
@@ -1430,12 +1392,10 @@ button.toolbar-widget:hover:not(:disabled) { background: color-mix(in srgb, var(
   border-radius: var(--island-radius);
   background: var(--bg);
 }
-.app-layout > .sidebar[hidden] { display: none; }
 .sidebar-right .sidebar { border-left: 1px solid var(--island-border); }
 .sidebar-divider { right: -4px; width: 6px; }
 .sidebar-divider.on-right { left: -4px; }
-.app-layout > .resizable-sidebar { overflow: visible; }
-.app-layout > .sidebar > .task-list { overflow: hidden; }
+.sidebar-slot > .sidebar > .task-list { overflow: hidden; }
 .tool-window-header { height: 40px; padding: 0 0 0 8px; }
 .tool-window-title { font-weight: 600; font-size: calc(13px * var(--font-scale)); }
 .task-card { gap: 2px; padding: 7px 9px; border-radius: 7px; }
@@ -1514,7 +1474,6 @@ button.toolbar-widget:hover:not(:disabled) { background: color-mix(in srgb, var(
   .workspace-scroll > .approval { margin: 16px 22px 4px; }
 }
 /* macOS draws its window buttons over the toolbar's left end. */
-.main-toolbar.title-bar { height: 42px; padding-left: 84px; }
 /* Banners inside an island keep clear of its edges. */
 .workspace-scroll > .banner { margin: 12px 16px 0; border-radius: 8px; }
 .secret-form {
@@ -1534,4 +1493,119 @@ button.toolbar-widget:hover:not(:disabled) { background: color-mix(in srgb, var(
 }
 .secret-field input {
   font-family: var(--mono, monospace);
+}
+
+/* ── Depth ─────────────────────────────────────────────────────────────────────────────
+   Islands are raised off a canvas darker than they are: a soft shadow below, a faint
+   highlight along the top edge, and headers a shade lighter than the body. The focused
+   island lifts further and glows with the accent. Everything derives from the theme's
+   colours, so custom themes get the same depth. */
+:root {
+  --canvas: color-mix(in srgb, var(--bg) 78%, #000);
+  --island-border: color-mix(in srgb, var(--fg) 8%, var(--bg));
+  --island-header: color-mix(in srgb, var(--fg) 3.5%, var(--bg));
+  --island-highlight: inset 0 1px 0 color-mix(in srgb, var(--fg) 7%, transparent);
+  --island-shadow: 0 1px 2px rgb(0 0 0 / 0.35), 0 6px 20px rgb(0 0 0 / 0.3);
+  --island-shadow-focused: 0 2px 4px rgb(0 0 0 / 0.4), 0 12px 32px rgb(0 0 0 / 0.38);
+  --raised-shadow: 0 1px 2px rgb(0 0 0 / 0.35), inset 0 1px 0 color-mix(in srgb, var(--fg) 9%, transparent);
+}
+:root[data-theme="light"] {
+  --canvas: color-mix(in srgb, var(--bg) 90%, #000);
+  --island-border: color-mix(in srgb, var(--fg) 10%, var(--bg));
+  --island-header: color-mix(in srgb, var(--fg) 2.5%, var(--bg));
+  --island-highlight: inset 0 1px 0 rgb(255 255 255 / 0.7);
+  --island-shadow: 0 1px 2px rgb(0 0 0 / 0.07), 0 6px 18px rgb(0 0 0 / 0.08);
+  --island-shadow-focused: 0 2px 4px rgb(0 0 0 / 0.09), 0 12px 30px rgb(0 0 0 / 0.13);
+  --raised-shadow: 0 1px 2px rgb(0 0 0 / 0.1), inset 0 1px 0 rgb(255 255 255 / 0.8);
+}
+
+/* Room between islands for their shadows. */
+.pane-layout.tabbed-pane-layout { --pane-gap: 5px; }
+.app-layout { padding: 0 5px 2px 0; }
+.app-layout.sidebar-right { padding: 0 0 2px 5px; }
+
+.tabbed-pane-layout .pane::before,
+.sidebar-slot > .sidebar,
+.app-layout > main > .empty {
+  box-shadow: var(--island-highlight), var(--island-shadow);
+  transition: box-shadow 160ms ease, border-color 160ms ease;
+}
+.sidebar-slot > .sidebar { margin: 5px; }
+.tabbed-pane-layout .pane.pane-focused::before {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--island-border));
+  box-shadow:
+    var(--island-highlight),
+    0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent),
+    var(--island-shadow-focused);
+}
+/* The pane's header is a shade lighter than its body. */
+.tool-window-header { border-bottom: 1px solid var(--island-border); margin: 0 -6px 6px; padding-left: 14px; padding-right: 6px; background: transparent; }
+
+/* Selected tabs and rows stand up from their island. */
+.tabbed-pane-layout .pane-tabs > button[aria-selected="true"],
+.sidebar-slot > .sidebar .task-card[aria-current="page"],
+.stripe-button[aria-pressed="true"] {
+  box-shadow: var(--raised-shadow);
+}
+.sidebar-slot > .sidebar .task-card[aria-current="page"],
+.sidebar-slot > .sidebar .task-card[aria-current="page"]:hover:not(:disabled) {
+  background: linear-gradient(
+    color-mix(in srgb, var(--accent) 34%, var(--bg)),
+    color-mix(in srgb, var(--accent) 26%, var(--bg))
+  );
+}
+
+
+@media (prefers-reduced-motion: reduce) {
+  .tabbed-pane-layout .pane::before,
+  .sidebar-slot > .sidebar { transition: none; }
+}
+
+/* Room for macOS's window buttons, which float over the window's top-left corner. */
+.titlebar-spacer { display: block; flex-shrink: 0; align-self: stretch; }
+
+/* ── Sidebar slot ──────────────────────────────────────────────────────────────────────
+   Open, the slot beside the panes is as wide as the sidebar and the panes ease aside as
+   it grows; closed or peeking it has no width. The sidebar slides in from the edge, and
+   while peeking floats over the panes with a deeper shadow, so the panes keep their size. */
+.app-layout { position: relative; }
+.tool-stripe { position: relative; z-index: 41; background: var(--canvas); }
+.sidebar-slot {
+  position: relative;
+  flex: 0 0 auto;
+  width: calc(var(--sidebar-width) + 10px);
+  transition: width 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.sidebar-slot.sidebar-closed,
+.sidebar-slot.sidebar-peek { width: 0; }
+.sidebar-slot > .sidebar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  flex: none;
+  width: var(--sidebar-width);
+  height: auto;
+  transition:
+    transform 240ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 180ms ease,
+    box-shadow 200ms ease;
+}
+.sidebar-slot.on-right > .sidebar { left: auto; right: 0; }
+.sidebar-slot.sidebar-closed > .sidebar {
+  transform: translateX(calc(-100% - 16px));
+  opacity: 0;
+  pointer-events: none;
+}
+.sidebar-slot.on-right.sidebar-closed > .sidebar { transform: translateX(calc(100% + 16px)); }
+.sidebar-slot.sidebar-peek { z-index: 40; }
+.sidebar-slot.sidebar-peek > .sidebar {
+  box-shadow: var(--island-highlight), 0 18px 48px rgb(0 0 0 / 0.45), 0 4px 12px rgb(0 0 0 / 0.3);
+}
+/* Dragging the sidebar's edge resizes it at once. */
+.sidebar-slot.resizing,
+.sidebar-slot.resizing > .sidebar { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-slot,
+  .sidebar-slot > .sidebar { transition: none; }
 }

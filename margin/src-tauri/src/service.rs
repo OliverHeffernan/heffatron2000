@@ -373,13 +373,23 @@ impl Service {
     }
     fn validated_worktree(&self, task: &Task) -> Result<PathBuf, String> {
         if task.repo_path.is_empty() {
-            let expected = fs::canonicalize(&self.data_dir)
-                .map_err(|e| e.to_string())?
-                .join("scratch")
-                .join(&task.id);
-            let root = fs::canonicalize(&task.worktree_path).map_err(|e| e.to_string())?;
+            let saved = Path::new(&task.worktree_path);
+            let root = fs::canonicalize(saved)
+                .map_err(|_| "This thread's folder is missing or has moved.".to_string())?;
+            let scratch = self.data_dir.join("scratch").join(&task.id);
+            let expected = if saved == scratch {
+                // A private scratch folder must still be the app's own.
+                fs::canonicalize(&self.data_dir)
+                    .map_err(|e| e.to_string())?
+                    .join("scratch")
+                    .join(&task.id)
+            } else {
+                // The plain folder a chat was started in, saved resolved: a symlink put in
+                // its place must not lead the agent somewhere else.
+                saved.to_path_buf()
+            };
             if root != expected || !root.is_dir() {
-                return Err("This thread's scratch folder is missing or has changed.".into());
+                return Err("This thread's folder is missing or has changed.".into());
             }
             return Ok(root);
         }
@@ -525,8 +535,69 @@ impl Service {
         options: Option<CreateTaskOptions>,
         harness: Option<&str>,
     ) -> Result<Task, String> {
-        self.create(repo_path, title, model, options, harness, None)
+        self.create(repo_path, title, model, options, harness, None, None)
     }
+    /// A chat for `folder`, as `ht2` starts from a terminal. In a Git checkout on a branch
+    /// it works in that checkout; with `new_worktree` (or on a detached HEAD) it gets its
+    /// own worktree. Outside Git it works directly in the folder.
+    pub fn create_in_folder(
+        &self,
+        folder: &Path,
+        title: &str,
+        model: Option<String>,
+        harness: Option<&str>,
+        branch: Option<String>,
+        new_worktree: bool,
+    ) -> Result<Task, String> {
+        let folder = fs::canonicalize(folder).map_err(|e| e.to_string())?;
+        if !folder.is_dir() {
+            return Err(format!("{} is not a folder.", folder.display()));
+        }
+        let Ok(root) = git::project_root(&folder) else {
+            if branch.is_some() || new_worktree {
+                return Err(format!(
+                    "{} is not inside a Git repository, so it has no branches or worktrees.",
+                    folder.display()
+                ));
+            }
+            return self.create("", title, model, None, harness, None, Some(folder));
+        };
+        let current = git::text(&folder, &["symbolic-ref", "-q", "HEAD"])
+            .ok()
+            .filter(|reference| !reference.is_empty());
+        let options = match branch {
+            Some(name) => {
+                let branch = git::list_branches(&root)?
+                    .into_iter()
+                    .find(|branch| branch.name == name || branch.r#ref == name)
+                    .ok_or_else(|| {
+                        format!("No local or remote-tracking branch named \"{name}\".")
+                    })?;
+                Some(CreateTaskOptions {
+                    branch_ref: branch.r#ref,
+                    checkout_mode: CheckoutMode::New,
+                })
+            }
+            None => current.map(|branch_ref| CreateTaskOptions {
+                branch_ref,
+                checkout_mode: if new_worktree {
+                    CheckoutMode::New
+                } else {
+                    CheckoutMode::Reuse
+                },
+            }),
+        };
+        self.create(
+            &root.to_string_lossy(),
+            title,
+            model,
+            options,
+            harness,
+            None,
+            None,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
     fn create(
         &self,
         repo_path: &str,
@@ -535,6 +606,7 @@ impl Service {
         options: Option<CreateTaskOptions>,
         harness: Option<&str>,
         parent_id: Option<String>,
+        folder: Option<PathBuf>,
     ) -> Result<Task, String> {
         let harness = match harness {
             Some(id) => harness::get(id)?,
@@ -562,7 +634,11 @@ impl Service {
         let reuse = options
             .as_ref()
             .is_some_and(|options| matches!(options.checkout_mode, CheckoutMode::Reuse));
-        let (worktree, branch, base_commit, notice) = if project_free {
+        let (worktree, branch, base_commit, notice) = if let (true, Some(folder)) =
+            (project_free, &folder)
+        {
+            (folder.clone(), String::new(), String::new(), "This chat works directly in its folder, which is not a Git repository. No branch was created and no diffs are saved.")
+        } else if project_free {
             let worktree = self.data_dir.join("scratch").join(&id);
             fs::create_dir_all(&worktree).map_err(|e| e.to_string())?;
             (worktree, String::new(), String::new(), "No project is attached to this thread. Files and terminal commands use its private scratch folder. No Git repository or branch was created.")
@@ -725,7 +801,7 @@ impl Service {
                 if runtime.cancelled.load(Ordering::Relaxed) {
                     task.status = "interrupted".into();
                     task.error = Some(if task.repo_path.is_empty() {
-                        "Stopped. Files remain in this thread's private scratch folder."
+                        "Stopped. Files remain in this thread's folder."
                     } else {
                         "Stopped. Partial changes remain in the local worktree; capture a diff to inspect them."
                     }.into());
@@ -997,6 +1073,7 @@ impl Service {
                     options,
                     Some(harness),
                     Some(parent.id.clone()),
+                    None,
                 )
                 .and_then(|child| {
                     if inherits && parent.effort.is_some() {

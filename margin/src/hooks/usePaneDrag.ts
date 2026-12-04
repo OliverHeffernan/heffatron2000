@@ -1,8 +1,10 @@
 import {
+  useLayoutEffect,
   useRef,
   useState,
   type Dispatch,
   type DragEvent,
+  type PointerEvent,
   type RefObject,
   type SetStateAction,
 } from "react";
@@ -16,7 +18,7 @@ import {
   type SplitEdge,
 } from "../lib/layout";
 
-/** A tab dragged onto another tab bar or a pane edge, or a whole tab group dragged by its bar. */
+/** A tab dragged onto another tab bar or a pane edge, with the browser's drag and drop. */
 type Drag = { kind: "tab" | "pane"; id: string };
 export type DropTarget = { paneId: string; edge: SplitEdge | null };
 
@@ -27,21 +29,163 @@ interface PaneDrag {
   setFocusedId: (id: string) => void;
   /** Animates the layout change a drop makes. */
   animate: () => void;
-  closeMenu: () => void;
 }
 
+/** A whole tab group being moved with the pointer, from empty space in its tab bar. */
+interface GroupDrag {
+  paneId: string;
+  pointer: number;
+  x: number;
+  y: number;
+  /** Past the few pixels that tell a drag from a click. */
+  started: boolean;
+  target: string | null;
+}
+
+const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
 /** Drag and drop between panes. Dropping a tab on a tab bar moves it; on a pane body,
- *  it splits that pane on the nearest edge. Dropping a tab bar swaps the two groups. */
+ *  it splits that pane on the nearest edge. A tab group dragged by its tab bar lifts the
+ *  whole pane, follows the pointer, and swaps places with the pane it is dropped on. */
 export function usePaneDrag({
   panes,
   surface,
   setLayout,
   setFocusedId,
   animate,
-  closeMenu,
 }: PaneDrag) {
   const dragging = useRef<Drag | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
+  const group = useRef<GroupDrag | null>(null);
+  /** Where a dropped group was on screen, to glide it into its new place. */
+  const landing = useRef<Map<HTMLElement, DOMRect> | null>(null);
+
+  /** A pane's frame and all its tabs' widgets, which move together. */
+  const groupElements = (paneId: string) => [
+    ...(surface.current?.querySelectorAll<HTMLElement>(`[data-pane-id="${CSS.escape(paneId)}"]`) ??
+      []),
+  ];
+  /** The pane under a point on screen, other than `except`. */
+  function paneAt(clientX: number, clientY: number, except: string) {
+    const rect = surface.current?.getBoundingClientRect();
+    if (!rect) return null;
+    const x = ((clientX - rect.left) / rect.width) * 100;
+    const y = ((clientY - rect.top) / rect.height) * 100;
+    const region = panes.find(
+      ({ node, ...box }) =>
+        node.id !== except &&
+        x >= box.x &&
+        x <= box.x + box.width &&
+        y >= box.y &&
+        y <= box.y + box.height,
+    );
+    return region?.node.id ?? null;
+  }
+  /** Lets a group's elements settle back to their places, then drops the inline styles. */
+  function settle(elements: HTMLElement[]) {
+    for (const element of elements) {
+      element.classList.remove("pane-group-dragging");
+      const clear = () => {
+        element.style.transition = "";
+        element.style.transform = "";
+      };
+      if (reducedMotion()) {
+        clear();
+        continue;
+      }
+      element.style.transition = "transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1)";
+      element.style.transform = "";
+      element.addEventListener("transitionend", clear, { once: true });
+      window.setTimeout(clear, 300);
+    }
+  }
+  function groupDown(event: PointerEvent<HTMLElement>, paneId: string) {
+    if (event.button !== 0) return;
+    // Controls keep their clicks, and the space under the window buttons moves the window.
+    if ((event.target as Element).closest("button, select, label, input, [data-tauri-drag-region]"))
+      return;
+    group.current = {
+      paneId,
+      pointer: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      started: false,
+      target: null,
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+  function groupMove(event: PointerEvent<HTMLElement>) {
+    const drag = group.current;
+    if (!drag || drag.pointer !== event.pointerId) return;
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
+    if (!drag.started) {
+      if (Math.hypot(dx, dy) < 4) return;
+      drag.started = true;
+      setFocusedId(drag.paneId);
+    }
+    // Moved directly, not through React, so the pane keeps up with the pointer.
+    for (const element of groupElements(drag.paneId)) {
+      element.classList.add("pane-group-dragging");
+      element.style.transition = "none";
+      element.style.transform = `translate(${dx}px, ${dy}px) scale(0.985)`;
+    }
+    const target = paneAt(event.clientX, event.clientY, drag.paneId);
+    if (target !== drag.target) {
+      drag.target = target;
+      setDropTarget(target ? { paneId: target, edge: null } : null);
+    }
+  }
+  function groupUp(event: PointerEvent<HTMLElement>, cancelled = false) {
+    const drag = group.current;
+    if (!drag || drag.pointer !== event.pointerId) return;
+    group.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    if (!drag.started) return;
+    setDropTarget(null);
+    const elements = groupElements(drag.paneId);
+    const target = cancelled ? null : drag.target;
+    if (!target) {
+      settle(elements);
+      return;
+    }
+    landing.current = new Map(
+      elements.map((element) => [element, element.getBoundingClientRect()] as const),
+    );
+    animate();
+    setLayout((previous) => movePane(previous, drag.paneId, target));
+  }
+  useLayoutEffect(() => {
+    // After a group drop: start each element where it was let go, then glide it home.
+    const before = landing.current;
+    if (!before) return;
+    landing.current = null;
+    for (const [element, rect] of before) {
+      if (!element.isConnected) continue;
+      element.style.transition = "none";
+      element.style.transform = "";
+      const after = element.getBoundingClientRect();
+      element.style.transform = `translate(${rect.left - after.left}px, ${rect.top - after.top}px) scale(0.985)`;
+      void element.offsetWidth;
+    }
+    settle([...before.keys()].filter((element) => element.isConnected));
+  }, [panes]);
+  useLayoutEffect(() => {
+    // Escape puts a dragged group back where it was.
+    const keydown = (event: KeyboardEvent) => {
+      const drag = group.current;
+      if (event.key !== "Escape" || !drag?.started) return;
+      event.preventDefault();
+      event.stopPropagation();
+      group.current = null;
+      setDropTarget(null);
+      settle(groupElements(drag.paneId));
+    };
+    document.addEventListener("keydown", keydown, true);
+    return () => document.removeEventListener("keydown", keydown, true);
+  }, []);
 
   const paneOf = (tabId: string) =>
     panes.find(({ node }) => node.tabs.some((item) => item.id === tabId));
@@ -60,7 +204,6 @@ export function usePaneDrag({
 
   function startDrag(event: DragEvent, drag: Drag) {
     event.stopPropagation();
-    closeMenu();
     dragging.current = drag;
     event.dataTransfer.effectAllowed = "move";
     event.dataTransfer.setData("text/plain", drag.id);
@@ -109,6 +252,9 @@ export function usePaneDrag({
   }
   return {
     dropTarget,
+    groupDown,
+    groupMove,
+    groupUp,
     clearDropTarget: () => setDropTarget(null),
     startDrag,
     endDrag,
