@@ -1,10 +1,12 @@
 import { memo, useMemo } from "react";
 import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { parseFileReference, type FileReference } from "../../lib/fileReferences";
 import { CodeBlock } from "./CodeBlock";
 import { MarkdownCode } from "./MarkdownCode";
 import { MarkdownImage } from "./MarkdownImage";
 import { MarkdownLink } from "./MarkdownLink";
+import { MarkdownTable } from "./MarkdownTable";
 import { MarkdownContext } from "./context";
 import "./Markdown.css";
 
@@ -19,11 +21,18 @@ interface RichTextProps extends FileLinks {
   artifacts?: boolean;
 }
 
-const components = { pre: CodeBlock, a: MarkdownLink, img: MarkdownImage, code: MarkdownCode };
+const components = {
+  pre: CodeBlock,
+  a: MarkdownLink,
+  img: MarkdownImage,
+  code: MarkdownCode,
+  table: MarkdownTable,
+};
+const remarkPlugins = [remarkGfm];
 
-/** Markdown from the agent. Raw HTML is never rendered. Memoized, and the parsed
- *  markdown is kept until the text changes, because a streaming thread re-renders
- *  every chat on screen many times a second. */
+/** GitHub-flavoured Markdown from the agent. Raw HTML is never rendered. Memoized,
+ *  and the parsed markdown is kept until the text changes, because a streaming
+ *  thread re-renders every chat on screen many times a second. */
 export const RichText = memo(function RichText({
   text,
   tool = false,
@@ -38,7 +47,12 @@ export const RichText = memo(function RichText({
   // read the context still get the current options.
   const markdown = useMemo(
     () => (
-      <Markdown skipHtml urlTransform={(href) => href} components={components}>
+      <Markdown
+        skipHtml
+        remarkPlugins={remarkPlugins}
+        urlTransform={(href) => href}
+        components={components}
+      >
         {text}
       </Markdown>
     ),
