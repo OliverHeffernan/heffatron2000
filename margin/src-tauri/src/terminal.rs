@@ -406,6 +406,7 @@ pub struct TerminalState {
 
 /// Interpreters whose scripts are often installed as commands, such as npm (a node
 /// script) or pip (a python one).
+#[cfg(unix)]
 const INTERPRETERS: [&str; 8] = [
     "node", "python", "python3", "ruby", "perl", "bun", "deno", "php",
 ];
