@@ -3,7 +3,7 @@
 //! One JSON request line gets one JSON reply line.
 use crate::{
     git,
-    model::{id, CheckoutMode, CreateTaskOptions, Task},
+    model::{id, Task},
     service::{Action, Service},
 };
 use serde::{Deserialize, Serialize};
@@ -34,31 +34,44 @@ struct Endpoint {
 )]
 pub enum Request {
     Ping,
-    /// Show the new-task popup. A project of "" means no project; None keeps the popup's default.
-    /// A branch ref preselects that branch's existing checkout.
-    NewPrompt {
-        project: Option<String>,
-        prompt: String,
-        branch: Option<String>,
-    },
-    /// Create a thread and send its first message, without touching the window.
-    Start {
-        project: String,
+    /// Start a chat in `folder` and show it: in place of the app terminal `terminal`
+    /// when `ht2` runs in one, otherwise in the workspace for the folder. A prompt
+    /// is sent as the chat's first message.
+    Chat {
+        folder: String,
         prompt: String,
         model: Option<String>,
         agent: Option<String>,
         branch: Option<String>,
-        reuse: bool,
+        new_worktree: bool,
+        terminal: Option<String>,
     },
-    /// Show a thread, optionally with a file from its worktree open in Neovim.
-    Open {
+    /// Show an existing thread as a chat, like Chat does with a new one.
+    Resume {
         task_id: String,
-        file: Option<String>,
-        line: Option<u32>,
+        folder: String,
+        terminal: Option<String>,
     },
     Archive {
         task_id: String,
         archived: bool,
+    },
+}
+
+/// What the window is asked to do after a request is validated.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "command",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum UiRequest {
+    /// Show the thread as a chat tab. `terminal` is the app terminal `ht2` ran in, whose
+    /// tab the chat replaces; without it, the chat opens in the workspace for `folder`.
+    ShowChat {
+        task_id: String,
+        folder: String,
+        terminal: Option<String>,
     },
 }
 
@@ -90,10 +103,9 @@ impl Server {
         Ok(Self { listener, token })
     }
 
-    /// Answers requests until the app exits. `ui` receives the requests that
-    /// change the window (NewPrompt and Open) after they are validated.
-    pub async fn run(self, service: Arc<Service>, ui: impl Fn(Request) + Send + Sync + 'static) {
-        let ui: Arc<dyn Fn(Request) + Send + Sync> = Arc::new(ui);
+    /// Answers requests until the app exits. `ui` receives what the window should show.
+    pub async fn run(self, service: Arc<Service>, ui: impl Fn(UiRequest) + Send + Sync + 'static) {
+        let ui: Arc<dyn Fn(UiRequest) + Send + Sync> = Arc::new(ui);
         let token: Arc<str> = self.token.into();
         loop {
             let Ok((stream, _)) = self.listener.accept().await else {
@@ -127,63 +139,92 @@ impl Server {
 
 async fn handle(
     service: Arc<Service>,
-    ui: Arc<dyn Fn(Request) + Send + Sync>,
+    ui: Arc<dyn Fn(UiRequest) + Send + Sync>,
     request: Request,
 ) -> Result<Value, String> {
     match request {
         Request::Ping => Ok(json!({ "pid": std::process::id() })),
-        Request::NewPrompt { .. } => {
-            ui(request);
-            Ok(Value::Null)
-        }
-        Request::Open {
-            ref task_id,
-            ref file,
-            line,
+        Request::Resume {
+            task_id,
+            folder,
+            terminal,
         } => {
-            let task = service.task(task_id)?;
-            if task.parent_id.is_some() && file.is_some() {
-                return Err("Files in a sub-thread's worktree cannot be opened in the app. Open its parent thread instead.".into());
+            let task = service.task(&task_id)?;
+            if task.parent_id.is_some() {
+                return Err(
+                    "Sub-threads are shown inside their parent's chat. Resume the parent instead."
+                        .into(),
+                );
             }
-            if let Some(file) = file {
-                if line == Some(0) {
-                    return Err("Line numbers start at 1.".into());
-                }
-                git::contained_file(&service.task_worktree(task_id)?, file)?;
+            if task.archived {
+                return Err(format!(
+                    "\"{}\" is archived. Restore it with ht2 unarchive first.",
+                    task.title
+                ));
             }
-            ui(request);
-            Ok(Value::Null)
+            ui(UiRequest::ShowChat {
+                task_id,
+                folder: workspace_folder(&folder)?,
+                terminal,
+            });
+            Ok(summary(&task))
         }
         Request::Archive { task_id, archived } => {
             let task = service.set_task_archived(&task_id, archived)?;
             Ok(summary(&task))
         }
-        Request::Start {
-            project,
+        Request::Chat {
+            folder,
             prompt,
             model,
             agent,
             branch,
-            reuse,
-        } => tokio::task::spawn_blocking(move || {
-            start(&service, &project, &prompt, model, agent, branch, reuse)
-                .map(|task| summary(&task))
-        })
-        .await
-        .map_err(|e| e.to_string())?,
+            new_worktree,
+            terminal,
+        } => {
+            let task = tokio::task::spawn_blocking(move || {
+                chat(
+                    &service,
+                    &folder,
+                    &prompt,
+                    model,
+                    agent,
+                    branch,
+                    new_worktree,
+                )
+                .map(|task| (task, folder))
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            let (task, folder) = task;
+            ui(UiRequest::ShowChat {
+                task_id: task.id.clone(),
+                folder: workspace_folder(&folder)?,
+                terminal,
+            });
+            Ok(summary(&task))
+        }
     }
 }
 
-fn start(
+/// The folder a workspace for `folder` would open: its Git project, or the folder itself.
+fn workspace_folder(folder: &str) -> Result<String, String> {
+    let folder = Path::new(folder);
+    let root = git::project_root(folder)
+        .or_else(|_| std::fs::canonicalize(folder).map_err(|e| e.to_string()))?;
+    Ok(root.to_string_lossy().into_owned())
+}
+
+fn chat(
     service: &Arc<Service>,
-    project: &str,
+    folder: &str,
     prompt: &str,
     model: Option<String>,
     agent: Option<String>,
     branch: Option<String>,
-    reuse: bool,
+    new_worktree: bool,
 ) -> Result<Task, String> {
-    // Like the popup: the configured model only applies to the configured agent.
+    // The configured model only applies to the configured agent.
     let settings = service.state()?.settings;
     let model = model.or_else(|| {
         agent
@@ -192,26 +233,7 @@ fn start(
             .then_some(settings.model)
             .flatten()
     });
-    let options = match branch {
-        None if reuse => return Err("Choose the branch whose checkout to reuse.".into()),
-        None => None,
-        Some(name) => {
-            let root = git::project_root(Path::new(project))?;
-            let branch = git::list_branches(&root)?
-                .into_iter()
-                .find(|branch| branch.name == name || branch.r#ref == name)
-                .ok_or_else(|| format!("No local or remote-tracking branch named \"{name}\"."))?;
-            Some(CreateTaskOptions {
-                branch_ref: branch.r#ref,
-                checkout_mode: if reuse {
-                    CheckoutMode::Reuse
-                } else {
-                    CheckoutMode::New
-                },
-            })
-        }
-    };
-    let title: String = prompt
+    let first_line: String = prompt
         .trim()
         .lines()
         .next()
@@ -219,9 +241,26 @@ fn start(
         .chars()
         .take(64)
         .collect();
-    let task =
-        service.create_task_with_options(project, &title, model, options, agent.as_deref())?;
-    service.start(&task.id, Action::Code(prompt.trim().into(), Vec::new()))?;
+    let title = if first_line.trim().is_empty() {
+        let name = Path::new(folder)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| folder.to_owned());
+        format!("Chat in {name}")
+    } else {
+        first_line
+    };
+    let task = service.create_in_folder(
+        Path::new(folder),
+        &title,
+        model,
+        agent.as_deref(),
+        branch,
+        new_worktree,
+    )?;
+    if !prompt.trim().is_empty() {
+        service.start(&task.id, Action::Code(prompt.trim().into(), Vec::new()))?;
+    }
     service.task(&task.id)
 }
 

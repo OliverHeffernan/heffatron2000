@@ -137,14 +137,16 @@ export interface ModelOption {
   defaultEffort: string | null;
 }
 /** A window request from the `ht2` command. A newPrompt project of "" means no project. */
-export type CliRequest =
-  | {
-      command: "newPrompt";
-      project: string | null;
-      prompt: string;
-      /** Preselect this branch's existing checkout. */ branch: string | null;
-    }
-  | { command: "open"; taskId: string; file: string | null; line: number | null };
+/** Asked of the window by `ht2`: show a thread as a chat tab, in place of the app terminal
+ *  `ht2` ran in, or else in the workspace for `folder`. */
+export type CliRequest = {
+  command: "showChat";
+  taskId: string;
+  folder: string;
+  terminal: string | null;
+};
+/** Where a terminal runs: a thread's worktree, or a workspace folder. */
+export type TerminalRoot = { taskId: string } | { folder: string };
 export interface TerminalEvent {
   sessionId: string;
   data: number[];
@@ -211,12 +213,20 @@ export interface MarginApi {
   listBranches(taskId: string): Promise<Branch[]>;
   compareBranch(taskId: string, baseRef: string): Promise<Snapshot>;
   openTerminal(
-    taskId: string,
+    root: TerminalRoot,
     cols: number,
     rows: number,
     file?: { path: string; line?: number },
   ): Promise<string>;
   writeTerminal(sessionId: string, data: string): Promise<void>;
+  /** Removes the clean Git worktrees `folders` are in, except ones holding a `keep`
+   *  folder or a running thread; returns the worktrees removed. */
+  removeCleanWorktrees(folders: string[], keep: string[]): Promise<string[]>;
+  /** The shell's current folder, whether a command runs in its foreground, and that
+   *  foreground program's name, such as zsh or nvim. */
+  terminalState(
+    sessionId: string,
+  ): Promise<{ cwd: string | null; busy: boolean; program: string | null }>;
   resizeTerminal(sessionId: string, cols: number, rows: number): Promise<void>;
   closeTerminal(sessionId: string): Promise<void>;
   /** Adds an inline terminal to the chat; its transcript reaches the agent with the next turn. */

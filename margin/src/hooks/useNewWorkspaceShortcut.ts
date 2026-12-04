@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 
-/** Cmd+N / Ctrl+N opens the new-task popup, unless another dialog is open. */
-export function useNewTaskShortcut(loaded: boolean, open: () => void) {
+/** Cmd+N / Ctrl+N opens a new workspace, unless a dialog is open. */
+export function useNewWorkspaceShortcut(loaded: boolean, open: () => void) {
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
       const command = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey;

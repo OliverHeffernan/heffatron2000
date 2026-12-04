@@ -5,29 +5,30 @@ import {
   FileImage,
   FileJson2,
   FileText,
-  FolderTree,
-  GitCompareArrows,
   MessageSquare,
-  Plus,
-  ShieldCheck,
-  Terminal,
   type LucideIcon,
 } from "lucide-react";
-import type { Widget, WidgetTab } from "../../lib/layout";
+import type { WidgetTab } from "../../lib/layout";
+import { programIcon, tile, type TabIcon } from "./programIcons";
 
-export const widgetIcons: Record<Widget, LucideIcon> = {
-  conversation: MessageSquare,
-  evidence: ShieldCheck,
-  diff: GitCompareArrows,
-  terminal: Terminal,
-  explorer: FolderTree,
-};
+/** Neovim's green, for the tiles of editor tabs, which run Neovim. */
+const editor = "#57a143";
+const chat = tile("chat", MessageSquare, "var(--accent)");
 
-/** An editor tab shows its file type; other tabs show their widget. */
-export function tabIcon(item: WidgetTab): LucideIcon {
-  if (item.widget === "empty") return Plus;
-  if (item.widget !== "terminal" || !item.file) return widgetIcons[item.widget];
-  const extension = item.file.path.split(/[\\/]/).at(-1)!.split(".").at(-1)!.toLowerCase();
+/** A terminal tab shows the program running in it, an editor tab its file's type, and a
+ *  chat tab the chat icon, each on a coloured tile. */
+export function tabIcon(item: WidgetTab, program?: string): TabIcon {
+  if (item.widget === "chat") return chat;
+  if (!item.file) return programIcon(program);
+  const glyph = fileGlyph(item.file.path);
+  return tile(`file:${fileGlyphs.indexOf(glyph)}`, glyph, editor);
+}
+
+const fileGlyphs = [FileImage, FileJson2, Braces, FileText, FileCode2, File];
+
+/** A file's type, from its extension. */
+function fileGlyph(path: string): LucideIcon {
+  const extension = path.split(/[\\/]/).at(-1)!.split(".").at(-1)!.toLowerCase();
   if (["png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "avif"].includes(extension))
     return FileImage;
   if (["json", "jsonc", "jsonl"].includes(extension)) return FileJson2;

@@ -1,0 +1,191 @@
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
+import { MessageSquareOff } from "lucide-react";
+import { api } from "../../lib/api";
+import { working } from "../../lib/format";
+import { findTab, panesOf, terminalTab, type Layout, type WidgetTab } from "../../lib/layout";
+import type { TabMark, TabStatus } from "../../lib/tabStatus";
+import { terminalTabs } from "../../lib/terminalTabs";
+import type { ShortcutMap } from "../../lib/shortcuts";
+import type { Task } from "../../lib/types";
+import type { Workspace } from "../../lib/workspaces";
+import { ArchivedNotice } from "../app/ArchivedNotice";
+import { PaneLayout } from "../panes/PaneLayout";
+import { ChatWidget } from "./ChatWidget";
+
+const TerminalPane = lazy(() => import("../widgets/TerminalPane"));
+
+interface WorkspaceViewProps {
+  workspace: Workspace;
+  setLayout: Dispatch<SetStateAction<Layout>>;
+  tasks: Task[];
+  active: boolean;
+  update: (task: Task) => void;
+  restore: (taskId: string) => void;
+  mode: string;
+  setMode: (mode: string) => void;
+  shortcuts?: ShortcutMap;
+  focusRequest?: { tabId: string; nonce: number };
+}
+
+/** One workspace's panes of terminal and chat tabs. It mounts on first view and stays
+ *  mounted, so its terminals keep running while another workspace is on screen. */
+export function WorkspaceView(props: WorkspaceViewProps) {
+  const { workspace, setLayout, tasks, active, update, restore, shortcuts } = props;
+  const [visited, setVisited] = useState(active);
+  useEffect(() => {
+    if (active) setVisited(true);
+  }, [active]);
+  const taskOf = (item: WidgetTab) => tasks.find((task) => task.id === item.taskId);
+  /** Each terminal tab's foreground program, such as zsh or nvim. */
+  const [programs, setPrograms] = useState<Record<string, string>>({});
+  /** Terminal tabs whose program is producing output by itself. */
+  const [busy, setBusy] = useState<Record<string, boolean>>({});
+  /** Outcomes and requests each tab shows until it is on screen. */
+  const [marks, setMarks] = useState<Record<string, TabMark>>({});
+  const mark = (tabId: string, next: TabMark) =>
+    setMarks((current) => (current[tabId] === next ? current : { ...current, [tabId]: next }));
+
+  // Tabs on screen: each pane's open tab, while this workspace is showing.
+  const onScreen = new Set(
+    active ? panesOf(workspace.layout).map((pane) => pane.activeTab) : [],
+  );
+  const onScreenKey = [...onScreen].join();
+  useEffect(() => {
+    // Seeing a tab clears what it was showing.
+    setMarks((current) => {
+      const seen = Object.keys(current).filter((id) => onScreen.has(id));
+      if (!seen.length) return current;
+      const next = { ...current };
+      for (const id of seen) delete next[id];
+      return next;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onScreenKey, marks]);
+
+  // A chat's turn that ends while it is not on screen marks its tab done, or failed.
+  const chatTabs = panesOf(workspace.layout)
+    .flatMap((pane) => pane.tabs)
+    .filter((item) => item.widget === "chat");
+  const previous = useRef(new Map<string, string>());
+  useEffect(() => {
+    for (const item of chatTabs) {
+      const task = taskOf(item);
+      if (!task) continue;
+      const before = previous.current.get(task.id);
+      previous.current.set(task.id, task.status);
+      if (!before || !["running", "asking", "needsApproval"].includes(before)) continue;
+      if (task.status === "idle") mark(item.id, "done");
+      if (task.status === "error") mark(item.id, "failed");
+    }
+  });
+
+  function status(item: WidgetTab): TabStatus | undefined {
+    if (item.widget === "chat") {
+      const task = taskOf(item);
+      if (task && (task.status === "needsApproval" || task.approvals.length)) return "attention";
+      if (task && working(task)) return "working";
+      return marks[item.id];
+    }
+    // Something that needs you outranks work that carries on.
+    if (marks[item.id] === "attention") return "attention";
+    return busy[item.id] ? "working" : marks[item.id];
+  }
+
+  /** A terminal starting where tab `from` is: a shell's current folder, or a chat's or
+   *  editor's worktree. Without one, it starts in the workspace's folder. */
+  async function newTerminal(from?: string | null) {
+    const source = from ? findTab(workspace.layout, from)?.item : undefined;
+    if (!source) return terminalTab();
+    if (source.widget === "terminal" && !source.file) {
+      const session = terminalTabs.sessionOf(source.id);
+      const state = session ? await api.terminalState(session).catch(() => null) : null;
+      return terminalTab(state?.cwd ?? source.cwd);
+    }
+    return terminalTab(taskOf(source)?.worktreePath || undefined);
+  }
+
+  function label(item: WidgetTab) {
+    if (item.widget === "chat") return taskOf(item)?.title ?? "Chat";
+    if (item.file) return item.file.path.split(/[\\/]/).at(-1)!;
+    return programs[item.id] ?? "Terminal";
+  }
+
+  return (
+    <div className="workspace-view thread-workspace" hidden={!active}>
+      {(visited || active) && (
+        <PaneLayout
+          workspaceId={workspace.id}
+          layout={workspace.layout}
+          setLayout={setLayout}
+          active={active}
+          mode={props.mode}
+          setMode={props.setMode}
+          shortcuts={shortcuts}
+          focusRequest={props.focusRequest}
+          label={label}
+          status={status}
+          newTerminal={newTerminal}
+          render={(item, openFile, close) => {
+            if (item.widget === "terminal") {
+              return (
+                <Suspense fallback={<p className="caption">Loading terminal…</p>}>
+                  <TerminalPane
+                    tabId={item.id}
+                    root={
+                      item.file && item.taskId
+                        ? { taskId: item.taskId }
+                        : { folder: item.cwd ?? workspace.folder }
+                    }
+                    file={item.file}
+                    exited={close}
+                    working={(next) =>
+                      setBusy((current) =>
+                        !!current[item.id] === next ? current : { ...current, [item.id]: next },
+                      )
+                    }
+                    mark={(next) => mark(item.id, next)}
+                    rename={(program) =>
+                      setPrograms((current) =>
+                        current[item.id] === program
+                          ? current
+                          : { ...current, [item.id]: program },
+                      )
+                    }
+                  />
+                </Suspense>
+              );
+            }
+            const task = taskOf(item);
+            if (!task) {
+              return (
+                <div className="empty">
+                  <MessageSquareOff size={20} aria-hidden="true" />
+                  <p>This chat's thread is no longer in your history.</p>
+                </div>
+              );
+            }
+            return (
+              <div className="thread-widget">
+                {task.archived && <ArchivedNotice restore={() => restore(task.id)} />}
+                <ChatWidget
+                  task={task}
+                  update={update}
+                  openReference={openFile}
+                  shortcuts={shortcuts}
+                />
+              </div>
+            );
+          }}
+        />
+      )}
+    </div>
+  );
+}

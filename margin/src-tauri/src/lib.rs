@@ -9,3 +9,4 @@ pub mod service;
 pub mod sidebar;
 pub mod store;
 pub mod terminal;
+pub mod worktrees;

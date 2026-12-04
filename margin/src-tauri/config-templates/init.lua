@@ -24,7 +24,7 @@
 -- Terminal: background foreground cursor selectionBackground black red green
 --   yellow blue magenta cyan white brightBlack brightRed brightGreen brightYellow
 --   brightBlue brightMagenta brightCyan brightWhite
--- Keymap actions: next_thread previous_thread enter back pane_left pane_down
+-- Keymap actions: next_workspace previous_workspace enter back pane_left pane_down
 --   pane_up pane_right move_pane_left move_pane_down move_pane_up move_pane_right
 --   split_left split_down split_up split_right previous_tab next_tab chat_down
 --   chat_up chat_half_down chat_half_up chat_top chat_bottom chat_search

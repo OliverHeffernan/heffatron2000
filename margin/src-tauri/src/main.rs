@@ -16,10 +16,10 @@ use tauri::{AppHandle, Emitter, Manager, State};
 /// Window requests from `ht2` that the frontend has not taken yet. They queue
 /// here so a request that arrives while the app is starting is not lost.
 #[derive(Default)]
-struct CliInbox(Mutex<Vec<ipc::Request>>);
+struct CliInbox(Mutex<Vec<ipc::UiRequest>>);
 
 #[tauri::command]
-fn take_cli_requests(inbox: State<'_, CliInbox>) -> Vec<ipc::Request> {
+fn take_cli_requests(inbox: State<'_, CliInbox>) -> Vec<ipc::UiRequest> {
     std::mem::take(&mut inbox.0.lock().unwrap())
 }
 
@@ -124,7 +124,7 @@ async fn list_models(
 #[tauri::command]
 async fn pick_project() -> Option<String> {
     rfd::AsyncFileDialog::new()
-        .set_title("Choose a Git project")
+        .set_title("Choose a folder")
         .pick_folder()
         .await
         .map(|p| p.path().to_string_lossy().into())
@@ -278,10 +278,13 @@ async fn compare_branch(
         .map_err(|e| e.to_string())?
 }
 #[tauri::command]
+/// A shell or Neovim in a thread's worktree (`task_id`), or in a workspace folder (`folder`).
+#[allow(clippy::too_many_arguments)]
 async fn open_terminal(
     service: State<'_, Arc<Service>>,
     terminals: State<'_, Arc<Terminals>>,
-    task_id: String,
+    task_id: Option<String>,
+    folder: Option<String>,
     cols: u16,
     rows: u16,
     path: Option<String>,
@@ -290,13 +293,19 @@ async fn open_terminal(
     let service = service.inner().clone();
     let terminals = terminals.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        terminals.open(
-            &service.task_worktree(&task_id)?,
-            cols,
-            rows,
-            path.as_deref(),
-            line,
-        )
+        let root = match (task_id, folder) {
+            (Some(task_id), _) => service.task_worktree(&task_id)?,
+            (None, Some(folder)) => {
+                let root = std::fs::canonicalize(&folder)
+                    .map_err(|_| format!("{folder} no longer exists."))?;
+                if !root.is_dir() {
+                    return Err(format!("{folder} is not a folder."));
+                }
+                root
+            }
+            (None, None) => return Err("A terminal needs a thread or a folder.".into()),
+        };
+        terminals.open(&root, cols, rows, path.as_deref(), line)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -324,6 +333,46 @@ async fn resize_terminal(
         .await
         .map_err(|e| e.to_string())?
 }
+/// Removes the Git worktrees a closed workspace was in when they have no uncommitted
+/// changes. `keep` holds folders still in use by other workspaces; running threads'
+/// folders are kept too.
+#[tauri::command]
+async fn remove_clean_worktrees(
+    service: State<'_, Arc<Service>>,
+    folders: Vec<String>,
+    keep: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let mut keep: Vec<std::path::PathBuf> = keep.into_iter().map(Into::into).collect();
+    keep.extend(
+        service
+            .state()?
+            .tasks
+            .iter()
+            .filter(|task| ["running", "asking", "needsApproval"].contains(&task.status.as_str()))
+            .filter(|task| !task.worktree_path.is_empty())
+            .map(|task| task.worktree_path.clone().into()),
+    );
+    let folders: Vec<std::path::PathBuf> = folders.into_iter().map(Into::into).collect();
+    let removed = tauri::async_runtime::spawn_blocking(move || {
+        margin_core::worktrees::remove_clean(&folders, &keep)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(removed
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect())
+}
+#[tauri::command]
+async fn terminal_state(
+    terminals: State<'_, Arc<Terminals>>,
+    session_id: String,
+) -> Result<margin_core::terminal::TerminalState, String> {
+    let terminals = terminals.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || terminals.state(&session_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
 #[tauri::command]
 async fn close_terminal(
     terminals: State<'_, Arc<Terminals>>,
@@ -333,6 +382,30 @@ async fn close_terminal(
     tauri::async_runtime::spawn_blocking(move || terminals.close(&session_id))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// A folder holding an `ht2` that is this build, for the app's own terminals, so `ht2`
+/// there reaches this app even beside an installed release.
+fn terminal_bin(data_dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .ok()?;
+    let bin = data_dir.join("bin");
+    std::fs::create_dir_all(&bin).ok()?;
+    #[cfg(unix)]
+    {
+        let link = bin.join("ht2");
+        if std::fs::read_link(&link).ok().as_deref() != Some(exe.as_path()) {
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(&exe, &link).ok()?;
+        }
+    }
+    #[cfg(windows)]
+    {
+        let copy = bin.join("ht2.exe");
+        std::fs::copy(&exe, &copy).ok()?;
+    }
+    Some(bin)
 }
 
 fn main() {
@@ -433,10 +506,13 @@ fn main() {
             });
             app.manage(service);
             let handle = app.handle().clone();
-            app.manage(Terminals::new(move |event| { let _ = handle.emit("margin://terminal", event); }));
+            let terminals = Terminals::new(move |event| { let _ = handle.emit("margin://terminal", event); });
+            let data_dir = app.path().app_data_dir()?;
+            terminals.set_app(data_dir.clone(), terminal_bin(&data_dir));
+            app.manage(terminals);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, load_config, set_task_archived, rename_task, reveal_worktree, open_worktree_terminal, project_icons, pick_project_icon, reset_project_icon, thread_details, list_harnesses, list_models, pick_project, create_task, list_project_branches, send_message, steer_message, provide_secrets, set_task_model, capture_diff, interrupt, approve, refresh_task, list_files, list_branches, compare_branch, add_inline_terminal, save_terminal_transcript, open_terminal, write_terminal, resize_terminal, close_terminal, take_cli_requests, update::check_for_update, update::install_update])
+        .invoke_handler(tauri::generate_handler![get_state, load_config, set_task_archived, rename_task, reveal_worktree, open_worktree_terminal, project_icons, pick_project_icon, reset_project_icon, thread_details, list_harnesses, list_models, pick_project, create_task, list_project_branches, send_message, steer_message, provide_secrets, set_task_model, capture_diff, interrupt, approve, refresh_task, list_files, list_branches, compare_branch, add_inline_terminal, save_terminal_transcript, open_terminal, write_terminal, resize_terminal, terminal_state, remove_clean_worktrees, close_terminal, take_cli_requests, update::check_for_update, update::install_update])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let service = window.state::<Arc<Service>>();

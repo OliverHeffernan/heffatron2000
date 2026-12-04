@@ -53,14 +53,16 @@ export const desktopApi: MarginApi = {
   listFiles: (taskId, path) => invoke<FileEntry[]>("list_files", { taskId, path }),
   listBranches: (taskId) => invoke<Branch[]>("list_branches", { taskId }),
   compareBranch: (taskId, baseRef) => invoke<Snapshot>("compare_branch", { taskId, baseRef }),
-  openTerminal: (taskId, cols, rows, file) =>
+  openTerminal: (root, cols, rows, file) =>
     invoke<string>("open_terminal", {
-      taskId,
+      ...root,
       cols,
       rows,
       ...(file ? { path: file.path, line: file.line ?? 1 } : {}),
     }),
   writeTerminal: (sessionId, data) => invoke("write_terminal", { sessionId, data }),
+  terminalState: (sessionId) => invoke("terminal_state", { sessionId }),
+  removeCleanWorktrees: (folders, keep) => invoke("remove_clean_worktrees", { folders, keep }),
   resizeTerminal: (sessionId, cols, rows) => invoke("resize_terminal", { sessionId, cols, rows }),
   closeTerminal: (sessionId) => invoke("close_terminal", { sessionId }),
   addInlineTerminal: (taskId) => invoke<Task>("add_inline_terminal", { taskId }),

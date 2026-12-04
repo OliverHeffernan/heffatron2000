@@ -21,15 +21,15 @@ const ACTIVE: [&str; 3] = ["running", "asking", "needsApproval"];
 const HELP: &str = "ht2 — heffatron2000 from the terminal
 
 Usage:
-  ht2                     Open the new-task popup for this folder's project
-  ht2 PROMPT…             Start a task here right away, without focusing the app
-  ht2 -                   Start a task with the prompt read from stdin
-  … | ht2                 Open the popup with stdin as the prompt
+  ht2                     Turn this terminal tab into a chat in this folder
+  ht2 PROMPT…             The same, sending PROMPT as the first message
+  ht2 -                   Read the first message from stdin
+  … | ht2                 The same, for piped text
   ht2 new PROMPT…         The same, for prompts that start with a command name
+  ht2 resume [THREAD]     Turn this terminal tab into an existing thread's chat
 
   ht2 ls                  List threads (--archived, --all, --json)
   ht2 status              Threads for this folder's project (--json)
-  ht2 open [FILE[:LINE]]  Show the thread for this folder, optionally with FILE in Neovim
   ht2 cd [THREAD]         Print a thread's worktree path: cd \"$(ht2 cd)\"
   ht2 diff [THREAD]       Print the latest saved patch
   ht2 wait [THREAD]       Wait for a thread's turn to finish; non-zero if it failed
@@ -38,15 +38,17 @@ Usage:
   ht2 doctor              Check git, Neovim, the agent CLIs and the app
   ht2 install             Put ht2 on your PATH for this build of the app
 
-Starting a task (by default it works in the current checkout, on its branch):
-  -p, --project PATH      Project folder (default: the current folder's Git root)
-      --no-project        Use a private scratch folder instead of a project
-      --new-worktree      Give the task its own new worktree instead of the current checkout
-  -b, --branch NAME       Start a new worktree from this local or remote-tracking branch
-      --reuse             With --branch, work in that branch's existing checkout
+Inside a heffatron2000 terminal, the chat replaces that terminal's tab. Anywhere else,
+it opens in the workspace for this folder, which is created if there is none.
+
+Starting a chat (by default it works in the current checkout, on its branch, or
+directly in the folder outside Git):
+  -p, --project PATH      Folder to work in (default: the current folder)
+      --new-worktree      Give the chat its own new worktree instead of the current checkout
+  -b, --branch NAME       Give the chat a new worktree from this local or remote-tracking branch
   -a, --agent ID          Agent CLI, such as codex or claude
   -m, --model NAME        Model for this thread
-  -w, --wait              Wait for the turn to finish
+  -w, --wait              Wait for the first turn to finish (outside the app only)
 
 THREAD is an ID prefix or part of a title. Without one, ht2 uses the thread whose
 worktree contains the current folder, or the newest thread in this project.";
@@ -188,7 +190,7 @@ impl Args {
 fn run(args: Vec<String>) -> Result<i32, String> {
     let (command, rest) = match args.first().map(String::as_str) {
         Some(
-            command @ ("new" | "ls" | "list" | "status" | "open" | "cd" | "diff" | "wait"
+            command @ ("new" | "ls" | "list" | "status" | "resume" | "cd" | "diff" | "wait"
             | "archive" | "unarchive" | "config" | "doctor" | "install" | "help"
             | "version"),
         ) => (command, &args[1..]),
@@ -287,9 +289,24 @@ fn run(args: Vec<String>) -> Result<i32, String> {
             );
             Ok(0)
         }
-        "open" => {
-            let args = Args::parse(rest, &[("thread", Some('t'), true)])?;
-            open(args.single()?, args.value("thread").as_deref(), &cwd)
+        "resume" => {
+            let args = Args::parse(rest, &[])?;
+            let tasks = history()?;
+            let task = select_thread(&tasks, args.single()?, &cwd)?;
+            // Sub-threads are shown inside their parent's chat.
+            let shown = match &task.parent_id {
+                Some(parent) => parent.clone(),
+                None => task.id.clone(),
+            };
+            send(
+                Request::Resume {
+                    task_id: shown,
+                    folder: cwd.to_string_lossy().into(),
+                    terminal: app_terminal(),
+                },
+                false,
+            )?;
+            Ok(0)
         }
         "config" => {
             let args = Args::parse(rest, &[("path", None, false)])?;
@@ -318,10 +335,8 @@ fn new(rest: &[String], cwd: &Path) -> Result<i32, String> {
         rest,
         &[
             ("project", Some('p'), true),
-            ("no-project", None, false),
             ("new-worktree", None, false),
             ("branch", Some('b'), true),
-            ("reuse", None, false),
             ("agent", Some('a'), true),
             ("model", Some('m'), true),
             ("wait", Some('w'), false),
@@ -331,25 +346,8 @@ fn new(rest: &[String], cwd: &Path) -> Result<i32, String> {
         Some(path) => cwd.join(path),
         None => cwd.to_path_buf(),
     };
-    if args.has("no-project")
-        && ["project", "branch", "reuse", "new-worktree"]
-            .iter()
-            .any(|flag| args.has(flag))
-    {
-        return Err(
-            "--no-project cannot be combined with --project, --branch, --reuse or --new-worktree."
-                .into(),
-        );
-    }
-    if args.has("reuse") && args.has("new-worktree") {
-        return Err("--reuse and --new-worktree cannot be combined.".into());
-    }
-    // The popup preselects the current checkout unless asked for a new worktree.
-    let popup_branch = || {
-        (!args.has("no-project") && !args.has("new-worktree"))
-            .then(|| current_branch(&folder))
-            .flatten()
-    };
+    let folder = std::fs::canonicalize(&folder)
+        .map_err(|_| format!("{} does not exist.", folder.display()))?;
     let mut prompt = args.positional.join(" ");
     let from_stdin = prompt == "-";
     if from_stdin || (prompt.is_empty() && !std::io::stdin().is_terminal()) {
@@ -357,162 +355,50 @@ fn new(rest: &[String], cwd: &Path) -> Result<i32, String> {
         std::io::stdin()
             .read_to_string(&mut prompt)
             .map_err(|e| format!("Could not read the prompt from stdin: {e}"))?;
-    }
-    if prompt.trim().is_empty() && !from_stdin {
-        if ["branch", "reuse", "agent", "model", "wait"]
-            .iter()
-            .any(|flag| args.has(flag))
-        {
-            return Err("--branch, --reuse, --agent, --model and --wait need a prompt. Without one, ht2 opens the popup.".into());
+        if from_stdin && prompt.trim().is_empty() {
+            return Err("The prompt from stdin is empty.".into());
         }
-        let project = if args.has("no-project") {
-            String::new()
-        } else {
-            // Outside a repository the popup shows why the folder cannot be used.
-            git::project_root(&folder)
-                .or_else(|_| std::fs::canonicalize(&folder).map_err(|e| e.to_string()))?
-                .to_string_lossy()
-                .into()
-        };
-        send(
-            Request::NewPrompt {
-                project: Some(project),
-                prompt: String::new(),
-                branch: popup_branch(),
-            },
-            false,
-        )?;
-        return Ok(0);
     }
-    if prompt.trim().is_empty() {
-        return Err("The prompt from stdin is empty.".into());
+    let terminal = app_terminal();
+    if args.has("wait") && (terminal.is_some() || prompt.trim().is_empty()) {
+        return Err(
+            "--wait needs a prompt, and works only outside heffatron2000's own terminals.".into(),
+        );
     }
-    if args.positional.is_empty() && !from_stdin {
-        // Piped text without a prompt argument fills in the popup for review.
-        let project = (!args.has("no-project"))
-            .then(|| git::project_root(&folder).ok())
-            .flatten()
-            .map_or(String::new(), |root| root.to_string_lossy().into());
-        send(
-            Request::NewPrompt {
-                project: Some(project),
-                prompt,
-                branch: popup_branch(),
-            },
-            false,
-        )?;
-        return Ok(0);
-    }
-    let (project, branch, reuse) = if args.has("no-project") {
-        (String::new(), None, false)
-    } else {
-        let root = git::project_root(&folder).map_err(|_| {
-            format!(
-                "{} is not inside a Git repository. Use --project PATH or --no-project.",
-                folder.display()
-            )
-        })?;
-        let (branch, reuse) = match args.value("branch") {
-            Some(branch) => (Some(branch), args.has("reuse")),
-            None if args.has("new-worktree") => (None, false),
-            None => match current_branch(&folder) {
-                Some(branch) => (Some(branch), true),
-                None if args.has("reuse") => {
-                    return Err("--reuse needs --branch when the folder is not on a branch.".into())
-                }
-                None => {
-                    eprintln!(
-                        "This checkout is not on a branch, so the task gets its own new worktree."
-                    );
-                    (None, false)
-                }
-            },
-        };
-        (root.to_string_lossy().into_owned(), branch, reuse)
-    };
+    let inside = terminal.is_some();
     let task = send(
-        Request::Start {
-            project,
+        Request::Chat {
+            folder: folder.to_string_lossy().into(),
             prompt,
             model: args.value("model"),
             agent: args.value("agent"),
-            branch,
-            reuse,
+            branch: args.value("branch"),
+            new_worktree: args.has("new-worktree"),
+            terminal,
         },
-        true,
+        false,
     )?;
     let id = task["id"].as_str().unwrap_or_default();
-    println!(
-        "Started {} · {}\n  {}",
-        short(id),
-        task["title"].as_str().unwrap_or_default(),
-        task["worktreePath"].as_str().unwrap_or_default()
-    );
+    // Inside the app this terminal is about to close, so there is nothing to print.
+    if !inside {
+        println!(
+            "Started {} · {}\n  {}",
+            short(id),
+            task["title"].as_str().unwrap_or_default(),
+            task["worktreePath"].as_str().unwrap_or_default()
+        );
+    }
     if args.has("wait") {
         return wait(id);
     }
     Ok(0)
 }
 
-/// The branch checked out in `folder`, as a full ref, when it is on one.
-fn current_branch(folder: &Path) -> Option<String> {
-    git::text(folder, &["symbolic-ref", "-q", "HEAD"])
+/// The app terminal this process runs in, when it runs in one.
+fn app_terminal() -> Option<String> {
+    std::env::var(crate::terminal::TERMINAL_ENV)
         .ok()
-        .filter(|reference| !reference.is_empty())
-}
-
-fn open(file: Option<&str>, thread: Option<&str>, cwd: &Path) -> Result<i32, String> {
-    let tasks = history()?;
-    let (path, line) = match file {
-        None => (None, None),
-        Some(file) => {
-            // Accept path:LINE and path:LINE:COLUMN, as compilers print them.
-            let mut parts = file.rsplitn(3, ':').collect::<Vec<_>>();
-            parts.reverse();
-            let numbers = parts.iter().skip(1).all(|part| part.parse::<u32>().is_ok());
-            let (path, line) = if parts.len() > 1 && numbers && !cwd.join(file).exists() {
-                (parts[0], parts[1].parse::<u32>().ok())
-            } else {
-                (file, None)
-            };
-            let full = std::fs::canonicalize(cwd.join(path))
-                .map_err(|_| format!("{path} does not exist."))?;
-            (Some(full), line)
-        }
-    };
-    let task = match (thread, &path) {
-        (None, Some(full)) => select_thread(&tasks, None, full.parent().unwrap_or(cwd))?,
-        _ => select_thread(&tasks, thread, cwd)?,
-    };
-    let file = match &path {
-        None => None,
-        Some(full) => {
-            let root = std::fs::canonicalize(&task.worktree_path).map_err(|e| e.to_string())?;
-            let relative = full.strip_prefix(&root).map_err(|_| {
-                format!(
-                    "{} is outside the worktree of \"{}\" ({}).",
-                    full.display(),
-                    task.title,
-                    root.display()
-                )
-            })?;
-            Some(relative.to_string_lossy().replace('\\', "/"))
-        }
-    };
-    // Sub-threads are shown inside their parent's chat.
-    let shown = match &task.parent_id {
-        Some(parent) if file.is_none() => parent.clone(),
-        _ => task.id.clone(),
-    };
-    send(
-        Request::Open {
-            task_id: shown,
-            file,
-            line,
-        },
-        false,
-    )?;
-    Ok(0)
+        .filter(|id| !id.trim().is_empty())
 }
 
 /// Sends a request to the app, starting the app first if it is not running.

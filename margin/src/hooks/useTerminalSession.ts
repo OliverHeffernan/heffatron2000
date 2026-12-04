@@ -6,7 +6,7 @@ import { useTheme } from "../components/ConfigProvider";
 import { api, desktop } from "../lib/api";
 import type { FileReference } from "../lib/fileReferences";
 import { errorText } from "../lib/format";
-import type { TerminalEvent } from "../lib/types";
+import type { TerminalEvent, TerminalRoot } from "../lib/types";
 
 /** Loads the bundled icon fallback, which xterm needs before it measures its cells. */
 async function loadIconFont() {
@@ -18,18 +18,43 @@ function exitStatus(program: string, exitCode: number | null) {
   return exitCode === null ? `${program} exited` : `${program} exited · code ${exitCode}`;
 }
 
-/** A native terminal drawn into `host`: Neovim on `file` when given, else a shell in the
- *  thread's worktree. `onActivity` runs after output or input, and with `closing` once
- *  more before the terminal is disposed. Returns the opening or exit status and any error. */
+export interface TerminalCallbacks {
+  /** After output or input, and with `closing` once more before the terminal is disposed. */
+  onActivity?: (terminal: Terminal, closing?: boolean) => void;
+  /** The session's ID once it opens, and null when it closes. */
+  onSession?: (session: string | null) => void;
+  /** The shell or editor exited. */
+  onExit?: () => void;
+  /** Output from the program, as it is drawn. */
+  onOutput?: () => void;
+  /** Keys typed or text pasted into the terminal. */
+  onInput?: () => void;
+  /** A program asked for attention: a bell, or a desktop notification (OSC 9 or 777). */
+  onAttention?: () => void;
+  /** The shell reported a command's exit code, through OSC 133;D. */
+  onCommandEnd?: (exitCode: number) => void;
+}
+
+/** A native terminal drawn into `host`: Neovim on `file` when given, else a shell in
+ *  `root`. Returns the opening or exit status and any error. */
 export function useTerminalSession(
   host: RefObject<HTMLDivElement | null>,
-  taskId: string,
+  root: TerminalRoot,
   file?: FileReference,
-  onActivity?: (terminal: Terminal, closing?: boolean) => void,
+  callbacks: TerminalCallbacks = {},
 ) {
+  const { onActivity, onSession } = callbacks;
+  const exit = useRef(callbacks.onExit);
+  exit.current = callbacks.onExit;
+
+  const rootKey = "taskId" in root ? `task:${root.taskId}` : `folder:${root.folder}`;
+  const sessionChange = useRef(onSession);
+  sessionChange.current = onSession;
   const terminalRef = useRef<Terminal | null>(null);
   const activity = useRef(onActivity);
   activity.current = onActivity;
+  const signals = useRef(callbacks);
+  signals.current = callbacks;
   const { theme } = useTheme();
   const palette = useRef(theme.terminal);
   palette.current = theme.terminal;
@@ -66,6 +91,21 @@ export function useTerminalSession(
       scrollback: 5000,
     });
     terminalRef.current = terminal;
+    terminal.onBell(() => signals.current.onAttention?.());
+    const notify = () => {
+      signals.current.onAttention?.();
+      return true;
+    };
+    terminal.parser.registerOscHandler(9, notify);
+    terminal.parser.registerOscHandler(777, notify);
+    terminal.parser.registerOscHandler(133, (data) => {
+      const [mark, code] = data.split(";");
+      if (mark === "D" && code !== undefined && /^\d+$/.test(code)) {
+        signals.current.onCommandEnd?.(Number(code));
+      }
+      // Not consumed, in case anything else reads shell marks.
+      return false;
+    });
     const fit = new FitAddon();
     terminal.loadAddon(fit);
     const visible = () => element.clientWidth > 0 && element.clientHeight > 0;
@@ -80,16 +120,21 @@ export function useTerminalSession(
       }
       if (event.sessionId !== session) return;
       if (event.data.length) {
-        terminal.write(new Uint8Array(event.data), () => activity.current?.(terminal));
+        terminal.write(new Uint8Array(event.data), () => {
+          signals.current.onOutput?.();
+          activity.current?.(terminal);
+        });
       }
       if (event.exited) {
         exited = true;
         activity.current?.(terminal);
         setStatus(exitStatus(path ? "Neovim" : "Shell", event.exitCode));
+        exit.current?.();
       }
     };
     const input = terminal.onData((data) => {
       if (session && !exited) void api.writeTerminal(session, data).catch(failure);
+      signals.current.onInput?.();
       activity.current?.(terminal);
     });
     const resize = () => {
@@ -120,12 +165,13 @@ export function useTerminalSession(
       }
       fit.fit();
       const target = path ? { path, line } : undefined;
-      const id = await api.openTerminal(taskId, terminal.cols, terminal.rows, target);
+      const id = await api.openTerminal(root, terminal.cols, terminal.rows, target);
       if (!alive) {
         await api.closeTerminal(id);
         return;
       }
       session = id;
+      sessionChange.current?.(id);
       setStatus("");
       early.splice(0).forEach(receive);
       if (visible()) terminal.focus();
@@ -144,10 +190,11 @@ export function useTerminalSession(
       unsubscribe?.();
       // The host also reaps exited sessions, so a failed close needs no handling.
       if (session) void api.closeTerminal(session).catch(() => undefined);
+      if (session) sessionChange.current?.(null);
       terminalRef.current = null;
       if (session) activity.current?.(terminal, true);
       terminal.dispose();
     };
-  }, [taskId, path, line]);
+  }, [rootKey, path, line]);
   return { status, error };
 }

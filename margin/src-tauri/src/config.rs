@@ -55,8 +55,8 @@ pub const TERMINAL: &[&str] = &[
     "brightWhite",
 ];
 pub const ACTIONS: &[&str] = &[
-    "next_thread",
-    "previous_thread",
+    "next_workspace",
+    "previous_workspace",
     "enter",
     "back",
     "pane_left",
@@ -228,7 +228,10 @@ local scalars = {
   agent = function(v) return v == nil or agents[v], "an agent ID or nil" end,
   model = function(v) return v == nil or (type(v) == "string" and v ~= ""), "a model name or nil" end,
 }
+-- Names from before workspaces replaced threads.
+local renamed = { next_thread = "next_workspace", previous_thread = "previous_workspace" }
 function api.keymap.set(action, key)
+  action = renamed[action] or action
   if not actions[action] then error(("unknown keymap action %q"):format(tostring(action)), 2) end
   if type(key) ~= "string" or not valid_key(key) then
     error(("invalid key %q for %s"):format(tostring(key), action), 2)

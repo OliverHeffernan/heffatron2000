@@ -35,11 +35,11 @@ Agents can read and edit this folder, so you can ask one to make a theme, switch
 
 ## Navigation modes
 
-Modes nest THREADS > PANES > widget (CHAT, TERMINAL, BRIEF, ...) > PROMPT. `enter` moves down a level and `back` (Escape) moves up; the mode follows focus, so clicking into the chat box puts you in PROMPT. Enter on a button, link or field keeps its normal meaning. Escape goes to the terminal (for Neovim and shells), so leaving TERMINAL uses `terminal_back` (default `shift+escape`). The current mode is shown at the bottom of the sidebar.
+Modes nest WORKSPACES > PANES > widget (CHAT, TERMINAL) > PROMPT. `enter` moves down a level and `back` (Escape) moves up; the mode follows focus, so clicking into the chat box puts you in PROMPT. Enter on a button, link or field keeps its normal meaning. Escape goes to the terminal (for Neovim and shells), so leaving TERMINAL uses `terminal_back` (default `shift+escape`). The current mode is shown in the status bar. Going back into WORKSPACES while the sidebar is closed pops it out over the panes until you go back down.
 
 | Action | Default | |
 |---|---|---|
-| `next_thread`, `previous_thread` | `j`, `k` | THREADS |
+| `next_workspace`, `previous_workspace` | `j`, `k` | WORKSPACES (the older names `next_thread` and `previous_thread` still work) |
 | `pane_left/down/up/right` | `h j k l` | PANES: move focus |
 | `move_pane_left/down/up/right` | `shift+h/j/k/l` | PANES: split the tab off in that direction, or move a lone tab into the next group |
 | `split_left/down/up/right` | `ctrl+h/j/k/l` | PANES: split the focused pane |

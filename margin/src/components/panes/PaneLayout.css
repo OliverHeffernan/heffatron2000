@@ -6,26 +6,34 @@
   --island-radius: 10px;
   background: transparent;
 }
+/* A pane is its tab bar, sitting on the window canvas, above an island holding its widgets.
+   The pane element itself only places them; ::before draws the island under the tab bar. */
 .tabbed-pane-layout .pane {
   position: absolute;
+  box-sizing: border-box;
+  /* The generic .pane rule in styles.css draws a box; here the island does that. */
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+}
+.tabbed-pane-layout .pane::before {
+  content: "";
+  position: absolute;
+  inset: var(--pane-toolbar-height) 0 0 0;
   box-sizing: border-box;
   border: 1px solid var(--island-border);
   border-radius: var(--island-radius);
   background: var(--bg);
-  overflow: visible;
-}
-.tabbed-pane-layout .pane.pane-drop-target {
-  outline: 2px solid var(--focus, #8aa8d7);
-  outline-offset: -3px;
+  pointer-events: none;
 }
 .tabbed-pane-layout .pane-toolbar {
   box-sizing: border-box;
   height: calc(var(--pane-toolbar-height) - 1px);
   min-height: 0;
   padding: 0 6px;
-  border-bottom: 1px solid var(--island-border);
-  border-radius: var(--island-radius) var(--island-radius) 0 0;
   background: transparent;
+  border: none;
   gap: 2px;
   overflow: auto hidden;
   scrollbar-width: thin;
@@ -117,41 +125,16 @@
   outline: 0;
 }
 .tabbed-pane-layout .pane-widget-options kbd { margin-left: auto; color: var(--muted); font-size: calc(11px * var(--font-scale)); }
-.tabbed-pane-layout .pane-tab-menu {
-  position: fixed;
-  z-index: 100;
-  min-width: 176px;
-  padding: 4px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--panel);
-  color: var(--fg);
-  box-shadow: var(--popup-shadow);
-}
-.tabbed-pane-layout .pane-tab-menu > button {
-  display: block;
-  width: 100%;
-  min-height: 26px;
-  padding: 3px 10px;
-  border: 0;
-  border-radius: 4px;
-  text-align: left;
-  justify-content: flex-start;
-  background: transparent;
-  color: inherit;
-  font-size: calc(12.5px * var(--font-scale));
-}
-.tabbed-pane-layout .pane-tab-menu > button:is(:hover, :focus-visible) {
-  background: var(--selection);
-  outline: 0;
-}
 .tabbed-pane-layout .pane-widget-host {
   position: absolute;
   box-sizing: border-box;
   /* Geometry is inset by the border and fixed-height toolbar, without nesting. */
   container-type: inline-size;
-  /* Clips widgets with their own background, such as the terminal, to the island's corners. */
-  border-radius: 0 0 calc(var(--island-radius) - 1px) calc(var(--island-radius) - 1px);
+  /* Clips widgets with their own background, such as the terminal, inside the island's
+     border and corners; the transparent border lets the island's own border show. */
+  border: 1px solid transparent;
+  border-radius: var(--island-radius);
+  background-clip: padding-box;
   overflow: hidden;
 }
 .tabbed-pane-layout .pane-widget-host[hidden] { display: none !important; }
@@ -187,4 +170,181 @@
     transition: none;
     animation: none;
   }
+}
+
+/* A tab's icon on a rounded tile of its program's colour, lit from above like a key cap. */
+.program-tile {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: var(--tile-size, 18px);
+  height: var(--tile-size, 18px);
+  border-radius: 5px;
+  color: var(--tile-ink, #fff);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--tile) 72%, #fff),
+    var(--tile) 70%
+  );
+  box-shadow:
+    inset 0 0 0 0.5px color-mix(in srgb, #fff 22%, transparent),
+    inset 0 1px 0 color-mix(in srgb, #fff 30%, transparent),
+    0 1px 2px rgb(0 0 0 / 0.35);
+}
+.program-tile svg { display: block; filter: drop-shadow(0 0.5px 0 rgb(0 0 0 / 0.18)); }
+/* Tabs that are not open are a little quieter. */
+.tabbed-pane-layout .pane-tabs > button[aria-selected="false"] .program-tile { opacity: 0.82; }
+.tabbed-pane-layout .pane-tabs > button:hover .program-tile { opacity: 1; }
+
+/* A tab group lifted by its tab bar floats above the others while it follows the pointer. */
+.tabbed-pane-layout .pane-toolbar { cursor: grab; user-select: none; -webkit-user-select: none; }
+.tabbed-pane-layout :is(.pane, .pane-widget-host).pane-group-dragging {
+  z-index: 20;
+  cursor: grabbing;
+  will-change: transform;
+}
+.tabbed-pane-layout .pane.pane-group-dragging::before {
+  box-shadow: var(--island-highlight), 0 18px 48px rgb(0 0 0 / 0.45), 0 4px 12px rgb(0 0 0 / 0.3);
+}
+.tabbed-pane-layout .pane-widget-host.pane-group-dragging { z-index: 21; }
+.tabbed-pane-layout .pane.pane-drop-target::before {
+  outline: 2px solid var(--focus, #8aa8d7);
+  outline-offset: -2px;
+  background: color-mix(in srgb, var(--focus, #8aa8d7) 8%, var(--bg));
+}
+
+/* ── Tab tray ──────────────────────────────────────────────────────────────────────────
+   With two or more tabs, a pane's tabs sit together in one rounded tray, a little lighter
+   than the canvas, and the open tab is a darker pill pressed into it. A lone tab is just
+   its icon and name on the canvas. */
+.tabbed-pane-layout .pane-tabs {
+  flex: 0 1 auto;
+  align-self: center;
+  box-sizing: border-box;
+  height: 34px;
+  padding: 3px;
+  gap: 2px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  scrollbar-width: none;
+}
+.tabbed-pane-layout .pane-tabs::-webkit-scrollbar { display: none; }
+.tabbed-pane-layout .pane-tabs.pane-tabs-tray {
+  border-color: color-mix(in srgb, var(--fg) 7%, transparent);
+  background: linear-gradient(
+    color-mix(in srgb, var(--fg) 6%, var(--canvas)),
+    color-mix(in srgb, var(--fg) 4%, var(--canvas))
+  );
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--fg) 5%, transparent),
+    0 1px 2px rgb(0 0 0 / 0.25);
+}
+.tabbed-pane-layout .pane-tabs > button {
+  height: 26px;
+  max-width: 260px;
+  padding: 0 12px 0 5px;
+  gap: 8px;
+  border-radius: 999px;
+}
+.tabbed-pane-layout .pane-tab-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tabbed-pane-layout .pane-tabs-tray > button:hover {
+  background: color-mix(in srgb, var(--fg) 5%, transparent);
+}
+.tabbed-pane-layout .pane-tabs-tray > button[aria-selected="true"],
+.tabbed-pane-layout .pane.pane-focused .pane-tabs-tray > button[aria-selected="true"] {
+  color: var(--fg);
+  border-color: color-mix(in srgb, var(--fg) 9%, transparent);
+  background: color-mix(in srgb, var(--canvas) 70%, #000);
+  box-shadow:
+    inset 0 1px 2px rgb(0 0 0 / 0.35),
+    0 1px 0 color-mix(in srgb, var(--fg) 6%, transparent);
+}
+/* The focused pane's open tab keeps a hint of the accent. */
+.tabbed-pane-layout .pane.pane-focused .pane-tabs-tray > button[aria-selected="true"] {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+:root[data-theme="light"] .tabbed-pane-layout .pane-tabs-tray > button[aria-selected="true"] {
+  background: var(--bg);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.12);
+}
+/* A lone tab has no handle around it; its name is brighter in the focused pane. */
+.tabbed-pane-layout .pane-tabs:not(.pane-tabs-tray) > button[role="tab"],
+.tabbed-pane-layout .pane-tabs:not(.pane-tabs-tray) > button[role="tab"]:hover,
+.tabbed-pane-layout .pane.pane-focused .pane-tabs:not(.pane-tabs-tray) > button[role="tab"][aria-selected="true"] {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--muted);
+}
+.tabbed-pane-layout .pane.pane-focused .pane-tabs:not(.pane-tabs-tray) > button[role="tab"] { color: var(--fg); }
+.tabbed-pane-layout .pane-tabs .program-tile { border-radius: 6px; }
+
+/* ── Tab status ── working dots, then a dot for needs you, failed or finished. */
+.tab-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  margin-left: 2px;
+}
+.tab-indicator i {
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.tab-working { color: var(--muted); }
+.tab-working i { width: 4px; height: 4px; animation: tab-working 1.2s ease-in-out infinite; }
+.tab-working i:nth-child(2) { animation-delay: 0.15s; }
+.tab-working i:nth-child(3) { animation-delay: 0.3s; }
+.tab-attention { color: var(--warning, #e5a50a); }
+.tab-attention i { box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 25%, transparent); animation: tab-attention 1.6s ease-in-out infinite; }
+.tab-failed { color: var(--red, #e5484d); }
+.tab-done { color: var(--green, #46a758); }
+.tab-failed i, .tab-done i { box-shadow: 0 0 6px color-mix(in srgb, currentColor 60%, transparent); }
+@keyframes tab-working {
+  0%, 60%, 100% { opacity: 0.35; transform: translateY(0); }
+  30% { opacity: 1; transform: translateY(-1.5px); }
+}
+@keyframes tab-attention {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 45%, transparent); }
+  50% { box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 0%, transparent); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tab-indicator i { animation: none; }
+  .tab-working i { opacity: 0.8; }
+}
+
+/* The tray sits at the top of its tab bar, 6px above its island. Panes below another
+   rise 4px (see position.ts), leaving the tray 6px below the island above too. */
+.tabbed-pane-layout { --pane-tray-lift: 4px; }
+.tabbed-pane-layout .pane-toolbar { align-items: flex-start; }
+.tabbed-pane-layout .pane-tabs { align-self: flex-start; }
+
+/* A closed tab's handle shrinks and fades where it was while the others slide over. */
+.tabbed-pane-layout .pane-tabs > .pane-tab-leaving {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 8px;
+  box-sizing: border-box;
+  height: 26px;
+  padding: 0 12px 0 5px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: calc(12.5px * var(--font-scale));
+  pointer-events: none;
+  animation: tab-leave 200ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+}
+@keyframes tab-leave {
+  from { max-width: var(--from); opacity: 1; transform: scale(1); }
+  60% { opacity: 0; }
+  to { max-width: 0; padding: 0; margin-left: -2px; opacity: 0; transform: scale(0.9); }
+}
+.tabbed-pane-layout .pane-tabs {
+  transition: background-color 200ms ease, border-color 200ms ease, box-shadow 200ms ease;
 }

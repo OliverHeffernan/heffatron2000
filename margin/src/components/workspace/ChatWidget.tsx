@@ -2,11 +2,10 @@ import { useState } from "react";
 import { CircleAlert } from "lucide-react";
 import { toNewAttachment, useAttachments } from "../../hooks/useAttachments";
 import { useStickToBottom } from "../../hooks/useStickToBottom";
-import { api, desktop } from "../../lib/api";
+import { api } from "../../lib/api";
 import type { FileReference } from "../../lib/fileReferences";
 import { errorText, interruptible, working } from "../../lib/format";
 import { useHarnessName } from "../../lib/harnesses";
-import type { Widget } from "../../lib/layout";
 import type { ShortcutMap } from "../../lib/shortcuts";
 import { openSecretRequests } from "../../lib/secrets";
 import type { Task } from "../../lib/types";
@@ -14,30 +13,24 @@ import { ApprovalRequest } from "./ApprovalRequest";
 import { ChatSearch } from "./ChatSearch";
 import { Composer } from "./Composer";
 import { Conversation } from "./Conversation";
-import { EvidencePanel } from "./EvidencePanel";
 import { ModelPicker } from "./ModelPicker";
 import { SecretForm } from "./SecretForm";
-import { SnapshotNotices } from "./SnapshotNotices";
-import { WorkspaceFooter } from "./WorkspaceFooter";
 import { WorkspaceHeader } from "./WorkspaceHeader";
 
-interface WorkspaceProps {
+interface ChatWidgetProps {
   task: Task;
   update: (task: Task) => void;
-  /** Which of the thread's widgets this is: Chat or Evidence. */
-  tab: Widget;
   openReference: (reference: FileReference) => void;
   shortcuts?: ShortcutMap;
 }
 
-/** The Chat and Evidence widgets, which share a thread's status and actions. */
-export function Workspace({ task, update, tab, openReference, shortcuts }: WorkspaceProps) {
+/** A chat tab: one thread's conversation, approvals and composer. */
+export function ChatWidget({ task, update, openReference, shortcuts }: ChatWidgetProps) {
   const agent = useHarnessName(task.harness);
   const [draft, setDraft] = useState("");
   const attachments = useAttachments();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const snapshot = task.snapshots.at(-1);
   const secrets = task.archived || working(task) ? [] : openSecretRequests(task);
   const busy = task.archived || working(task) || pending || task.approvals.length > 0;
   /** While the agent works on a message, a new one steers that turn instead of waiting. */
@@ -46,9 +39,8 @@ export function Workspace({ task, update, tab, openReference, shortcuts }: Works
   const terminal = draft.trim() === "/term" && !task.archived;
   const composerBlocked =
     busy && !terminal && !(steering && !pending && !task.approvals.length);
-  const chat = tab === "conversation";
   /** The chat follows new output while the reader is at its end. */
-  const follow = useStickToBottom<HTMLDivElement>(chat, task.id);
+  const follow = useStickToBottom<HTMLDivElement>(true, task.id);
 
   const interrupt = () => void run(() => api.interrupt(task.id));
   /** Runs one action at a time and shows its failure above the widget. */
@@ -89,14 +81,22 @@ export function Workspace({ task, update, tab, openReference, shortcuts }: Works
     }
     const send = steering ? api.steerMessage : api.sendMessage;
     follow.pin();
-    void run(() => send(task.id, text, files.map(toNewAttachment)), clear);
+    // A chat started without a prompt is named after its first message.
+    const first = !task.messages.some((message) => message.role === "user");
+    const title = text.split("\n")[0].trim().slice(0, 64);
+    void run(async () => {
+      await send(task.id, text, files.map(toNewAttachment));
+      if (first && title && task.title.startsWith("Chat in ")) {
+        update(await api.renameTask(task.id, title));
+      }
+    }, clear);
   }
 
   return (
-    <section className={`workspace widget-${tab}`} aria-label={chat ? "Chat" : "Evidence"}>
+    <section className="workspace widget-conversation" aria-label="Chat">
       <div className="workspace-scroll" ref={follow.ref}>
         {working(task) && (
-          <WorkspaceHeader task={task} agent={agent} interrupt={chat ? undefined : interrupt} />
+          <WorkspaceHeader task={task} agent={agent} />
         )}
         {(error || task.error) && (
           <div className="banner error" role="alert">
@@ -111,14 +111,7 @@ export function Workspace({ task, update, tab, openReference, shortcuts }: Works
           </div>
         )}
         <div className="content">
-          {snapshot && !chat && (
-            <SnapshotNotices snapshot={snapshot} count={task.snapshots.length} agent={agent} />
-          )}
-          {chat ? (
-            <Conversation task={task} agent={agent} openFile={openReference} />
-          ) : (
-            <EvidencePanel task={task} snapshot={snapshot} demo={!desktop} />
-          )}
+          <Conversation task={task} agent={agent} openFile={openReference} />
         </div>
         {/* After the conversation, where the turn that asked is happening. */}
         {task.approvals.map((approval) => (
@@ -129,7 +122,7 @@ export function Workspace({ task, update, tab, openReference, shortcuts }: Works
             decide={(decision) => void run(() => api.approve(task.id, approval.id, decision))}
           />
         ))}
-        {chat && secrets.length > 0 && (
+        {secrets.length > 0 && (
           <SecretForm
             key={task.messages.at(-1)?.id}
             requests={secrets}
@@ -142,26 +135,23 @@ export function Workspace({ task, update, tab, openReference, shortcuts }: Works
           />
         )}
       </div>
-      {chat && <ChatSearch />}
-      {chat && (
-        <Composer
-          value={draft}
-          change={setDraft}
-          disabled={composerBlocked}
-          label={steering ? `Steer ${agent}…` : `Message ${agent}…`}
-          sendShortcut={shortcuts?.prompt_send}
-          submit={send}
-          attachments={attachments.items}
-          attach={(files) => void attachments.add(files)}
-          detach={(id) => attachments.remove([id])}
-          attachmentError={attachments.error}
-          tools={
-            <ModelPicker task={task} choose={chooseModel} disabled={task.archived || pending} />
-          }
-          interrupt={interruptible(task) ? interrupt : undefined}
-        />
-      )}
-      {!chat && <WorkspaceFooter task={task} agent={agent} />}
+      <ChatSearch />
+      <Composer
+        value={draft}
+        change={setDraft}
+        disabled={composerBlocked}
+        label={steering ? `Steer ${agent}…` : `Message ${agent}…`}
+        sendShortcut={shortcuts?.prompt_send}
+        submit={send}
+        attachments={attachments.items}
+        attach={(files) => void attachments.add(files)}
+        detach={(id) => attachments.remove([id])}
+        attachmentError={attachments.error}
+        tools={
+          <ModelPicker task={task} choose={chooseModel} disabled={task.archived || pending} />
+        }
+        interrupt={interruptible(task) ? interrupt : undefined}
+      />
     </section>
   );
 }

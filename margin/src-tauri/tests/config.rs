@@ -56,6 +56,8 @@ fn lua_drives_themes_keymaps_and_files_and_each_run_starts_fresh() {
         heffatron.keymap.set("terminal_back", "Ctrl+G")
         heffatron.keymap.set("chat_top", "Shift+K  g")
         heffatron.keymap.set("chat_search", "?")
+        heffatron.keymap.set("next_workspace", "n")
+        heffatron.keymap.set("previous_thread", "p")
         for _, action in ipairs({"pane_left", "pane_right"}) do heffatron.keymap.set(action, "alt+" .. action:sub(-1)) end
         assert(heffatron.config_dir ~= nil and io == nil and os == nil and load == nil)
         "##,
@@ -70,6 +72,10 @@ fn lua_drives_themes_keymaps_and_files_and_each_run_starts_fresh() {
     assert_eq!(config.keymap["pane_right"], "alt+t");
     assert_eq!(config.keymap["chat_top"], "shift+k  g");
     assert_eq!(config.keymap["chat_search"], "?");
+    // The names from before workspaces replaced threads still work.
+    assert_eq!(config.keymap["next_workspace"], "n");
+    assert_eq!(config.keymap["previous_workspace"], "p");
+    assert!(!config.keymap.contains_key("previous_thread"));
     // Removing a line removes the setting on the next run.
     fs::write(dir.join("init.lua"), "heffatron.colors.fg = \"#ffffff\"").unwrap();
     let config = config::load(dir).unwrap();

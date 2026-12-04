@@ -1,17 +1,26 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import "./Sidebar.css";
 
 const key = "margin.sidebar-width";
 const maximum = () => Math.max(168, Math.min(520, window.innerWidth - 360));
 const clamp = (width: number) => Math.max(168, Math.min(maximum(), width));
 
+/** Open takes room beside the panes; peek floats over them without resizing them. */
+export type SidebarState = "open" | "closed" | "peek";
+
 interface SidebarProps {
   right: boolean;
-  hidden: boolean;
+  state: SidebarState;
   children: ReactNode;
+  onMouseEnter?: () => void;
+  onMouseLeave?: () => void;
 }
 
-export function Sidebar({ right, hidden, children }: SidebarProps) {
+/** The sidebar in a slot beside the panes. Opening and closing animate the slot's width,
+ *  so the panes ease aside, while the sidebar slides in or out; a peek keeps the slot
+ *  closed and floats the sidebar over the panes. */
+export function Sidebar({ right, state, children, onMouseEnter, onMouseLeave }: SidebarProps) {
+  const [resizing, setResizing] = useState(false);
   const [width, setWidth] = useState(() => {
     try {
       const saved = Number(localStorage.getItem(key));
@@ -33,8 +42,21 @@ export function Sidebar({ right, hidden, children }: SidebarProps) {
     window.addEventListener("resize", resize);
     return () => window.removeEventListener("resize", resize);
   }, []);
+  const slot = ["sidebar-slot", `sidebar-${state}`, right && "on-right", resizing && "resizing"]
+    .filter(Boolean)
+    .join(" ");
   return (
-    <aside className="sidebar resizable-sidebar" hidden={hidden} style={{ width, flexBasis: width }}>
+    <div
+      className={slot}
+      style={{ "--sidebar-width": `${width}px` } as CSSProperties}
+      onMouseEnter={onMouseEnter}
+      onMouseLeave={onMouseLeave}
+    >
+    <aside
+      className="sidebar resizable-sidebar"
+      inert={state === "closed"}
+      aria-hidden={state === "closed" || undefined}
+    >
       {children}
       <div
         className={`sidebar-divider${right ? " on-right" : ""}`}
@@ -50,6 +72,7 @@ export function Sidebar({ right, hidden, children }: SidebarProps) {
           event.preventDefault();
           event.currentTarget.focus();
           drag.current = { x: event.clientX, width };
+          setResizing(true);
           event.currentTarget.setPointerCapture(event.pointerId);
         }}
         onPointerMove={(event) => {
@@ -60,14 +83,17 @@ export function Sidebar({ right, hidden, children }: SidebarProps) {
         }}
         onPointerUp={(event) => {
           drag.current = null;
+          setResizing(false);
           if (event.currentTarget.hasPointerCapture(event.pointerId))
             event.currentTarget.releasePointerCapture(event.pointerId);
         }}
         onPointerCancel={() => {
           drag.current = null;
+          setResizing(false);
         }}
         onLostPointerCapture={() => {
           drag.current = null;
+          setResizing(false);
         }}
         onDoubleClick={() => setWidth(clamp(224))}
         onKeyDown={(event) => {
@@ -86,5 +112,6 @@ export function Sidebar({ right, hidden, children }: SidebarProps) {
         }}
       />
     </aside>
+    </div>
   );
 }
