@@ -5,8 +5,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// The resolved path, in the plain form Git understands: on Windows, `C:\dir` rather
+/// than the `\\?\C:\dir` that `fs::canonicalize` returns.
 fn canonical(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    crate::terminal::plain_path(&fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
 }
 
 /// The linked worktree holding `folder`, with its repository's shared Git folder to run

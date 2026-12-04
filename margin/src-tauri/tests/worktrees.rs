@@ -1,4 +1,7 @@
-use margin_core::worktrees::{linked_worktree, remove_clean};
+use margin_core::{
+    terminal::plain_path,
+    worktrees::{linked_worktree, remove_clean},
+};
 use std::{fs, path::Path, process::Command};
 
 fn git(dir: &Path, args: &[&str]) {
@@ -18,7 +21,8 @@ fn git(dir: &Path, args: &[&str]) {
 #[test]
 fn closing_a_workspace_removes_only_clean_linked_worktrees_nothing_else_uses() {
     let root = tempfile::tempdir().unwrap();
-    let root = fs::canonicalize(root.path()).unwrap();
+    // Resolved, but in the plain form Git takes on Windows.
+    let root = plain_path(&fs::canonicalize(root.path()).unwrap());
     let repo = root.join("repo");
     fs::create_dir(&repo).unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
@@ -39,7 +43,7 @@ fn closing_a_workspace_removes_only_clean_linked_worktrees_nothing_else_uses() {
     // The main checkout is never a linked worktree, so it is never removed.
     assert!(linked_worktree(&repo).is_none());
     assert!(linked_worktree(&root).is_none());
-    assert!(remove_clean(&[repo.clone()], &[]).is_empty());
+    assert!(remove_clean(std::slice::from_ref(&repo), &[]).is_empty());
     assert!(repo.join("src/a.txt").exists());
 
     // Uncommitted and untracked work keeps a worktree.
@@ -52,7 +56,7 @@ fn closing_a_workspace_removes_only_clean_linked_worktrees_nothing_else_uses() {
 
     // So does another workspace or a running thread in it.
     let used = add("used");
-    assert!(remove_clean(&[used.clone()], &[used.join("src")]).is_empty());
+    assert!(remove_clean(std::slice::from_ref(&used), &[used.join("src")]).is_empty());
     assert!(used.exists());
 
     // A clean worktree goes, found from a folder inside it; ignored files do not count
