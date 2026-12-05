@@ -711,6 +711,7 @@ export const demoApi: MarginApi = {
   saveTerminalTranscript: async () => {},
   // Subscribing is harmless; opening or controlling a terminal explicitly fails.
   subscribeTerminal: async () => () => {},
+  subscribeText: async () => () => {},
   subscribe: async (listener) => {
     listeners.add(listener);
     return () => {

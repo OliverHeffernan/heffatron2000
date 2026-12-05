@@ -68,6 +68,15 @@ pub struct TerminalEvent {
     pub exit_code: Option<u32>,
 }
 
+/// Reply text a coding turn streamed into a thread's message, which the window appends.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamedText {
+    pub task_id: String,
+    pub message_id: String,
+    pub text: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
@@ -225,6 +234,15 @@ pub struct Task {
     /// thread. Capped so threads cannot keep each other running unattended.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub automatic_messages: u32,
+}
+impl Task {
+    /// The thread as the app's window gets it: without its saved diffs and command
+    /// output, which the window does not show.
+    pub fn without_history(mut self) -> Self {
+        self.snapshots = Vec::new();
+        self.evidence = Vec::new();
+        self
+    }
 }
 fn is_zero(value: &u32) -> bool {
     *value == 0

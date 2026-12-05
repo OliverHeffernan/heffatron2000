@@ -6,7 +6,7 @@ use margin_core::{
     cli::{self, ipc},
     config, files,
     model::*,
-    service::{Action, Service},
+    service::{Action, Service, Update},
     sidebar,
     terminal::Terminals,
 };
@@ -40,7 +40,9 @@ fn load_config(app: AppHandle) -> Result<config::Loaded, String> {
 
 #[tauri::command]
 fn get_state(service: State<'_, Arc<Service>>) -> Result<AppState, String> {
-    service.state()
+    let mut state = service.state()?;
+    state.tasks = state.tasks.into_iter().map(Task::without_history).collect();
+    Ok(state)
 }
 #[tauri::command]
 fn set_task_archived(
@@ -48,7 +50,9 @@ fn set_task_archived(
     task_id: String,
     archived: bool,
 ) -> Result<Task, String> {
-    service.set_task_archived(&task_id, archived)
+    service
+        .set_task_archived(&task_id, archived)
+        .map(Task::without_history)
 }
 #[tauri::command]
 fn rename_task(
@@ -56,7 +60,9 @@ fn rename_task(
     task_id: String,
     title: String,
 ) -> Result<Task, String> {
-    service.rename_task(&task_id, &title)
+    service
+        .rename_task(&task_id, &title)
+        .map(Task::without_history)
 }
 #[tauri::command]
 fn reveal_worktree(service: State<'_, Arc<Service>>, task_id: String) -> Result<(), String> {
@@ -152,6 +158,7 @@ async fn create_task(
             Some(effort) => service.set_task_effort(&task.id, Some(effort)),
             None => Ok(task),
         }
+        .map(Task::without_history)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -196,7 +203,9 @@ fn set_task_model(
     task_id: String,
     model: Option<String>,
 ) -> Result<Task, String> {
-    service.set_task_model(&task_id, model)
+    service
+        .set_task_model(&task_id, model)
+        .map(Task::without_history)
 }
 #[tauri::command]
 async fn provide_secrets(
@@ -225,7 +234,9 @@ async fn approve(
 }
 #[tauri::command]
 fn add_inline_terminal(service: State<'_, Arc<Service>>, task_id: String) -> Result<Task, String> {
-    service.add_inline_terminal(&task_id)
+    service
+        .add_inline_terminal(&task_id)
+        .map(Task::without_history)
 }
 #[tauri::command]
 fn save_terminal_transcript(
@@ -239,9 +250,11 @@ fn save_terminal_transcript(
 #[tauri::command]
 async fn refresh_task(service: State<'_, Arc<Service>>, task_id: String) -> Result<Task, String> {
     let service = service.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || service.refresh(&task_id))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        service.refresh(&task_id).map(Task::without_history)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 async fn list_files(
@@ -461,7 +474,12 @@ fn main() {
         }))
         .setup(|app| {
             let handle = app.handle().clone();
-            let service = Service::open(app.path().app_data_dir()?, move |task| { let _ = handle.emit("margin://task", task); })?;
+            let service = Service::open(app.path().app_data_dir()?, move |update| {
+                let _ = match update {
+                    Update::Task(task) => handle.emit("margin://task", task),
+                    Update::Text(text) => handle.emit("margin://text", text),
+                };
+            })?;
             if let Ok(dir) = config_dir(app.handle()) {
                 service.set_config_dir(dir.clone());
                 let _ = config::ensure(&dir, &service.legacy_config_lines().unwrap_or_default());

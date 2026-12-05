@@ -14,7 +14,25 @@ use std::{
         atomic::{AtomicBool, AtomicU32, Ordering},
         Arc, Mutex,
     },
+    time::{Duration, Instant},
 };
+
+/// What the service tells the app's window.
+pub enum Update {
+    /// A thread as just saved, without its saved diffs and command output, which the
+    /// window does not show.
+    Task(Box<Task>),
+    /// Reply text streamed into a thread since it was last sent.
+    Text(StreamedText),
+}
+/// Streamed output not saved yet, which the thread's next save applies.
+enum Streamed {
+    Reply { item: String, text: String },
+    Output { item: String, text: String },
+}
+/// How often a streaming turn saves its thread. The window gets the text as it arrives.
+const SAVE_STREAMED_EVERY: Duration = Duration::from_millis(500);
+const MAX_OUTPUT: usize = 64_000;
 
 pub struct Service {
     store: Mutex<Store>,
@@ -24,7 +42,9 @@ pub struct Service {
     config_dir: std::sync::OnceLock<PathBuf>,
     /// Agent settings from init.lua; they replace the saved settings once loaded.
     configured: Mutex<Option<Settings>>,
-    emit: Arc<dyn Fn(Task) + Send + Sync>,
+    emit: Arc<dyn Fn(Update) + Send + Sync>,
+    /// Streamed output waiting for its thread's next save, by thread.
+    streamed: Mutex<HashMap<String, Vec<Streamed>>>,
     /// Messages from other threads waiting, by recipient, until it can take them.
     inbox: Mutex<HashMap<String, VecDeque<Delivery>>>,
     /// Set on shutdown, so stopping turns do not wake other threads.
@@ -62,7 +82,7 @@ pub struct Delivery {
 impl Service {
     pub fn open(
         data_dir: PathBuf,
-        emit: impl Fn(Task) + Send + Sync + 'static,
+        emit: impl Fn(Update) + Send + Sync + 'static,
     ) -> Result<Arc<Self>, String> {
         fs::create_dir_all(data_dir.join("worktrees")).map_err(|e| e.to_string())?;
         let store = Store::open(&data_dir.join("margin.sqlite3"))?;
@@ -73,6 +93,7 @@ impl Service {
             config_dir: std::sync::OnceLock::new(),
             configured: Mutex::new(None),
             emit: Arc::new(emit),
+            streamed: Mutex::new(HashMap::new()),
             inbox: Mutex::new(HashMap::new()),
             closing: AtomicBool::new(false),
         }))
@@ -300,7 +321,7 @@ impl Service {
             }
             task.archived = archived;
             store.save(&task)?;
-            (self.emit)(task.clone());
+            self.emit_task(&mut task);
             task
         };
         Ok(task)
@@ -503,21 +524,67 @@ impl Service {
         self.store.lock().unwrap().save_settings(settings)
     }
     fn update(&self, id: &str, change: impl FnOnce(&mut Task)) -> Result<Task, String> {
-        let task = {
-            let store = self.store.lock().unwrap();
-            let mut task = store.task(id)?;
-            let status = task.status.clone();
-            change(&mut task);
-            if task.status != status {
-                task.status_since = Some(now());
+        self.save_with(id, change, true)
+    }
+    /// Saves a thread's streamed output. The window already has its text.
+    fn save_streamed(&self, id: &str) -> Result<(), String> {
+        self.save_with(id, |_| {}, false).map(|_| ())
+    }
+    fn save_with(
+        &self,
+        id: &str,
+        change: impl FnOnce(&mut Task),
+        emit: bool,
+    ) -> Result<Task, String> {
+        let store = self.store.lock().unwrap();
+        // Held until the emit, so the window gets each piece of streamed text either
+        // in this copy or after it, never both.
+        let mut streamed = self.streamed.lock().unwrap();
+        let mut task = store.task(id)?;
+        for output in streamed.remove(id).unwrap_or_default() {
+            match output {
+                Streamed::Reply { item, text } => append_message(&mut task, &item, &text, false),
+                Streamed::Output { item, text } => {
+                    if let Some(record) = task.evidence.iter_mut().find(|e| e.id == item) {
+                        append_output(record, &text);
+                    }
+                }
             }
-            store.save(&task)?;
-            // Emitted under the lock, so the app gets a thread's saves in order and an
-            // older copy, such as one from a streaming turn, never replaces a newer one.
-            (self.emit)(task.clone());
-            task
-        };
+        }
+        let status = task.status.clone();
+        change(&mut task);
+        if task.status != status {
+            task.status_since = Some(now());
+        }
+        store.save(&task)?;
+        // Emitted under the lock, so the app gets a thread's saves in order and an
+        // older copy, such as one from a streaming turn, never replaces a newer one.
+        if emit {
+            self.emit_task(&mut task);
+        }
         Ok(task)
+    }
+    /// Sends the window a thread without its saved diffs and command output, which
+    /// would otherwise make every update as large as the thread's whole history.
+    fn emit_task(&self, task: &mut Task) {
+        let snapshots = std::mem::take(&mut task.snapshots);
+        let evidence = std::mem::take(&mut task.evidence);
+        (self.emit)(Update::Task(Box::new(task.clone())));
+        task.snapshots = snapshots;
+        task.evidence = evidence;
+    }
+    /// Keeps streamed output for the thread's next save, and sends reply text to the
+    /// window now.
+    fn stream(&self, task_id: &str, output: Streamed) {
+        let mut streamed = self.streamed.lock().unwrap();
+        if let Streamed::Reply { item, text } = &output {
+            (self.emit)(Update::Text(StreamedText {
+                task_id: task_id.into(),
+                message_id: item.clone(),
+                text: text.clone(),
+            }));
+        }
+        streamed.entry(task_id.into()).or_default().push(output);
     }
     pub fn create_task(
         &self,
@@ -676,7 +743,7 @@ impl Service {
             (worktree, Some(identity))
         };
         let model = model.map(|m| m.trim().to_owned()).filter(|m| !m.is_empty());
-        let task = Task {
+        let mut task = Task {
             id,
             title: title.trim().into(),
             archived: false,
@@ -702,7 +769,7 @@ impl Service {
         };
         self.store.lock().unwrap().save(&task)?;
         drop(active);
-        (self.emit)(task.clone());
+        self.emit_task(&mut task);
         Ok(task)
     }
     fn checkout_available(
@@ -1178,20 +1245,21 @@ impl Service {
         if delivery.hops > prompts::HOP_LIMIT {
             return Err(format!("it would be message {} in a chain of messages between threads, and heffatron2000 stops such chains after {} hops from the user's last message so threads cannot keep each other running in a loop.", delivery.hops, prompts::HOP_LIMIT));
         }
-        {
-            let store = self.store.lock().unwrap();
-            let mut task = store
-                .task(to)
-                .map_err(|_| "there is no thread with that ID.".to_string())?;
+        if self.task(to).is_err() {
+            return Err("there is no thread with that ID.".into());
+        }
+        let mut refusal = None;
+        self.update(to, |task| {
             if task.archived {
-                return Err("it is archived, and archived threads cannot receive messages.".into());
+                refusal = Some("it is archived, and archived threads cannot receive messages.".into());
+            } else if task.automatic_messages >= prompts::AUTOMATIC_MESSAGE_LIMIT {
+                refusal = Some(format!("it has already received {} messages from other threads since the user last messaged it. It takes more once the user sends it a message.", prompts::AUTOMATIC_MESSAGE_LIMIT));
+            } else {
+                task.automatic_messages += 1;
             }
-            if task.automatic_messages >= prompts::AUTOMATIC_MESSAGE_LIMIT {
-                return Err(format!("it has already received {} messages from other threads since the user last messaged it. It takes more once the user sends it a message.", prompts::AUTOMATIC_MESSAGE_LIMIT));
-            }
-            task.automatic_messages += 1;
-            store.save(&task)?;
-            (self.emit)(task);
+        })?;
+        if let Some(refusal) = refusal {
+            return Err(refusal);
         }
         self.inbox
             .lock()
@@ -1369,6 +1437,7 @@ impl Service {
         runtime.steerable.store(true, Ordering::Relaxed);
         // Messages that arrived while the agent was starting.
         self.flush(task_id);
+        let mut saved = Instant::now();
         let fingerprint = || {
             if task.repo_path.is_empty() {
                 Ok(String::new())
@@ -1391,7 +1460,11 @@ impl Service {
                     };
                 }
                 Event::AssistantDelta { item, text } => {
-                    self.update(task_id, |task| append_message(task, &item, &text, false))?;
+                    self.stream(task_id, Streamed::Reply { item, text });
+                    if saved.elapsed() >= SAVE_STREAMED_EVERY {
+                        self.save_streamed(task_id)?;
+                        saved = Instant::now();
+                    }
                 }
                 Event::AssistantMessage { item, text } => {
                     self.update(task_id, |task| append_message(task, &item, &text, true))?;
@@ -1404,11 +1477,11 @@ impl Service {
                     })?;
                 }
                 Event::CommandOutput { item, text } => {
-                    self.update(task_id, |task| {
-                        if let Some(record) = task.evidence.iter_mut().find(|e| e.id == item) {
-                            record.output = bounded(&format!("{}{text}", record.output), 64_000);
-                        }
-                    })?;
+                    self.stream(task_id, Streamed::Output { item, text });
+                    if saved.elapsed() >= SAVE_STREAMED_EVERY {
+                        self.save_streamed(task_id)?;
+                        saved = Instant::now();
+                    }
                 }
                 Event::CommandCompleted {
                     item,
@@ -1422,7 +1495,7 @@ impl Service {
                         let record = command_record(task, &item, &command, cwd, &fingerprint, true);
                         record.exit_code = exit_code;
                         if let Some(output) = output {
-                            record.output = bounded(&output, 64_000);
+                            record.output = bounded(&output, MAX_OUTPUT);
                         }
                         record.finished_at = Some(now());
                         record.stale |= record.fingerprint != fingerprint;
@@ -1645,16 +1718,25 @@ fn message_input(text: &str, attachments: &[Attachment]) -> Vec<Input> {
 }
 fn append_message(task: &mut Task, item_id: &str, text: &str, replace: bool) {
     if let Some(message) = task.messages.iter_mut().find(|m| m.id == item_id) {
-        message.text = if replace {
-            text.into()
+        if replace {
+            message.text = text.into();
         } else {
-            format!("{}{text}", message.text)
-        };
+            message.text.push_str(text);
+        }
     } else {
         task.messages.push(Message {
             id: item_id.into(),
             ..Message::new("assistant", text)
         });
+    }
+}
+/// Adds streamed output to a command's record, which keeps only the first MAX_OUTPUT bytes.
+fn append_output(record: &mut Evidence, text: &str) {
+    if record.output.len() <= MAX_OUTPUT {
+        record.output.push_str(text);
+        if record.output.len() > MAX_OUTPUT {
+            record.output = bounded(&record.output, MAX_OUTPUT);
+        }
     }
 }
 /// The evidence record for a command, created when first seen. A record first

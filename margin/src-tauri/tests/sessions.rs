@@ -3,7 +3,7 @@ use margin_core::{
     git,
     harness::codex::Client,
     model::{CheckoutMode, CreateTaskOptions, Settings, Task},
-    service::{Action, Service},
+    service::{Action, Service, Update},
 };
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, sync::Arc, time::Duration};
 
@@ -610,8 +610,12 @@ async fn archiving_is_reversible_durable_and_preserves_history_without_starting_
     let data = root.join("state");
     let updates = Arc::new(std::sync::Mutex::new(Vec::new()));
     let events = updates.clone();
-    let service =
-        Service::open(data.clone(), move |task| events.lock().unwrap().push(task)).unwrap();
+    let service = Service::open(data.clone(), move |update| {
+        if let Update::Task(task) = update {
+            events.lock().unwrap().push(*task);
+        }
+    })
+    .unwrap();
     service
         .save_settings(&Settings {
             harness: "codex".into(),
@@ -1150,7 +1154,12 @@ async fn claude_code_threads_stream_ask_for_commands_resume_and_save_diffs() {
     let peer = root.join("claude fixture.py");
     fs::write(&peer, include_str!("fixtures/claude.py")).unwrap();
     fs::set_permissions(&peer, fs::Permissions::from_mode(0o755)).unwrap();
-    let service = Service::open(root.join("state"), |_| {}).unwrap();
+    let updates = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let events = updates.clone();
+    let service = Service::open(root.join("state"), move |update| {
+        events.lock().unwrap().push(update)
+    })
+    .unwrap();
     service
         .save_settings(&Settings {
             harness: "claude".into(),
@@ -1235,6 +1244,35 @@ async fn claude_code_threads_stream_ask_for_commands_resume_and_save_diffs() {
     let snapshot = done.snapshots.last().unwrap();
     assert_eq!(evidence.snapshot_id.as_ref(), Some(&snapshot.id));
     assert!(!snapshot.hunks.is_empty());
+    // The window gets streamed reply text as it arrives, and threads without their
+    // saved diffs and command output, which would make every update grow with history.
+    {
+        let updates = updates.lock().unwrap();
+        let streamed: Vec<_> = updates
+            .iter()
+            .filter_map(|update| match update {
+                Update::Text(text) if text.task_id == task.id => Some(text.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(streamed, ["Editing the ", "policy."]);
+        let sent: Vec<_> = updates
+            .iter()
+            .filter_map(|update| match update {
+                Update::Task(sent) if sent.id == task.id => Some(sent),
+                _ => None,
+            })
+            .collect();
+        assert!(sent
+            .iter()
+            .all(|t| t.snapshots.is_empty() && t.evidence.is_empty()));
+        let last = sent.last().unwrap();
+        assert_eq!(last.status, "idle");
+        assert_eq!(
+            serde_json::to_value(&last.messages).unwrap(),
+            serde_json::to_value(&done.messages).unwrap()
+        );
+    }
 
     // A second message continues the same Claude Code session.
     service

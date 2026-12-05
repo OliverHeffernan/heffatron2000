@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { errorText } from "../lib/format";
-import type { AppState, Task } from "../lib/types";
+import type { AppState, StreamedText, Task } from "../lib/types";
 
 const empty: AppState = { tasks: [], settings: { harness: "", executables: {}, model: null } };
 
@@ -21,9 +21,29 @@ export function useAppState() {
       return { ...previous, tasks };
     });
   }, []);
+  /** Appends streamed reply text, replacing only the thread and message it changes. */
+  const append = useCallback(({ taskId, messageId, text }: StreamedText) => {
+    setState((previous) => {
+      const tasks = previous.tasks.map((task) => {
+        if (task.id !== taskId) return task;
+        const known = task.messages.some((message) => message.id === messageId);
+        const messages = known
+          ? task.messages.map((message) =>
+              message.id === messageId ? { ...message, text: message.text + text } : message,
+            )
+          : [
+              ...task.messages,
+              { id: messageId, role: "assistant" as const, text, createdAt: new Date().toISOString() },
+            ];
+        return { ...task, messages };
+      });
+      return { ...previous, tasks };
+    });
+  }, []);
   useEffect(() => {
     let alive = true;
     let unlisten: (() => void) | undefined;
+    let unlistenText: (() => void) | undefined;
     // Events that arrive before the first load win over the loaded copy.
     const incoming = new Map<string, Task>();
     let initialized = false;
@@ -36,8 +56,13 @@ export function useAppState() {
           if (initialized) update(task);
           else incoming.set(task.id, task);
         });
+        // Text streamed before the first load is in the thread's next saved copy.
+        unlistenText = await api.subscribeText((text) => {
+          if (alive && initialized) append(text);
+        });
         if (!alive) {
           unlisten();
+          unlistenText();
           return;
         }
         const initial = await api.getState();
@@ -59,8 +84,9 @@ export function useAppState() {
     return () => {
       alive = false;
       unlisten?.();
+      unlistenText?.();
     };
-  }, [update, attempt]);
+  }, [update, append, attempt]);
   const reconnect = () => setAttempt((value) => value + 1);
   return { state, setState, update, loaded, error, setError, reconnect };
 }

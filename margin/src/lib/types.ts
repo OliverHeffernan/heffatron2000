@@ -86,6 +86,7 @@ export interface Task {
   /** When the thread entered its current status; missing for older threads. */
   statusSince?: string | null;
   messages: Message[];
+  /** Empty in the desktop app, which keeps saved diffs and command output out of the window. */
   snapshots: Snapshot[];
   evidence: Evidence[];
   approvals: Approval[];
@@ -147,6 +148,12 @@ export type CliRequest = {
 };
 /** Where a terminal runs: a thread's worktree, or a workspace folder. */
 export type TerminalRoot = { taskId: string } | { folder: string };
+/** Reply text a running turn streamed into one of a thread's messages. */
+export interface StreamedText {
+  taskId: string;
+  messageId: string;
+  text: string;
+}
 export interface TerminalEvent {
   sessionId: string;
   data: number[];
@@ -234,4 +241,6 @@ export interface MarginApi {
   saveTerminalTranscript(taskId: string, messageId: string, text: string): Promise<void>;
   subscribeTerminal(listener: (event: TerminalEvent) => void): Promise<() => void>;
   subscribe(listener: (task: Task) => void): Promise<() => void>;
+  /** Reply text as it streams, between the thread's saved copies. */
+  subscribeText(listener: (text: StreamedText) => void): Promise<() => void>;
 }

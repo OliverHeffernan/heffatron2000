@@ -10,6 +10,7 @@ import type {
   ModelOption,
   ProjectBranch,
   Snapshot,
+  StreamedText,
   Task,
   TerminalEvent,
   ThreadDetails,
@@ -71,6 +72,8 @@ export const desktopApi: MarginApi = {
   subscribeTerminal: (listener) =>
     listen<TerminalEvent>("margin://terminal", (event) => listener(event.payload)),
   subscribe: (listener) => listen<Task>("margin://task", (event) => listener(event.payload)),
+  subscribeText: (listener) =>
+    listen<StreamedText>("margin://text", (event) => listener(event.payload)),
 };
 export const api = desktop ? desktopApi : demoApi;
 
