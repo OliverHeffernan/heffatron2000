@@ -1,3 +1,4 @@
+import { memo } from "react";
 import type { Message } from "../../lib/types";
 import { Code } from "../Code";
 import { RichText } from "../markdown/RichText";
@@ -6,7 +7,7 @@ import { MessageTime } from "./MessageTime";
 const fileChanges = "File changes: ";
 
 /** One tool call: a command, a summary of file changes, or Markdown from another tool. */
-export function ToolMessage({ message }: { message: Message }) {
+export const ToolMessage = memo(function ToolMessage({ message }: { message: Message }) {
   const changes = message.text.startsWith(fileChanges)
     ? message.text.slice(fileChanges.length)
     : null;
@@ -22,4 +23,4 @@ export function ToolMessage({ message }: { message: Message }) {
       )}
     </article>
   );
-}
+});

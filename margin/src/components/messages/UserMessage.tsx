@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import { desktop } from "../../lib/api";
 import { showNativeMessageMenu } from "../../lib/messageMenu";
 import type { Message } from "../../lib/types";
@@ -11,7 +11,7 @@ interface UserMessageProps extends FileLinks {
 }
 
 /** A message the user sent to the agent. Right-click shows when it was sent and lets you copy it. */
-export function UserMessage({ message, worktreePath, openFile }: UserMessageProps) {
+export const UserMessage = memo(function UserMessage({ message, worktreePath, openFile }: UserMessageProps) {
   const [menu, setMenu] = useState<MessageMenuPosition | null>(null);
   return (
     <article
@@ -36,4 +36,4 @@ export function UserMessage({ message, worktreePath, openFile }: UserMessageProp
       )}
     </article>
   );
-}
+});

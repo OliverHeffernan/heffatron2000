@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { LoaderCircle } from "lucide-react";
 import type { FileReference } from "../../lib/fileReferences";
 import { statusLabel, working } from "../../lib/format";
@@ -11,7 +12,7 @@ interface ConversationProps {
 }
 
 /** The Chat widget's messages, with a working indicator while the agent is busy. */
-export function Conversation({ task, agent, openFile }: ConversationProps) {
+export const Conversation = memo(function Conversation({ task, agent, openFile }: ConversationProps) {
   return (
     <div className="coding">
       {!task.messages.length && (
@@ -35,4 +36,4 @@ export function Conversation({ task, agent, openFile }: ConversationProps) {
       )}
     </div>
   );
-}
+});

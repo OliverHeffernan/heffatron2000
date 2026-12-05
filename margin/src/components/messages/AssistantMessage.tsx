@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { useHarnesses } from "../../lib/harnesses";
 import type { Message } from "../../lib/types";
 import { RichText, type FileLinks } from "../markdown/RichText";
@@ -10,7 +11,7 @@ interface AssistantMessageProps extends FileLinks {
 }
 
 /** A reply from the agent. Only replies may render HTML artifacts. */
-export function AssistantMessage({ message, harness, worktreePath, openFile }: AssistantMessageProps) {
+export const AssistantMessage = memo(function AssistantMessage({ message, harness, worktreePath, openFile }: AssistantMessageProps) {
   const agent = useHarnesses().harnesses.find((item) => item.id === harness);
   return (
     <article className="message assistant">
@@ -31,4 +32,4 @@ export function AssistantMessage({ message, harness, worktreePath, openFile }: A
       <RichText text={message.text} artifacts worktreePath={worktreePath} openFile={openFile} />
     </article>
   );
-}
+});
