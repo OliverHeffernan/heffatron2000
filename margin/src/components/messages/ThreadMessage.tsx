@@ -1,4 +1,4 @@
-import { useContext } from "react";
+import { memo, useContext } from "react";
 import { AllTasks, SelectThread } from "../../lib/allTasks";
 import { useHarnesses } from "../../lib/harnesses";
 import type { Message } from "../../lib/types";
@@ -10,7 +10,7 @@ interface ThreadMessageProps extends FileLinks {
 }
 
 /** A message another thread sent to this one, such as a sub-thread's report to its parent. */
-export function ThreadMessage({ message, worktreePath, openFile }: ThreadMessageProps) {
+export const ThreadMessage = memo(function ThreadMessage({ message, worktreePath, openFile }: ThreadMessageProps) {
   const sender = useContext(AllTasks).find((item) => item.id === message.from);
   const selectThread = useContext(SelectThread);
   const { harnesses } = useHarnesses();
@@ -47,4 +47,4 @@ export function ThreadMessage({ message, worktreePath, openFile }: ThreadMessage
       <RichText text={message.text} worktreePath={worktreePath} openFile={openFile} />
     </article>
   );
-}
+});

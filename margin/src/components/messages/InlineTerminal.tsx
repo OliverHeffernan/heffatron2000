@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from "react";
+import { lazy, memo, Suspense, useState } from "react";
 import { SquareTerminal } from "lucide-react";
 import { desktop } from "../../lib/api";
 import type { Message } from "../../lib/types";
@@ -14,7 +14,7 @@ function shared(message: Message) {
 }
 
 /** A shell in the chat, opened with /term. What it shows reaches the agent with the next turn. */
-export function InlineTerminal({ taskId, message }: { taskId?: string; message: Message }) {
+export const InlineTerminal = memo(function InlineTerminal({ taskId, message }: { taskId?: string; message: Message }) {
   // Decided once: a reopened chat shows the saved transcript instead of a fresh shell.
   const [live] = useState(
     () => desktop && !!taskId && !message.text && !ended.has(message.id),
@@ -51,4 +51,4 @@ export function InlineTerminal({ taskId, message }: { taskId?: string; message: 
       )}
     </article>
   );
-}
+});

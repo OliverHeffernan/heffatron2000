@@ -1,3 +1,4 @@
+import { memo, useMemo } from "react";
 import hljs from "highlight.js/lib/core";
 import bash from "highlight.js/lib/languages/bash";
 import diff from "highlight.js/lib/languages/diff";
@@ -11,14 +12,14 @@ for (const [name, language] of Object.entries({ bash, diff, json, typescript, py
   hljs.registerLanguage(name, language);
 hljs.registerAliases(["js", "javascript", "jsx", "tsx"], { languageName: "typescript" });
 
-export function Code({ text, language }: { text: string; language: string }) {
+/** Highlighted source. Memoized, and highlighted only when the text or language changes,
+ *  because a streaming reply re-renders the chat many times a second. */
+export const Code = memo(function Code({ text, language }: { text: string; language: string }) {
   const supported = hljs.getLanguage(language) ? language : "plaintext";
-  // highlight.js escapes source text before producing its own span-only markup.
-  return supported === "plaintext" ? (
-    <code>{text}</code>
-  ) : (
-    <code
-      dangerouslySetInnerHTML={{ __html: hljs.highlight(text, { language: supported }).value }}
-    />
+  const html = useMemo(
+    () => (supported === "plaintext" ? null : hljs.highlight(text, { language: supported }).value),
+    [text, supported],
   );
-}
+  // highlight.js escapes source text before producing its own span-only markup.
+  return html === null ? <code>{text}</code> : <code dangerouslySetInnerHTML={{ __html: html }} />;
+});

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { CircleAlert } from "lucide-react";
 import { toNewAttachment, useAttachments } from "../../hooks/useAttachments";
 import { useStickToBottom } from "../../hooks/useStickToBottom";
@@ -41,6 +41,13 @@ export function ChatWidget({ task, update, openReference, shortcuts }: ChatWidge
     busy && !terminal && !(steering && !pending && !task.approvals.length);
   /** The chat follows new output while the reader is at its end. */
   const follow = useStickToBottom<HTMLDivElement>(true, task.id);
+  /** The pane passes a new `openReference` on every render; a stable one lets the
+   *  conversation skip rendering while its thread is unchanged. */
+  const openLatest = useRef(openReference);
+  useLayoutEffect(() => {
+    openLatest.current = openReference;
+  });
+  const openFile = useCallback((reference: FileReference) => openLatest.current(reference), []);
 
   const interrupt = () => void run(() => api.interrupt(task.id));
   /** Runs one action at a time and shows its failure above the widget. */
@@ -111,7 +118,7 @@ export function ChatWidget({ task, update, openReference, shortcuts }: ChatWidge
           </div>
         )}
         <div className="content">
-          <Conversation task={task} agent={agent} openFile={openReference} />
+          <Conversation task={task} agent={agent} openFile={openFile} />
         </div>
         {/* After the conversation, where the turn that asked is happening. */}
         {task.approvals.map((approval) => (
