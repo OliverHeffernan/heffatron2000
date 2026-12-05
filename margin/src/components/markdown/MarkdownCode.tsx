@@ -16,6 +16,9 @@ export function MarkdownCode({ className, children }: MarkdownCodeProps) {
     const language = className?.replace("language-", "") ?? "bash";
     return <Code text={text} language={language} />;
   }
+  // Only fenced blocks carry a language class; known languages are highlighted.
+  const fenced = className?.startsWith("language-") ? className.slice("language-".length) : "";
+  if (fenced) return <Code text={text.replace(/\n$/, "")} language={fenced} />;
   const file = !linked && !className && !text.includes("\n") ? reference(text) : null;
   if (!file) return <code className={className}>{children}</code>;
   return (
