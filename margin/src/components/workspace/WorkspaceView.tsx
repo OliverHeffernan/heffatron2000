@@ -10,7 +10,7 @@ import {
 import { MessageSquareOff } from "lucide-react";
 import { api } from "../../lib/api";
 import { working } from "../../lib/format";
-import { findTab, panesOf, terminalTab, type Layout, type WidgetTab } from "../../lib/layout";
+import { findTab, panesOf, replaceTab, terminalTab, type Layout, type WidgetTab } from "../../lib/layout";
 import type { TabMark, TabStatus } from "../../lib/tabStatus";
 import { terminalTabs } from "../../lib/terminalTabs";
 import type { ShortcutMap } from "../../lib/shortcuts";
@@ -25,6 +25,8 @@ const TerminalPane = lazy(() => import("../widgets/TerminalPane"));
 interface WorkspaceViewProps {
   workspace: Workspace;
   setLayout: Dispatch<SetStateAction<Layout>>;
+  /** Moves the workspace to the folder one of its terminals went to. */
+  setFolder: (folder: string) => void;
   tasks: Task[];
   active: boolean;
   update: (task: Task) => void;
@@ -152,6 +154,15 @@ export function WorkspaceView(props: WorkspaceViewProps) {
                       )
                     }
                     mark={(next) => mark(item.id, next)}
+                    moved={(cwd) => {
+                      props.setFolder(cwd);
+                      // Saved on the tab so it reopens here; its running shell is kept.
+                      setLayout((current) => {
+                        const found = findTab(current, item.id);
+                        if (!found || found.item.cwd === cwd) return current;
+                        return replaceTab(current, item.id, { ...found.item, cwd });
+                      });
+                    }}
                     rename={(program) =>
                       setPrograms((current) =>
                         current[item.id] === program

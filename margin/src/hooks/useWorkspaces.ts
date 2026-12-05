@@ -54,6 +54,18 @@ export function useWorkspaces() {
       return added;
     },
     rename: (id: string, name: string) => change(id, (item) => ({ ...item, name })),
+    /** Moves a workspace to the folder its terminals are now in. Unchanged, nothing is saved. */
+    setFolder: (id: string, folder: string) =>
+      setState((current) =>
+        current.workspaces.some((item) => item.id === id && item.folder !== folder)
+          ? {
+              ...current,
+              workspaces: current.workspaces.map((item) =>
+                item.id === id ? { ...item, folder } : item,
+              ),
+            }
+          : current,
+      ),
     /** Removes a workspace. Its terminals close; its chats stay in `ht2 ls`. */
     close(id: string) {
       setState((current) => {

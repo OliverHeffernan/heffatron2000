@@ -18,6 +18,9 @@ interface TerminalPaneProps {
   exited: () => void;
   /** Gets the name of the program in the foreground whenever it changes. */
   rename: (program: string) => void;
+  /** Gets the shell's working directory whenever it moves, by cd, alias, pushd or any
+   *  other means: it is read from the shell process itself. */
+  moved: (cwd: string) => void;
   /** Whether a program is producing output by itself, rather than echoing typing. */
   working: (working: boolean) => void;
   /** Something to show on the tab until it is looked at. */
@@ -34,6 +37,11 @@ export default function TerminalPane(props: TerminalPaneProps) {
   const { tabId, file, exited } = props;
   const rename = useRef(props.rename);
   rename.current = props.rename;
+  const moved = useRef(props.moved);
+  moved.current = props.moved;
+  /** The folder this tab last reported, starting where its shell started, so restored
+   *  terminals reporting their first folder change nothing. */
+  const lastCwd = useRef("folder" in props.root ? props.root.folder : undefined);
   const report = useRef(props);
   report.current = props;
   const timer = useRef<number | undefined>(undefined);
@@ -61,6 +69,10 @@ export default function TerminalPane(props: TerminalPaneProps) {
         .terminalState(id)
         .then((state) => {
           if (state.program) rename.current(state.program);
+          if (!file && state.cwd && state.cwd !== lastCwd.current) {
+            lastCwd.current = state.cwd;
+            moved.current(state.cwd);
+          }
           const now = Date.now();
           if (state.busy) {
             command.current ??= { worked: false };

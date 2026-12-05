@@ -360,6 +360,7 @@ export function App() {
                     key={item.id}
                     workspace={item}
                     setLayout={(action) => spaces.setLayout(item.id, action)}
+                    setFolder={(folder) => spaces.setFolder(item.id, folder)}
                     tasks={state.tasks}
                     active={item.id === active}
                     update={update}
