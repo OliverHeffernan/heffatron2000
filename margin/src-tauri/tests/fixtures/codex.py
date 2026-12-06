@@ -81,6 +81,14 @@ def run(params, turn, cancelled):
         send({"id": request, "method": "mcpServer/elicitation/request", "params": {"threadId": thread, "turnId": turn, "serverName": "github", "mode": "form", "message": "Allow GitHub to run tool \"update_pull_request\"?", "requestedSchema": {"type": "object", "properties": {}}, "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_name": "update_pull_request", "tool_params": {"pull_number": 7}}}})
         decision["ready"].wait(120)
         answer = f"MCP tool call {decision['value']}"
+    elif coding and "CHILD_APPROVAL" in prompt:
+        # A sub-agent Codex spawned asks on its own thread and turn, and waits for the answer.
+        request = str(uuid.uuid4())
+        decision = {"ready": threading.Event(), "value": None}
+        approvals[request] = decision
+        send({"id": request, "method": "item/commandExecution/requestApproval", "params": {"threadId": "child-thread", "turnId": "child-turn", "itemId": "exec", "command": "cargo test", "cwd": os.getcwd(), "reason": "Sub-agent wants to run tests"}})
+        decision["ready"].wait(120)
+        answer = f"Sub-agent command {decision['value']}"
     elif coding and "WAIT_FOR_STEER" in prompt:
         steer = steers[turn]
         steer["ready"].wait(15)

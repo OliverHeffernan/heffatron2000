@@ -526,13 +526,9 @@ impl CodexSession {
         if method == "margin/disconnected" || method == "margin/protocolError" {
             return Some(Event::TurnEnded(TurnEnd::Disconnected));
         }
-        if p["threadId"].as_str().is_some_and(|t| t != self.thread)
-            || p["turnId"].as_str().is_some_and(|t| t != turn)
-        {
-            return None;
-        }
-        let item_id =
-            |id: &Value| format!("{}:{turn}:{}", self.thread, id.as_str().unwrap_or("item"));
+        // Requests are answered whatever thread or turn they come from: Codex waits for
+        // every answer. This app-server belongs to this session alone, so its other threads
+        // are sub-agents Codex spawned for it, whose approvals would otherwise hang the turn.
         if let Some(request_id) = event.get("id") {
             if [
                 "item/commandExecution/requestApproval",
@@ -598,12 +594,19 @@ impl CodexSession {
                 Err(_) => Event::TurnEnded(TurnEnd::Disconnected),
             });
         }
+        if method == "serverRequest/resolved" {
+            let key = p["requestId"].to_string();
+            self.pending.lock().await.remove(&key);
+            return Some(Event::ApprovalResolved(key));
+        }
+        if p["threadId"].as_str().is_some_and(|t| t != self.thread)
+            || p["turnId"].as_str().is_some_and(|t| t != turn)
+        {
+            return None;
+        }
+        let item_id =
+            |id: &Value| format!("{}:{turn}:{}", self.thread, id.as_str().unwrap_or("item"));
         match method {
-            "serverRequest/resolved" => {
-                let key = p["requestId"].to_string();
-                self.pending.lock().await.remove(&key);
-                Some(Event::ApprovalResolved(key))
-            }
             "item/agentMessage/delta" => Some(Event::AssistantDelta {
                 item: item_id(&p["itemId"]),
                 text: p["delta"].as_str().unwrap_or_default().into(),
