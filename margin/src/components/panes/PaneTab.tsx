@@ -94,7 +94,6 @@ export function PaneTab({
       aria-selected={selected}
       aria-controls={`widget-${item.id}`}
       tabIndex={selected ? 0 : -1}
-      draggable
       title={`${item.file?.path ?? label}${status ? ` · ${statusText[status]}` : ""}`}
       aria-haspopup="menu"
       aria-keyshortcuts="Shift+F10"
@@ -119,8 +118,10 @@ export function PaneTab({
         select(pane.tabs[next].id);
         document.getElementById(`tab-${pane.tabs[next].id}`)?.focus();
       }}
-      onDragStart={(event) => drag.startDrag(event, { kind: "tab", id: item.id })}
-      onDragEnd={drag.endDrag}
+      onPointerDown={(event) => drag.tabDown(event, item.id)}
+      onPointerMove={drag.tabMove}
+      onPointerUp={(event) => drag.tabUp(event)}
+      onPointerCancel={(event) => drag.tabUp(event, true)}
       onDragOver={(event) => drag.dragOver(event, pane.id)}
       onDrop={(event) => {
         // Dropping on a tab's right half places the dragged tab after it.

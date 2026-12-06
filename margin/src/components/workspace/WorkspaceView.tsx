@@ -22,6 +22,7 @@ import { PaneLayout } from "../panes/PaneLayout";
 import { ChatWidget } from "./ChatWidget";
 
 const TerminalPane = lazy(() => import("../widgets/TerminalPane"));
+const BrowserPane = lazy(() => import("../widgets/BrowserPane"));
 
 interface WorkspaceViewProps {
   workspace: Workspace;
@@ -51,6 +52,8 @@ export function WorkspaceView(props: WorkspaceViewProps) {
   const taskOf = (item: WidgetTab) => tasks.find((task) => task.id === item.taskId);
   /** Each terminal tab's foreground program, such as zsh or nvim. */
   const [programs, setPrograms] = useState<Record<string, string>>({});
+  /** Each browser tab's page title. */
+  const [titles, setTitles] = useState<Record<string, string>>({});
   /** Terminal tabs whose program is producing output by itself. */
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   /** Outcomes and requests each tab shows until it is on screen. */
@@ -119,6 +122,7 @@ export function WorkspaceView(props: WorkspaceViewProps) {
 
   function label(item: WidgetTab) {
     if (item.widget === "chat") return taskOf(item)?.title ?? "Chat";
+    if (item.widget === "browser") return titles[item.id] || hostOf(item.url);
     if (item.file) return item.file.path.split(/[\\/]/).at(-1)!;
     return programs[item.id] ?? shellName();
   }
@@ -142,6 +146,28 @@ export function WorkspaceView(props: WorkspaceViewProps) {
           status={status}
           newTerminal={newTerminal}
           render={(item, openFile, close) => {
+            if (item.widget === "browser") {
+              return (
+                <Suspense fallback={null}>
+                  <BrowserPane
+                    tabId={item.id}
+                    url={item.url!}
+                    retitle={(title) =>
+                      setTitles((current) =>
+                        current[item.id] === title ? current : { ...current, [item.id]: title },
+                      )
+                    }
+                    navigated={(url) =>
+                      setLayout((current) => {
+                        const found = findTab(current, item.id);
+                        if (!found || found.item.url === url) return current;
+                        return replaceTab(current, item.id, { ...found.item, url });
+                      })
+                    }
+                  />
+                </Suspense>
+              );
+            }
             if (item.widget === "terminal") {
               return (
                 <Suspense fallback={<p className="caption">Loading terminal…</p>}>
@@ -206,4 +232,13 @@ export function WorkspaceView(props: WorkspaceViewProps) {
       )}
     </div>
   );
+}
+
+/** A page's host, as a browser tab's name until its title is known. */
+function hostOf(url?: string) {
+  try {
+    return new URL(url ?? "").host || "Browser";
+  } catch {
+    return "Browser";
+  }
 }

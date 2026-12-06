@@ -171,10 +171,41 @@ async fn ht2_turns_terminals_into_chats_in_their_folder() {
         *window.lock().unwrap(),
         vec![UiRequest::ShowChat {
             task_id: id.clone(),
-            folder: canonical_repo,
+            folder: canonical_repo.clone(),
             terminal: Some("terminal-2".into()),
         }]
     );
+
+    // ht2 browse shows a page in place of the terminal it ran in.
+    window.lock().unwrap().clear();
+    let reply = ask(Request::Browse {
+        address: "localhost:5173/app".into(),
+        folder: repo.join("src").to_string_lossy().into(),
+        terminal: Some("terminal-3".into()),
+    })
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
+    assert_eq!(reply["url"], "http://localhost:5173/app");
+    assert_eq!(
+        *window.lock().unwrap(),
+        vec![UiRequest::ShowBrowser {
+            url: "http://localhost:5173/app".into(),
+            folder: canonical_repo.clone(),
+            terminal: Some("terminal-3".into()),
+        }]
+    );
+    let error = ask(Request::Browse {
+        address: "file:///etc/passwd".into(),
+        folder: repo.to_string_lossy().into(),
+        terminal: None,
+    })
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap_err();
+    assert!(error.contains("http and https"), "{error}");
 
     // A request with someone else's token is refused.
     let endpoint = data.join("cli.json");
@@ -196,4 +227,42 @@ async fn ht2_turns_terminals_into_chats_in_their_folder() {
     .unwrap_err();
     assert!(error.contains("not authorised"), "{error}");
     assert!(!service.task(&id).unwrap().archived);
+}
+
+#[test]
+fn browse_addresses() {
+    use margin_core::cli::ipc::page_address;
+    assert_eq!(page_address("").unwrap(), "https://duckduckgo.com/");
+    assert_eq!(
+        page_address("https://example.com/a?b=c").unwrap(),
+        "https://example.com/a?b=c"
+    );
+    assert_eq!(
+        page_address("github.com/rust-lang").unwrap(),
+        "https://github.com/rust-lang"
+    );
+    assert_eq!(
+        page_address("localhost:3000").unwrap(),
+        "http://localhost:3000"
+    );
+    assert_eq!(
+        page_address("127.0.0.1:8080/x").unwrap(),
+        "http://127.0.0.1:8080/x"
+    );
+    assert_eq!(
+        page_address("rust borrow checker").unwrap(),
+        "https://duckduckgo.com/?q=rust+borrow+checker"
+    );
+    assert_eq!(
+        page_address("c++ & you").unwrap(),
+        "https://duckduckgo.com/?q=c%2B%2B+%26+you"
+    );
+    for refused in [
+        "javascript:alert(1)",
+        "file:///etc/passwd",
+        "ftp://example.com",
+        "data:text/html,x",
+    ] {
+        assert!(page_address(refused).is_err(), "{refused}");
+    }
 }

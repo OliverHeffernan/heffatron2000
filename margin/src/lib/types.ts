@@ -143,12 +143,20 @@ export interface ModelOption {
 /** A window request from the `ht2` command. A newPrompt project of "" means no project. */
 /** Asked of the window by `ht2`: show a thread as a chat tab, in place of the app terminal
  *  `ht2` ran in, or else in the workspace for `folder`. */
-export type CliRequest = {
-  command: "showChat";
-  taskId: string;
-  folder: string;
-  terminal: string | null;
-};
+export type CliRequest =
+  | {
+      command: "showChat";
+      taskId: string;
+      folder: string;
+      terminal: string | null;
+    }
+  | {
+      /** `ht2 browse`: a page in place of the terminal it ran in. */
+      command: "showBrowser";
+      url: string;
+      folder: string;
+      terminal: string | null;
+    };
 /** Where a terminal runs: a thread's worktree, or a workspace folder. */
 export type TerminalRoot = { taskId: string } | { folder: string };
 /** Reply text a running turn streamed into one of a thread's messages. */

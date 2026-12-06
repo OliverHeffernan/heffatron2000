@@ -27,6 +27,8 @@ Usage:
   … | ht2                 The same, for piped text
   ht2 new PROMPT…         The same, for prompts that start with a command name
   ht2 resume [THREAD]     Turn this terminal tab into an existing thread's chat
+  ht2 browse [ADDRESS]    Turn this terminal tab into a browser: an address, a domain,
+                          localhost:PORT, or words to search for (also ht2 b, ht2 open)
 
   ht2 ls                  List threads (--archived, --all, --json)
   ht2 status              Threads for this folder's project (--json)
@@ -190,9 +192,9 @@ impl Args {
 fn run(args: Vec<String>) -> Result<i32, String> {
     let (command, rest) = match args.first().map(String::as_str) {
         Some(
-            command @ ("new" | "ls" | "list" | "status" | "resume" | "cd" | "diff" | "wait"
-            | "archive" | "unarchive" | "config" | "doctor" | "install" | "help"
-            | "version"),
+            command @ ("new" | "ls" | "list" | "status" | "resume" | "browse" | "b" | "open" | "cd"
+            | "diff" | "wait" | "archive" | "unarchive" | "config" | "doctor"
+            | "install" | "help" | "version"),
         ) => (command, &args[1..]),
         Some("-h" | "--help") => ("help", &args[1..]),
         Some("-V" | "--version") => ("version", &args[1..]),
@@ -306,6 +308,21 @@ fn run(args: Vec<String>) -> Result<i32, String> {
                 },
                 false,
             )?;
+            Ok(0)
+        }
+        "browse" | "b" | "open" => {
+            let args = Args::parse(rest, &[])?;
+            let reply = send(
+                Request::Browse {
+                    address: args.positional.join(" "),
+                    folder: cwd.to_string_lossy().into(),
+                    terminal: app_terminal(),
+                },
+                false,
+            )?;
+            if app_terminal().is_none() {
+                println!("Opened {}", reply["url"].as_str().unwrap_or_default());
+            }
             Ok(0)
         }
         "config" => {

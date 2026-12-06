@@ -3,7 +3,7 @@ import type { FileReference } from "./fileReferences";
 /** Pane layouts: a binary tree of splits whose leaves are panes of tabs. Every tab is a
  *  terminal or a chat. These functions never mutate a layout; each returns a new one. */
 
-export type Widget = "terminal" | "chat";
+export type Widget = "terminal" | "chat" | "browser";
 /** A terminal tab is a shell started in `cwd` (else its workspace's folder), or Neovim on
  *  `file` in the worktree of the chat `taskId` it was opened from. A chat tab shows
  *  thread `taskId`. */
@@ -13,6 +13,8 @@ export type WidgetTab = {
   file?: FileReference;
   taskId?: string;
   cwd?: string;
+  /** A browser tab's page. */
+  url?: string;
 };
 export type Pane = { id: string; tabs: WidgetTab[]; activeTab: string | null };
 export type LayoutNode =
@@ -34,6 +36,11 @@ export const chatTab = (taskId: string): WidgetTab => ({
   id: crypto.randomUUID(),
   widget: "chat",
   taskId,
+});
+export const browserTab = (url: string): WidgetTab => ({
+  id: crypto.randomUUID(),
+  widget: "browser",
+  url,
 });
 /** A pane holding one tab. */
 export const leaf = (item: WidgetTab = terminalTab()): Pane => ({
@@ -66,6 +73,11 @@ function readTab(value: unknown): WidgetTab | undefined {
   if (typeof item.id !== "string" || !item.id) return undefined;
   const taskId = typeof item.taskId === "string" && item.taskId ? item.taskId : undefined;
   if (item.widget === "chat") return taskId ? { id: item.id, widget: "chat", taskId } : undefined;
+  if (item.widget === "browser") {
+    return typeof item.url === "string" && /^https?:\/\//.test(item.url)
+      ? { id: item.id, widget: "browser", url: item.url }
+      : undefined;
+  }
   if (item.widget !== "terminal") return undefined;
   // An editor needs the chat whose worktree holds its file.
   if (item.file !== undefined) {

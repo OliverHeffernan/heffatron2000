@@ -175,6 +175,12 @@ export function usePaneDrag({
   useLayoutEffect(() => {
     // Escape puts a dragged group back where it was.
     const keydown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && tab.current?.ghost) {
+        event.preventDefault();
+        event.stopPropagation();
+        endTab();
+        return;
+      }
       const drag = group.current;
       if (event.key !== "Escape" || !drag?.started) return;
       event.preventDefault();
@@ -194,13 +200,108 @@ export function usePaneDrag({
     const source = paneOf(tabId);
     return source?.node.id === paneId && source.node.tabs.length === 1;
   };
-  const edgeAt = (event: DragEvent, paneId: string): SplitEdge => {
+  const edgeAt = (event: { clientX: number; clientY: number }, paneId: string): SplitEdge => {
     const region = panes.find(({ node }) => node.id === paneId)!;
     const rect = surface.current!.getBoundingClientRect();
     const x = (((event.clientX - rect.left) / rect.width) * 100 - region.x) / region.width;
     const y = (((event.clientY - rect.top) / rect.height) * 100 - region.y) / region.height;
     return nearestEdge(x, y);
   };
+
+  /** Where a tab dragged to a point would land: before a tab in a tab bar (or at its end),
+   *  or on an edge of a pane's body, splitting it. Null where it cannot go. */
+  function tabTargetAt(x: number, y: number, tabId: string) {
+    const element = document.elementFromPoint(x, y);
+    const host = element?.closest<HTMLElement>("[data-pane-id]");
+    const paneId = host?.dataset.paneId;
+    if (!element || !host || !paneId || !surface.current?.contains(host)) return null;
+    const pane = panes.find(({ node }) => node.id === paneId)?.node;
+    if (!pane) return null;
+    if (element.closest(".pane-toolbar")) {
+      const over = element.closest<HTMLElement>('[role="tab"]');
+      const overId = over?.id.replace(/^tab-/, "");
+      let beforeId: string | undefined;
+      if (over && overId) {
+        const rect = over.getBoundingClientRect();
+        const index = pane.tabs.findIndex((item) => item.id === overId);
+        beforeId = x > rect.left + rect.width / 2 ? pane.tabs[index + 1]?.id : overId;
+      }
+      return { paneId, edge: null, beforeId };
+    }
+    if (ownOnlyTab(tabId, paneId)) return null;
+    return { paneId, edge: edgeAt({ clientX: x, clientY: y }, paneId), beforeId: undefined };
+  }
+
+  /** A tab dragged with the pointer. WebKit's own drag and drop draws only part of a tab and
+   *  reports the pointer too rarely for a copy to follow it, so tabs are dragged by hand. */
+  const tab = useRef<{
+    id: string;
+    pointer: number;
+    x: number;
+    y: number;
+    source: HTMLElement;
+    ghost: HTMLElement | null;
+    grab: { x: number; y: number };
+    target: ReturnType<typeof tabTargetAt>;
+  } | null>(null);
+  function endTab() {
+    const drag = tab.current;
+    tab.current = null;
+    if (!drag) return;
+    drag.ghost?.remove();
+    drag.source.classList.remove("pane-tab-dragging");
+    setDropTarget(null);
+  }
+  function tabDown(event: PointerEvent<HTMLElement>, tabId: string) {
+    if (event.button !== 0) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    tab.current = {
+      id: tabId,
+      pointer: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      source: event.currentTarget,
+      ghost: null,
+      grab: { x: event.clientX - rect.left, y: event.clientY - rect.top },
+      target: null,
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+  function tabMove(event: PointerEvent<HTMLElement>) {
+    const drag = tab.current;
+    if (!drag || drag.pointer !== event.pointerId) return;
+    if (!drag.ghost) {
+      if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 4) return;
+      drag.ghost = ghostOf(drag.source);
+      drag.source.classList.add("pane-tab-dragging");
+    }
+    // The wrapper moves, not the copy: a tab bar clips whatever leaves its own box.
+    drag.ghost.style.transform = `translate(${event.clientX - drag.grab.x}px, ${event.clientY - drag.grab.y}px)`;
+    const target = tabTargetAt(event.clientX, event.clientY, drag.id);
+    drag.target = target;
+    const next = target ? { paneId: target.paneId, edge: target.edge } : null;
+    setDropTarget((previous) =>
+      previous?.paneId === next?.paneId && previous?.edge === next?.edge ? previous : next,
+    );
+  }
+  function tabUp(event: PointerEvent<HTMLElement>, cancelled = false) {
+    const drag = tab.current;
+    if (!drag || drag.pointer !== event.pointerId) return;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    const target = drag.ghost && !cancelled ? drag.target : null;
+    endTab();
+    if (!target) return;
+    const newPaneId = crypto.randomUUID();
+    animate();
+    setLayout((previous) =>
+      target.edge
+        ? splitTab(previous, drag.id, target.paneId, target.edge, newPaneId)
+        : moveTab(previous, drag.id, target.paneId, target.beforeId),
+    );
+    setFocusedId(target.edge ? newPaneId : target.paneId);
+  }
 
   function startDrag(event: DragEvent, drag: Drag) {
     event.stopPropagation();
@@ -256,6 +357,9 @@ export function usePaneDrag({
     groupMove,
     groupUp,
     clearDropTarget: () => setDropTarget(null),
+    tabDown,
+    tabMove,
+    tabUp,
     startDrag,
     endDrag,
     dragOver,
@@ -264,3 +368,23 @@ export function usePaneDrag({
 }
 
 export type PaneDragHandlers = ReturnType<typeof usePaneDrag>;
+
+/** A copy of a dragged tab, drawn as the open tab's pill, that follows the pointer. It sits
+ *  inside a tab bar of its own so the tab bar's styles apply to it. */
+function ghostOf(source: HTMLElement) {
+  const rect = source.getBoundingClientRect();
+  const layout = document.createElement("div");
+  layout.className = "tabbed-pane-layout tab-drag-ghost";
+  const bar = document.createElement("div");
+  bar.className = "pane-tabs pane-tabs-tray";
+  const copy = source.cloneNode(true) as HTMLElement;
+  copy.removeAttribute("id");
+  copy.setAttribute("aria-selected", "true");
+  copy.setAttribute("aria-hidden", "true");
+  copy.className = "";
+  copy.style.width = `${rect.width}px`;
+  bar.append(copy);
+  layout.append(bar);
+  document.body.append(layout);
+  return layout;
+}

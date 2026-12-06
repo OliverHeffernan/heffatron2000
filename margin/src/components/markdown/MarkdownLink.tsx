@@ -1,4 +1,5 @@
 import { useContext, type ReactNode } from "react";
+import { openLink } from "../../lib/browser";
 import { InsideLink, MarkdownContext } from "./context";
 
 interface MarkdownLinkProps {
@@ -6,13 +7,22 @@ interface MarkdownLinkProps {
   children?: ReactNode;
 }
 
-/** Web links open in the browser, worktree paths open in Neovim, and anything else is plain text. */
+/** Web links open in a browser tab (Cmd+click: the user's own browser), worktree paths open in Neovim, and anything else is plain text. */
 export function MarkdownLink({ href = "", children }: MarkdownLinkProps) {
   const { reference, openFile } = useContext(MarkdownContext);
   const content = <InsideLink.Provider value={true}>{children}</InsideLink.Provider>;
   if (/^https?:\/\//i.test(href)) {
     return (
-      <a href={href} target="_blank" rel="noopener noreferrer">
+      <a
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+        title={`${href}\nClick to open in a browser tab, Cmd+click in your browser`}
+        onClick={(event) => {
+          event.preventDefault();
+          openLink(href, event);
+        }}
+      >
         {content}
       </a>
     );

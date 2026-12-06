@@ -9,10 +9,12 @@ import { useWorkspaceNavigation } from "../../hooks/useWorkspaceNavigation";
 import { useWorkspaces } from "../../hooks/useWorkspaces";
 import { AllTasks, SelectThread } from "../../lib/allTasks";
 import { api, desktop } from "../../lib/api";
+import { handleLinks } from "../../lib/browser";
 import { resetDemo, type DemoExample } from "../../lib/demo";
 import { errorText } from "../../lib/format";
 import {
   addTab,
+  browserTab,
   chatTab,
   findTab,
   leaf,
@@ -256,7 +258,42 @@ export function App() {
     setReveal(target.parentId ? target.id : null);
   }
 
+  /** Shows a page in a browser tab: in place of the app terminal `ht2 browse` ran in, else
+   *  in the workspace for `folder` (made if there is none). */
+  function openBrowser(url: string, where: { terminal?: string | null; folder: string }) {
+    const item = browserTab(url);
+    const tabId = where.terminal ? terminalTabs.tabOf(where.terminal) : undefined;
+    const holder = tabId && workspaces.find((space) => findTab(space.layout, tabId));
+    if (tabId && holder) {
+      spaces.setLayout(holder.id, (layout) => replaceTab(layout, tabId, item));
+      show(holder.id, item.id);
+      return;
+    }
+    const target = workspaceFor(workspaces, where.folder);
+    if (target) {
+      spaces.setLayout(target.id, (layout) => addTab(layout, item));
+      show(target.id, item.id);
+    } else {
+      const added = spaces.create(where.folder);
+      spaces.setLayout(added.id, leaf(item));
+      show(added.id, item.id);
+    }
+  }
+  // Links clicked in chats and terminals open as browser tabs in the workspace on screen.
+  const showPage = useRef<(url: string, paneId?: string) => void>(() => {});
+  showPage.current = (url, paneId) => {
+    if (!workspace) return openBrowser(url, { folder: "~" });
+    const item = browserTab(url);
+    spaces.setLayout(workspace.id, (layout) => addTab(layout, item, paneId));
+    show(workspace.id, item.id);
+  };
+  useEffect(() => handleLinks((url, paneId) => showPage.current(url, paneId)), []);
+
   function handleCliRequest(request: CliRequest) {
+    if (request.command === "showBrowser") {
+      openBrowser(request.url, request);
+      return;
+    }
     // Reload first: the thread is newer than this list.
     void api
       .getState()

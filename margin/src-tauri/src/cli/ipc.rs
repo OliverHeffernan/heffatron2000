@@ -56,6 +56,13 @@ pub enum Request {
         task_id: String,
         archived: bool,
     },
+    /// Show a web page in a browser tab, placed like Chat places a chat. `address` is what
+    /// was typed: an address, a bare domain, `localhost:3000`, or words to search for.
+    Browse {
+        address: String,
+        folder: String,
+        terminal: Option<String>,
+    },
 }
 
 /// What the window is asked to do after a request is validated.
@@ -70,6 +77,13 @@ pub enum UiRequest {
     /// tab the chat replaces; without it, the chat opens in the workspace for `folder`.
     ShowChat {
         task_id: String,
+        folder: String,
+        terminal: Option<String>,
+    },
+    /// Show `url` in a browser tab, in place of the app terminal `terminal`, else in the
+    /// workspace for `folder`.
+    ShowBrowser {
+        url: String,
         folder: String,
         terminal: Option<String>,
     },
@@ -169,6 +183,19 @@ async fn handle(
             });
             Ok(summary(&task))
         }
+        Request::Browse {
+            address,
+            folder,
+            terminal,
+        } => {
+            let url = page_address(&address)?;
+            ui(UiRequest::ShowBrowser {
+                url: url.clone(),
+                folder: workspace_folder(&folder)?,
+                terminal,
+            });
+            Ok(json!({ "url": url }))
+        }
         Request::Archive { task_id, archived } => {
             let task = service.set_task_archived(&task_id, archived)?;
             Ok(summary(&task))
@@ -208,6 +235,60 @@ async fn handle(
 }
 
 /// The folder a workspace for `folder` would open: its Git project, or the folder itself.
+/// The page for what was typed: an http or https address as it is, `localhost` and IP
+/// addresses over http, a bare domain over https, nothing as the home page, and anything
+/// else as a search. Other schemes, such as file: or javascript:, are refused.
+pub fn page_address(typed: &str) -> Result<String, String> {
+    let text = typed.trim();
+    if text.chars().any(char::is_control) {
+        return Err("A web address cannot contain control characters.".into());
+    }
+    if text.is_empty() {
+        return Ok("https://duckduckgo.com/".into());
+    }
+    let lower = text.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        if text.contains(char::is_whitespace) {
+            return Err(format!("{text} is not a web address."));
+        }
+        return Ok(text.into());
+    }
+    // Any other scheme, such as ftp:// or file:, and the script ones without slashes.
+    let scheme = lower.split(':').next().unwrap_or("");
+    if text.contains("://") || ["javascript", "file", "data", "about", "blob"].contains(&scheme) {
+        return Err(format!(
+            "Browser tabs open http and https pages, not {scheme}: ones."
+        ));
+    }
+    if !text.contains(char::is_whitespace) {
+        let host = text.split(['/', '?', '#']).next().unwrap_or("");
+        let name = host.split(':').next().unwrap_or("");
+        let local = name == "localhost"
+            || (!name.is_empty()
+                && name
+                    .split('.')
+                    .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit())));
+        if local {
+            return Ok(format!("http://{text}"));
+        }
+        let tld = name.rsplit('.').next().unwrap_or("");
+        if name.contains('.') && tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphabetic()) {
+            return Ok(format!("https://{text}"));
+        }
+    }
+    let query: String = text
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            b' ' => "+".into(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect();
+    Ok(format!("https://duckduckgo.com/?q={query}"))
+}
+
 fn workspace_folder(folder: &str) -> Result<String, String> {
     let folder = Path::new(folder);
     let root = git::project_root(folder)

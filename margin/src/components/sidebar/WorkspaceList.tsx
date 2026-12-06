@@ -25,7 +25,8 @@ function summary(workspace: Workspace, tasks: Task[]) {
     .filter((item) => item.widget === "chat")
     .map((item) => tasks.find((task) => task.id === item.taskId))
     .filter((task): task is Task => Boolean(task));
-  const terminals = tabs.length - chats.length;
+  const terminals = tabs.filter((item) => item.widget === "terminal").length;
+  const browsers = tabs.filter((item) => item.widget === "browser").length;
   const busy = chats.filter(working).length;
   const attention = chats.filter(
     (task) => task.status === "needsApproval" || task.status === "error" || task.approvals.length,
@@ -33,6 +34,7 @@ function summary(workspace: Workspace, tasks: Task[]) {
   const parts = [
     terminals && `${terminals} terminal${terminals === 1 ? "" : "s"}`,
     chats.length && `${chats.length} chat${chats.length === 1 ? "" : "s"}`,
+    browsers && `${browsers} browser${browsers === 1 ? "" : "s"}`,
   ].filter(Boolean);
   const status = attention ? "needsApproval" : busy ? "running" : "idle";
   const label = attention

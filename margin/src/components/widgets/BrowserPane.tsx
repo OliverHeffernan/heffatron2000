@@ -1,0 +1,156 @@
+import { useEffect, useRef, useState } from "react";
+import { ArrowLeft, ArrowRight, LoaderCircle, RotateCw } from "lucide-react";
+import { addressOf, browser, type Place } from "../../lib/browser";
+
+interface BrowserPaneProps {
+  tabId: string;
+  url: string;
+  /** The page moved to `url`, so the tab reopens there. */
+  navigated: (url: string) => void;
+  /** The page's title, for the tab's name. */
+  retitle: (title: string) => void;
+}
+
+/** Closes that wait a moment, so a widget that unmounts and mounts again straight away,
+ *  as React does in development, keeps its page rather than racing a close and an open. */
+const closing = new Map<string, number>();
+
+/** Whether anything the native page would cover is in front of the app: a dialog, a drag,
+ *  or the split preview. The page draws above all of the app's own interface. */
+let dragging = false;
+document.addEventListener("dragstart", () => (dragging = true), true);
+document.addEventListener("dragend", () => (dragging = false), true);
+document.addEventListener("drop", () => (dragging = false), true);
+function covered() {
+  return (
+    dragging ||
+    !!document.querySelector(
+      'dialog[open], [role="dialog"][aria-modal="true"], .pane-group-dragging, .pane-drop-preview, .tab-drag-ghost',
+    )
+  );
+}
+
+/** A browser tab: an address bar, and a native web page kept exactly over the space below
+ *  it, following every split, move, resize and animation, and hidden whenever this tab is. */
+export default function BrowserPane({ tabId, url, navigated, retitle }: BrowserPaneProps) {
+  const surface = useRef<HTMLDivElement>(null);
+  const [address, setAddress] = useState(url);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const report = useRef({ navigated, retitle });
+  report.current = { navigated, retitle };
+
+  useEffect(() => {
+    let frame = 0;
+    let last = "";
+    let opened = false;
+    let alive = true;
+    const pending = closing.get(tabId);
+    if (pending !== undefined) {
+      window.clearTimeout(pending);
+      closing.delete(tabId);
+    }
+    const measure = (): { place: Place; visible: boolean } => {
+      const el = surface.current!;
+      const rect = el.getBoundingClientRect();
+      const visible =
+        el.offsetParent !== null &&
+        !el.closest("[inert]") &&
+        rect.width > 1 &&
+        rect.height > 1 &&
+        !covered();
+      return {
+        place: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
+        visible,
+      };
+    };
+    // Checked every frame, so the page keeps up with animations as well as layout changes.
+    const tick = () => {
+      if (!alive) return;
+      const { place, visible } = measure();
+      const key = visible
+        ? `${Math.round(place.x)},${Math.round(place.y)},${Math.round(place.width)},${Math.round(place.height)}`
+        : "hidden";
+      if (key !== last && (opened || visible)) {
+        last = key;
+        const call = opened
+          ? browser.place(tabId, place, visible)
+          : browser.open(tabId, url, place).then(() => (opened = true));
+        call.catch((failure) => setError(String(failure)));
+      }
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    const unlisten = browser.listen((event) => {
+      if (event.id !== tabId) return;
+      if (event.loading !== undefined) setLoading(event.loading);
+      if (event.url) {
+        setAddress(event.url);
+        report.current.navigated(event.url);
+      }
+      if (event.title) report.current.retitle(event.title);
+    });
+    return () => {
+      alive = false;
+      cancelAnimationFrame(frame);
+      void unlisten.then((stop) => stop());
+      // Hidden at once; closed unless it mounts again straight away.
+      void browser.place(tabId, { x: 0, y: 0, width: 1, height: 1 }, false).catch(() => {});
+      closing.set(
+        tabId,
+        window.setTimeout(() => {
+          closing.delete(tabId);
+          void browser.close(tabId);
+        }, 100),
+      );
+    };
+    // The page's own navigation changes `url`; it must not reopen the page.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tabId]);
+
+  return (
+    <div className="browser-pane">
+      <form
+        className="browser-bar"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const next = addressOf(address);
+          setError(null);
+          void browser.navigate(tabId, next).catch((failure) => setError(String(failure)));
+        }}
+      >
+        <button type="button" className="icon" aria-label="Back" onClick={() => void browser.history(tabId, "back")}>
+          <ArrowLeft size={14} aria-hidden="true" />
+        </button>
+        <button type="button" className="icon" aria-label="Forward" onClick={() => void browser.history(tabId, "forward")}>
+          <ArrowRight size={14} aria-hidden="true" />
+        </button>
+        <button type="button" className="icon" aria-label="Reload" onClick={() => void browser.history(tabId, "reload")}>
+          {loading ? (
+            <LoaderCircle className="spin" size={14} aria-hidden="true" />
+          ) : (
+            <RotateCw size={14} aria-hidden="true" />
+          )}
+        </button>
+        <input
+          className="browser-address"
+          aria-label="Address"
+          spellCheck={false}
+          value={address}
+          onFocus={(event) => event.currentTarget.select()}
+          onChange={(event) => setAddress(event.target.value)}
+        />
+      </form>
+      {error && (
+        <div className="banner error" role="alert">
+          {error}
+        </div>
+      )}
+      <div
+        ref={surface}
+        className="browser-surface"
+        onPointerDown={() => void browser.focus(tabId).catch(() => {})}
+      />
+    </div>
+  );
+}

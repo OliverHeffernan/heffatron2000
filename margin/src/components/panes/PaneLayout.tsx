@@ -5,8 +5,10 @@ import { usePaneKeys, type FocusTarget } from "../../hooks/usePaneKeys";
 import { useTabShortcuts } from "../../hooks/useTabShortcuts";
 import { showContextMenu } from "../../lib/contextMenu";
 import type { FileReference } from "../../lib/fileReferences";
+import { homePage } from "../../lib/browser";
 import {
   addTab,
+  browserTab,
   closeWidget,
   findTab,
   isFileReference,
@@ -131,6 +133,15 @@ export function PaneLayout(props: PaneLayoutProps) {
             closeTab(tabId);
           },
         },
+        {
+          text: "New Browser Tab",
+          action: () => {
+            const item = browserTab(homePage);
+            restoreFocus.current = { tabId: item.id, paneId };
+            setLayout((previous) => addTab(previous, item, paneId));
+          },
+        },
+        "separator",
         {
           text: "Close Tabs to the Right",
           enabled: toRight.length > 0,

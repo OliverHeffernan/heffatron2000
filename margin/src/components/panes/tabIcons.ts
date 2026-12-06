@@ -5,6 +5,7 @@ import {
   FileImage,
   FileJson2,
   FileText,
+  Globe,
   MessageSquare,
   type LucideIcon,
 } from "lucide-react";
@@ -14,11 +15,13 @@ import { programIcon, tile, type TabIcon } from "./programIcons";
 /** Neovim's green, for the tiles of editor tabs, which run Neovim. */
 const editor = "#57a143";
 const chat = tile("chat", MessageSquare, "var(--accent)");
+const web = tile("browser", Globe, "#3b82f6");
 
 /** A terminal tab shows the program running in it, an editor tab its file's type, and a
  *  chat tab the chat icon, each on a coloured tile. */
 export function tabIcon(item: WidgetTab, program?: string): TabIcon {
   if (item.widget === "chat") return chat;
+  if (item.widget === "browser") return web;
   if (!item.file) return programIcon(program);
   const glyph = fileGlyph(item.file.path);
   return tile(`file:${fileGlyphs.indexOf(glyph)}`, glyph, editor);

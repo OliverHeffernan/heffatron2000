@@ -4,6 +4,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { useTheme } from "../components/ConfigProvider";
 import { api, desktop } from "../lib/api";
+import { openLink } from "../lib/browser";
 import type { FileReference } from "../lib/fileReferences";
 import { errorText } from "../lib/format";
 import type { TerminalEvent, TerminalRoot } from "../lib/types";
@@ -89,6 +90,25 @@ export function useTerminalSession(
       customGlyphs: true,
       theme: palette.current,
       scrollback: 5000,
+      // Hyperlinks programs print (OSC 8) open like any other link.
+      linkHandler: { activate: (event, text) => openLink(text, event), allowNonHttpProtocols: false },
+    });
+    // Plain web addresses in the output are links too.
+    terminal.registerLinkProvider({
+      provideLinks(row, callback) {
+        const line = terminal.buffer.active.getLine(row - 1)?.translateToString(true) ?? "";
+        const links = [...line.matchAll(/https?:\/\/[^\s"'<>`]+[^\s"'<>`.,;:!?)\]}]/g)].map(
+          (match) => ({
+            text: match[0],
+            range: {
+              start: { x: match.index! + 1, y: row },
+              end: { x: match.index! + match[0].length, y: row },
+            },
+            activate: (event: MouseEvent, text: string) => openLink(text, event),
+          }),
+        );
+        callback(links.length ? links : undefined);
+      },
     });
     terminalRef.current = terminal;
     terminal.onBell(() => signals.current.onAttention?.());
@@ -137,14 +157,25 @@ export function useTerminalSession(
       signals.current.onInput?.();
       activity.current?.(terminal);
     });
+    // Fitted once the size stops changing, not on every frame of a divider drag or a pane
+    // animation: each resize makes the shell redraw its prompt, and redraws at many
+    // passing widths leave copies of the prompt stacked in the scrollback.
+    let settle: number | undefined;
+    let sent = "";
     const resize = () => {
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        if (!alive || !visible()) return;
-        fit.fit();
-        if (!session || exited) return;
-        void api.resizeTerminal(session, terminal.cols, terminal.rows).catch(failure);
-      });
+      window.clearTimeout(settle);
+      settle = window.setTimeout(() => {
+        frame = requestAnimationFrame(() => {
+          if (!alive || !visible()) return;
+          fit.fit();
+          if (!session || exited) return;
+          const size = `${terminal.cols}x${terminal.rows}`;
+          if (size === sent) return;
+          sent = size;
+          void api.resizeTerminal(session, terminal.cols, terminal.rows).catch(failure);
+        });
+      }, 150);
     };
     const open = async () => {
       await loadIconFont();
@@ -165,6 +196,7 @@ export function useTerminalSession(
       }
       fit.fit();
       const target = path ? { path, line } : undefined;
+      sent = `${terminal.cols}x${terminal.rows}`;
       const id = await api.openTerminal(root, terminal.cols, terminal.rows, target);
       if (!alive) {
         await api.closeTerminal(id);
@@ -185,6 +217,7 @@ export function useTerminalSession(
     return () => {
       alive = false;
       cancelAnimationFrame(frame);
+      window.clearTimeout(settle);
       observer?.disconnect();
       input.dispose();
       unsubscribe?.();

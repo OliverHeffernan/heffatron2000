@@ -21,7 +21,7 @@ desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-single-instance", "
 tauri-build = { version = "2", features = [], optional = true }
 
 [dependencies]
-tauri = { version = "2", features = [], optional = true }
+tauri = { version = "2", features = ["unstable"], optional = true }
 tauri-plugin-single-instance = { version = "2", optional = true }
 tauri-plugin-clipboard-manager = { version = "2", optional = true }
 # No zip feature: Tauri 2 updates are .app.tar.gz on macOS and the NSIS setup .exe on Windows.
@@ -48,3 +48,9 @@ tempfile = "3"
 strip = true
 lto = true
 codegen-units = 1
+
+# Browser tabs place their native pages in container views of their own.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-foundation = "0.3"
