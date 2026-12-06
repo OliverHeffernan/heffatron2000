@@ -91,6 +91,11 @@ pub struct Message {
     /// bytes of it the agent has already been given.
     #[serde(default, skip_serializing_if = "is_zero_usize")]
     pub delivered: usize,
+    /// For a "terminal" message: its transcript with colours and attributes kept as SGR
+    /// escape sequences, so a reopened chat shows the terminal as it looked. Only for
+    /// display; the agent gets the plain text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub styled: Option<String>,
     /// For a "thread" message: the ID of the thread whose agent sent it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
@@ -107,6 +112,7 @@ impl Message {
             created_at: now(),
             attachments: Vec::new(),
             delivered: 0,
+            styled: None,
             from: None,
         }
     }

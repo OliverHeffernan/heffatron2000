@@ -5,6 +5,9 @@ export interface Message {
   role: "user" | "assistant" | "tool" | "system" | "subthread" | "thread" | "terminal";
   /** For role "terminal": the inline terminal's transcript, commands and output as shown. */
   text: string;
+  /** For role "terminal": the transcript with its colours and attributes as SGR escape
+   * sequences, shown when a reopened chat restores the terminal. */
+  styled?: string;
   /** For role "terminal": how many UTF-8 bytes of the transcript the agent already has. */
   delivered?: number;
   /** For role "thread": the ID of the thread that sent this message. */
@@ -238,7 +241,7 @@ export interface MarginApi {
   closeTerminal(sessionId: string): Promise<void>;
   /** Adds an inline terminal to the chat; its transcript reaches the agent with the next turn. */
   addInlineTerminal(taskId: string): Promise<Task>;
-  saveTerminalTranscript(taskId: string, messageId: string, text: string): Promise<void>;
+  saveTerminalTranscript(taskId: string, messageId: string, text: string, styled?: string): Promise<void>;
   subscribeTerminal(listener: (event: TerminalEvent) => void): Promise<() => void>;
   subscribe(listener: (task: Task) => void): Promise<() => void>;
   /** Reply text as it streams, between the thread's saved copies. */

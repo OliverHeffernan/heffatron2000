@@ -354,7 +354,7 @@ async fn inline_terminal_output_reaches_the_agent_once_with_the_next_turn() {
     let terminal = service.add_inline_terminal(&task.id).unwrap();
     let message = terminal.messages.last().unwrap().id.clone();
     assert!(service
-        .save_terminal_transcript(&task.id, "missing", "x".into())
+        .save_terminal_transcript(&task.id, "missing", "x".into(), None)
         .is_err());
     let first = "$ ls\nfirst-output.txt\n$";
     let second = format!("{first} echo second\nsecond-output\n$");
@@ -367,7 +367,7 @@ async fn inline_terminal_output_reaches_the_agent_once_with_the_next_turn() {
     for (transcript, prompt) in turns {
         if let Some(text) = transcript {
             service
-                .save_terminal_transcript(&task.id, &message, text)
+                .save_terminal_transcript(&task.id, &message, text, None)
                 .unwrap();
         }
         service
@@ -1568,10 +1568,10 @@ fn inline_terminal_transcripts_keep_every_unicode_character_across_restarts() {
         let second = service.add_inline_terminal(&task.id).unwrap();
         let other = second.messages.last().unwrap().id.clone();
         service
-            .save_terminal_transcript(&task.id, &message, text.into())
+            .save_terminal_transcript(&task.id, &message, text.into(), None)
             .unwrap();
         service
-            .save_terminal_transcript(&task.id, &other, long.clone())
+            .save_terminal_transcript(&task.id, &other, long.clone(), None)
             .unwrap();
         (task.id, message, other)
     };
@@ -1582,4 +1582,58 @@ fn inline_terminal_transcripts_keep_every_unicode_character_across_restarts() {
     let trimmed = saved(&other);
     assert!(trimmed.ends_with(text), "{:?}", &trimmed[trimmed.len() - 80..]);
     assert!(!trimmed.contains('\u{fffd}'));
+}
+
+/// A restored inline terminal shows the colours it had, so the styled transcript (SGR
+/// escape sequences and all) is saved beside the plain text, survives a restart, and when
+/// trimmed loses only whole lines, never part of a sequence or of a four-byte character.
+#[test]
+fn inline_terminal_styled_transcripts_keep_their_colours_across_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("state");
+    let text = "\u{e0b6}\u{f0001} main \u{e0b0}\n$ ls\nsrc";
+    let styled = "\x1b[0;1;38;2;255;135;0;48;5;236m\u{e0b6}\u{f0001} main \x1b[0;34m\u{e0b0}\x1b[0m\n$ ls\n\x1b[0;1;94msrc\x1b[0m";
+    // A line with escape sequences around four-byte characters, repeated until the styled
+    // transcript has to be trimmed.
+    let line = "\x1b[0;31m\u{f0219}\x1b[0;38;5;208m\u{f0001}\x1b[0m";
+    let long = format!("{}\n{styled}", vec![line; 1024 * 1024 / line.len() + 1].join("\n"));
+    let (task_id, message, other, cleared) = {
+        let service = Service::open(data.clone(), |_| {}).unwrap();
+        let task = service.create_task("", "Colours", None).unwrap();
+        let add = || {
+            let task = service.add_inline_terminal(&task.id).unwrap();
+            task.messages.last().unwrap().id.clone()
+        };
+        let (message, other, cleared) = (add(), add(), add());
+        service
+            .save_terminal_transcript(&task.id, &message, text.into(), Some(styled.into()))
+            .unwrap();
+        service
+            .save_terminal_transcript(&task.id, &other, text.into(), Some(long.clone()))
+            .unwrap();
+        service
+            .save_terminal_transcript(&task.id, &cleared, text.into(), Some(styled.into()))
+            .unwrap();
+        // A save without colours drops the old styled copy rather than showing stale output.
+        service
+            .save_terminal_transcript(&task.id, &cleared, "$".into(), None)
+            .unwrap();
+        (task.id, message, other, cleared)
+    };
+    let service = Service::open(data, |_| {}).unwrap();
+    let task = service.task(&task_id).unwrap();
+    let find = |id: &str| task.messages.iter().find(|m| m.id == id).unwrap().clone();
+    let saved = find(&message);
+    assert_eq!(saved.text, text);
+    assert_eq!(saved.styled.as_deref(), Some(styled));
+    let trimmed = find(&other).styled.unwrap();
+    assert!(trimmed.len() < long.len());
+    assert!(trimmed.ends_with(styled));
+    assert!(!trimmed.contains('\u{fffd}'));
+    // Everything after the omission note is whole lines of the original.
+    let kept = trimmed.split_once('\n').unwrap().1;
+    assert!(kept.split('\n').all(|l| l == line || styled.contains(l)), "{kept:?}");
+    let cleared = find(&cleared);
+    assert_eq!(cleared.text, "$");
+    assert_eq!(cleared.styled, None);
 }

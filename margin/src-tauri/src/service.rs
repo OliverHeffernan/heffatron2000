@@ -185,14 +185,21 @@ impl Service {
         })
     }
     /// Saves an inline terminal's transcript: its screen and scrollback as text, which
-    /// holds both the commands the user typed and their output.
+    /// holds both the commands the user typed and their output. `styled` is the same
+    /// transcript with its colours as SGR escape sequences, shown when the chat reopens.
     pub fn save_terminal_transcript(
         &self,
         task_id: &str,
         message_id: &str,
         text: String,
+        styled: Option<String>,
     ) -> Result<(), String> {
         let text = bounded_tail(&text, MAX_TRANSCRIPT);
+        // Each styled line starts unstyled, so trimming at a line break keeps the colours
+        // of every line that is left.
+        let styled = styled
+            .filter(|styled| !styled.is_empty())
+            .map(|styled| bounded_tail(&styled, MAX_STYLED_TRANSCRIPT));
         let mut found = false;
         self.update(task_id, |task| {
             if let Some(message) = task
@@ -207,6 +214,7 @@ impl Service {
                     message.delivered = 0;
                 }
                 message.text = text;
+                message.styled = styled;
             }
         })?;
         if !found {
@@ -1770,6 +1778,8 @@ fn command_record<'a>(
     &mut task.evidence[index]
 }
 const MAX_TRANSCRIPT: usize = 512 * 1024;
+/// Escape sequences make a styled transcript longer than its text.
+const MAX_STYLED_TRANSCRIPT: usize = 2 * MAX_TRANSCRIPT;
 const MAX_TERMINAL_CONTEXT: usize = 24 * 1024;
 /// The last `limit` bytes of `value`, cut at a line or character boundary.
 fn bounded_tail(value: &str, limit: usize) -> String {

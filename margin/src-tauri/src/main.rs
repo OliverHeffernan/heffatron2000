@@ -244,8 +244,9 @@ fn save_terminal_transcript(
     task_id: String,
     message_id: String,
     text: String,
+    styled: Option<String>,
 ) -> Result<(), String> {
-    service.save_terminal_transcript(&task_id, &message_id, text)
+    service.save_terminal_transcript(&task_id, &message_id, text, styled)
 }
 #[tauri::command]
 async fn refresh_task(service: State<'_, Arc<Service>>, task_id: String) -> Result<Task, String> {

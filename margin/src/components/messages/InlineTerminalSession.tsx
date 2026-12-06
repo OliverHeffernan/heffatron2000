@@ -3,24 +3,10 @@ import type { Terminal } from "@xterm/xterm";
 import { useTerminalSession } from "../../hooks/useTerminalSession";
 import { api } from "../../lib/api";
 import type { Message } from "../../lib/types";
+import { plainTranscript, styledTranscript } from "../../lib/terminalTranscript";
 import "@xterm/xterm/css/xterm.css";
 
 const SAVE_EVERY_MS = 1000;
-
-/** The terminal's scrollback and screen as plain text, with wrapped lines joined. */
-function transcript(terminal: Terminal) {
-  const buffer = terminal.buffer.active;
-  const lines: string[] = [];
-  for (let index = 0; index < buffer.length; index++) {
-    const line = buffer.getLine(index);
-    if (!line) continue;
-    const text = line.translateToString(true);
-    if (line.isWrapped && lines.length) lines[lines.length - 1] += text;
-    else lines.push(text);
-  }
-  while (lines.length && !lines.at(-1)?.trim()) lines.pop();
-  return lines.join("\n");
-}
 
 interface InlineTerminalSessionProps {
   taskId: string;
@@ -40,8 +26,11 @@ export default function InlineTerminalSession({
   const [error, setError] = useState("");
   const save = useCallback(
     (terminal: Terminal) => {
-      const text = transcript(terminal);
-      api.saveTerminalTranscript(taskId, message.id, text).catch(() => {
+      // The plain text goes to the agent; the styled copy shows the terminal's colours
+      // again when the chat is reopened.
+      const text = plainTranscript(terminal);
+      const styled = styledTranscript(terminal);
+      api.saveTerminalTranscript(taskId, message.id, text, styled).catch(() => {
         setError("This terminal's transcript could not be saved for the agent.");
       });
     },
