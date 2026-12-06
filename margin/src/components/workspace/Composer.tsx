@@ -1,5 +1,7 @@
 import {
+  useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type ClipboardEvent,
@@ -28,6 +30,9 @@ interface ComposerProps {
   interrupt?: () => void;
 }
 
+/** The tallest the box grows, as a share of the conversation it sits in; past that it scrolls. */
+const MAX_HEIGHT_SHARE = 0.45;
+
 const hasFiles = (event: DragEvent) => event.dataTransfer.types.includes("Files");
 
 /** The chat box pinned under a conversation. Files attach with the paperclip button, by
@@ -37,8 +42,31 @@ export function Composer(props: ComposerProps) {
   const { attachments, attach, detach, attachmentError, tools, interrupt } = props;
   const inputId = useId();
   const picker = useRef<HTMLInputElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
   const [dropping, setDropping] = useState(false);
   const ready = !disabled && (!!value.trim() || attachments.length > 0);
+
+  // Fit the box to its text, up to a share of the conversation's height.
+  const fit = () => {
+    const box = input.current;
+    if (!box) return;
+    const host = box.closest("form")?.parentElement;
+    const max = host ? host.clientHeight * MAX_HEIGHT_SHARE : Infinity;
+    box.style.height = "auto";
+    const height = Math.min(box.scrollHeight, max);
+    box.style.height = `${height}px`;
+    box.style.overflowY = box.scrollHeight > height ? "auto" : "hidden";
+  };
+  // Runs on every value change, including ones made in code (cleared on send, drafts restored).
+  useLayoutEffect(fit, [value]);
+  // Rewrapping changes the height, so refit when the conversation is resized.
+  useEffect(() => {
+    const host = input.current?.closest("form")?.parentElement;
+    if (!host) return;
+    const observer = new ResizeObserver(() => fit());
+    observer.observe(host);
+    return () => observer.disconnect();
+  }, []);
 
   const dragOver = (event: DragEvent) => {
     if (!hasFiles(event)) return;
@@ -79,6 +107,7 @@ export function Composer(props: ComposerProps) {
         {label}
       </label>
       <textarea
+        ref={input}
         id={inputId}
         placeholder={label}
         value={value}
@@ -90,7 +119,7 @@ export function Composer(props: ComposerProps) {
           event.preventDefault();
           if (!event.repeat && ready) submit();
         }}
-        rows={3}
+        rows={1}
       />
       {attachments.length > 0 && (
         <ul className="composer-attachments" aria-label="Attachments">

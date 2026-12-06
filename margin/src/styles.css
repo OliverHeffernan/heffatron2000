@@ -607,6 +607,8 @@ main {
   min-height: 80px;
   font-size: calc(12px * var(--font-scale));
   outline-offset: 5px;
+  resize: none;
+  overflow-y: hidden;
 }
 .composer textarea:focus-visible { outline: none; }
 .composer .row {
@@ -1275,7 +1277,7 @@ main > .banner { margin: 8px 12px; flex-shrink: 0; max-height: 25dvh; overflow: 
 .workspace .task-footer { flex-shrink: 0; padding: 7px 16px; gap: 5px; font-size: calc(9px * var(--font-scale)); flex-wrap: wrap; }
 .workspace .task-footer button { font-size: calc(9px * var(--font-scale)); min-height: 20px; padding: 0; }
 .widget-conversation > .composer { flex-shrink: 0; align-self: center; width: calc(100% - 36px); max-width: 820px; margin: 10px 18px 12px; padding: 10px; max-height: 48%; overflow: auto; }
-.widget-conversation > .composer textarea { min-height: 45px; height: 45px; resize: vertical; max-height: 140px; }
+.widget-conversation > .composer textarea { min-height: 45px; }
 .widget-conversation > .composer .row { margin-top: 7px; }
 .pane .empty { min-height: 0; padding: 25px 18px; overflow: auto; }
 .pane-scroll { overflow: auto; flex: 1; min-height: 0; padding: 20px 22px; overscroll-behavior: contain; }
