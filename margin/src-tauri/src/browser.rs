@@ -130,11 +130,10 @@ fn arrange(
     #[cfg(target_os = "macos")]
     {
         let (width, height) = (width.max(1.0), height.max(1.0));
-        return view
-            .with_webview(move |platform| unsafe {
-                native::place(platform.inner(), x, y, width, height, visible)
-            })
-            .map_err(|e| e.to_string());
+        view.with_webview(move |platform| unsafe {
+            native::place(platform.inner(), x, y, width, height, visible)
+        })
+        .map_err(|e| e.to_string())
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -279,6 +278,9 @@ pub fn open_external(url: String) -> Result<(), String> {
         c.args(["/C", "start", ""]);
         c
     };
-    command.arg(url.as_str()).spawn().map_err(|e| e.to_string())?;
+    command
+        .arg(url.as_str())
+        .spawn()
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
