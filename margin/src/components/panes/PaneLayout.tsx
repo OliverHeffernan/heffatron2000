@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { useEntering } from "../../hooks/useEntering";
 import { usePaneDrag } from "../../hooks/usePaneDrag";
 import { usePaneKeys, type FocusTarget } from "../../hooks/usePaneKeys";
 import { useTabShortcuts } from "../../hooks/useTabShortcuts";
@@ -63,6 +64,30 @@ export function PaneLayout(props: PaneLayoutProps) {
   const panes = regions.filter((region): region is PaneRegion => "tabs" in region.node);
   const [focusedId, setFocusedId] = useState(panes[0]?.node.id);
   const focused = panes.some(({ node }) => node.id === focusedId) ? focusedId : panes[0]?.node.id;
+  // New tabs grow into their tab bar and fade in. When a pane's open tab closes, the tab
+  // that takes its place fades in rather than snapping into view.
+  const tabIds = panes.flatMap(({ node }) => node.tabs.map((item) => item.id));
+  const newTabs = useEntering(tabIds);
+  const openBefore = useRef(new Map<string, string | null>());
+  const [revealed, setRevealed] = useState<ReadonlySet<string>>(new Set());
+  useLayoutEffect(() => {
+    const ids = new Set(tabIds);
+    const next = panes
+      .filter(({ node }) => {
+        const before = openBefore.current.get(node.id);
+        return before && !ids.has(before) && node.activeTab && node.activeTab !== before;
+      })
+      .map(({ node }) => node.activeTab!);
+    openBefore.current = new Map(panes.map(({ node }) => [node.id, node.activeTab]));
+    if (next.length && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setRevealed(new Set(next));
+    }
+  }, [layout]);
+  useEffect(() => {
+    if (!revealed.size) return;
+    const timeout = window.setTimeout(() => setRevealed(new Set()), 600);
+    return () => window.clearTimeout(timeout);
+  }, [revealed]);
   const enabled = () =>
     active &&
     !surface.current?.closest("[hidden], [inert]") &&
@@ -168,7 +193,7 @@ export function PaneLayout(props: PaneLayoutProps) {
   }, [active, mode, setMode]);
   useEffect(() => {
     if (!animating) return;
-    const timeout = window.setTimeout(() => setAnimating(false), 200);
+    const timeout = window.setTimeout(() => setAnimating(false), 280);
     return () => window.clearTimeout(timeout);
   }, [animating, layout]);
   useEffect(() => {
@@ -257,6 +282,7 @@ export function PaneLayout(props: PaneLayoutProps) {
               openMenu={(tabId, x, y) => openMenu(node.id, tabId, x, y)}
               label={label}
               status={props.status}
+              entering={newTabs}
               drag={drag}
             />
           );
@@ -267,6 +293,7 @@ export function PaneLayout(props: PaneLayoutProps) {
             region={region}
             item={item}
             drag={drag}
+            entering={newTabs.has(item.id) || revealed.has(item.id)}
             focus={() => setFocusedId(region.node.id)}
           >
             {render(

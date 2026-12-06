@@ -201,3 +201,17 @@
 .task-archive-action.confirming {
   color: var(--danger, #e55b5b);
 }
+
+/* A new workspace's row opens a space in the list, then fades in. */
+.task-row-entering {
+  overflow: hidden;
+  animation: task-row-enter 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+@keyframes task-row-enter {
+  from { max-height: 0; opacity: 0; transform: translateY(-4px); }
+  50% { opacity: 0.3; }
+  to { max-height: 120px; opacity: 1; transform: translateY(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .task-row-entering { animation: none; }
+}

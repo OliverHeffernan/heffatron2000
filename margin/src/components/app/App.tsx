@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { homeDir } from "@tauri-apps/api/path";
 import { FolderPlus, LoaderCircle, Minus, PanelLeft } from "lucide-react";
 import { useAppState } from "../../hooks/useAppState";
+import { useEntering } from "../../hooks/useEntering";
 import { useCliRequests } from "../../hooks/useCliRequests";
 import { useNewWorkspaceShortcut } from "../../hooks/useNewWorkspaceShortcut";
 import { useWorkspaceNavigation } from "../../hooks/useWorkspaceNavigation";
@@ -49,6 +50,7 @@ export function App() {
   const spaces = useWorkspaces();
   const { workspaces, active } = spaces;
   const workspace = workspaces.find((item) => item.id === active);
+  const newWorkspaces = useEntering(workspaces.map((item) => item.id), loaded);
   const [navMode, setNavMode] = useState("workspaces");
   const [sidebarOpen, setSidebarOpen] = useState(() => {
     try {
@@ -179,6 +181,17 @@ export function App() {
     }
   }
 
+  // Closing a workspace's last tab closes the workspace.
+  const emptying = useRef(new Set<string>());
+  useEffect(() => {
+    if (!loaded) return;
+    for (const item of workspaces) {
+      if (item.layout || emptying.current.has(item.id)) continue;
+      emptying.current.add(item.id);
+      void closeWorkspace(item.id).finally(() => emptying.current.delete(item.id));
+    }
+  }, [loaded, workspaces]);
+
   /** A workspace with a terminal in the home folder. */
   async function newWorkspace() {
     try {
@@ -298,9 +311,7 @@ export function App() {
         >
           <header className="tool-window-header" data-tauri-drag-region={macTitlebar || undefined}>
             <TitlebarSpacer />
-            <span className="tool-window-title" data-tauri-drag-region={macTitlebar || undefined}>
-              Workspaces
-            </span>
+            <span className="tool-window-title" data-tauri-drag-region={macTitlebar || undefined} />
             <button
               type="button"
               className="icon"
@@ -334,6 +345,7 @@ export function App() {
               select={spaces.select}
               rename={spaces.rename}
               close={(id) => void closeWorkspace(id)}
+              entering={newWorkspaces}
             />
             {loaded && !workspaces.length && (
               <p className="sidebar-empty">Open a folder to start a workspace.</p>
@@ -363,6 +375,7 @@ export function App() {
                     setFolder={(folder) => spaces.setFolder(item.id, folder)}
                     tasks={state.tasks}
                     active={item.id === active}
+                    entering={newWorkspaces.has(item.id)}
                     update={update}
                     restore={(taskId) => void restore(taskId)}
                     mode={navMode}

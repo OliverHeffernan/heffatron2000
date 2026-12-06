@@ -8,16 +8,18 @@ interface WidgetHostProps {
   item: WidgetTab;
   drag: PaneDragHandlers;
   focus: () => void;
+  /** Just opened, or shown in place of a tab that closed: it fades in. */
+  entering?: boolean;
   children?: ReactNode;
 }
 
 /** The tab panel that holds one widget, placed over its pane and hidden unless its tab is
  *  active. */
-export function WidgetHost({ region, item, drag, focus, children }: WidgetHostProps) {
+export function WidgetHost({ region, item, drag, focus, entering, children }: WidgetHostProps) {
   const paneId = region.node.id;
   return (
     <div
-      className="pane-body pane-widget-host"
+      className={`pane-body pane-widget-host${entering ? " pane-widget-entering" : ""}`}
       id={`widget-${item.id}`}
       role="tabpanel"
       aria-labelledby={`tab-${item.id}`}

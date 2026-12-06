@@ -109,6 +109,24 @@ export default function TerminalPane(props: TerminalPaneProps) {
   const [root] = useState(props.root);
   const host = useRef<HTMLDivElement>(null);
   const session = useRef<string | null>(null);
+  // The terminal stays hidden until its program has drawn its first screen, such as the
+  // shell's prompt, then fades in, rather than showing an empty grid and a lone cursor.
+  const [drawn, setDrawn] = useState(false);
+  const settle = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    // A program that draws nothing for a while is shown anyway.
+    const fallback = window.setTimeout(() => setDrawn(true), 1500);
+    return () => {
+      window.clearTimeout(fallback);
+      window.clearTimeout(settle.current);
+    };
+  }, []);
+  // The opening notice only shows if opening is slow.
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const timeout = window.setTimeout(() => setSlow(true), 700);
+    return () => window.clearTimeout(timeout);
+  }, []);
   const { status, error } = useTerminalSession(host, root, file, {
     onSession: (id) => {
       if (session.current) terminalTabs.remove(session.current);
@@ -126,6 +144,9 @@ export default function TerminalPane(props: TerminalPaneProps) {
     onOutput: () => {
       const now = Date.now();
       if (now - lastInput.current > echo) lastOutput.current = now;
+      // Shown once the first burst of output has paused, so the prompt is all there.
+      window.clearTimeout(settle.current);
+      settle.current = window.setTimeout(() => setDrawn(true), 60);
     },
     onAttention: () => report.current.mark("attention"),
     onCommandEnd: (code) => {
@@ -136,7 +157,7 @@ export default function TerminalPane(props: TerminalPaneProps) {
   const label = file ? `Neovim: ${file.path}:${file.line ?? 1}` : "Terminal";
   return (
     <div className="terminal-pane">
-      {status && (
+      {status && (slow || drawn) && (
         <div className="terminal-notice" role="status">
           {status}
         </div>
@@ -146,7 +167,11 @@ export default function TerminalPane(props: TerminalPaneProps) {
           {error}
         </div>
       )}
-      <div ref={host} className="terminal-host" aria-label={label} />
+      <div
+        ref={host}
+        className={`terminal-host${drawn || error ? "" : " terminal-host-waiting"}`}
+        aria-label={label}
+      />
     </div>
   );
 }

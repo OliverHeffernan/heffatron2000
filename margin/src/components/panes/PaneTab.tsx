@@ -1,4 +1,4 @@
-import type { KeyboardEvent } from "react";
+import { useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import type { PaneDragHandlers } from "../../hooks/usePaneDrag";
 import type { Pane, WidgetTab } from "../../lib/layout";
 import type { TabStatus } from "../../lib/tabStatus";
@@ -10,6 +10,8 @@ interface PaneTabProps {
   index: number;
   label: string;
   status?: TabStatus;
+  /** Just opened: the handle grows from nothing to its width. */
+  entering?: boolean;
   enabled: () => boolean;
   select: (tabId: string) => void;
   openMenu: (x: number, y: number) => void;
@@ -63,6 +65,7 @@ export function PaneTab({
   index,
   label,
   status,
+  entering,
   enabled,
   select,
   openMenu,
@@ -71,8 +74,21 @@ export function PaneTab({
   // A terminal tab is named after its program, so the name picks its icon.
   const Icon = tabIcon(item, label);
   const selected = item.id === pane.activeTab;
+  // `entering` arrives a render after the tab mounts, still before the first paint: measure
+  // the full width then, and grow to it from nothing.
+  const button = useRef<HTMLButtonElement>(null);
+  const [growTo, setGrowTo] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    if (entering && button.current) setGrowTo(button.current.offsetWidth);
+  }, [entering]);
   return (
     <button
+      ref={button}
+      className={growTo !== null ? "pane-tab-entering" : undefined}
+      style={growTo !== null ? ({ "--to": `${growTo}px` } as CSSProperties) : undefined}
+      onAnimationEnd={(event) => {
+        if (event.target === event.currentTarget) setGrowTo(null);
+      }}
       id={`tab-${item.id}`}
       role="tab"
       aria-selected={selected}

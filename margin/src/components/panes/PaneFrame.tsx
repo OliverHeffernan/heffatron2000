@@ -18,6 +18,8 @@ interface PaneFrameProps {
   openMenu: (tabId: string, x: number, y: number) => void;
   label: (item: WidgetTab) => string;
   status: (item: WidgetTab) => TabStatus | undefined;
+  /** Tabs just opened, whose handles grow into the tab bar. */
+  entering: ReadonlySet<string>;
   drag: PaneDragHandlers;
 }
 
@@ -27,10 +29,16 @@ interface LeavingTab {
   label: string;
   index: number;
   width: number;
+  /** It was the open tab, so it leaves as the pill it was drawn as. */
+  selected: boolean;
 }
 
 /** Tabs that have left `tabs`, measured as they were on screen. */
-function useLeavingTabs(tabs: WidgetTab[], label: (item: WidgetTab) => string) {
+function useLeavingTabs(
+  tabs: WidgetTab[],
+  activeTab: string | null,
+  label: (item: WidgetTab) => string,
+) {
   const shown = useRef<LeavingTab[]>([]);
   const [leaving, setLeaving] = useState<LeavingTab[]>([]);
   useLayoutEffect(() => {
@@ -44,6 +52,7 @@ function useLeavingTabs(tabs: WidgetTab[], label: (item: WidgetTab) => string) {
       label: label(item),
       index,
       width: document.getElementById(`tab-${item.id}`)?.offsetWidth ?? 0,
+      selected: item.id === activeTab,
     }));
   });
   const done = (id: string) =>
@@ -57,7 +66,7 @@ export function PaneFrame(props: PaneFrameProps) {
   const { label } = props;
   const pane = region.node;
   const selected = pane.tabs.find((item) => item.id === pane.activeTab);
-  const { leaving, done } = useLeavingTabs(pane.tabs, label);
+  const { leaving, done } = useLeavingTabs(pane.tabs, pane.activeTab, label);
   const handles = pane.tabs.map((item, index) => (
     <PaneTab
       key={item.id}
@@ -66,6 +75,7 @@ export function PaneFrame(props: PaneFrameProps) {
       index={index}
       label={label(item)}
       status={props.status(item)}
+      entering={props.entering.has(item.id)}
       enabled={enabled}
       select={select}
       openMenu={(x, y) => openMenu(item.id, x, y)}
@@ -80,7 +90,7 @@ export function PaneFrame(props: PaneFrameProps) {
       0,
       <span
         key={`leaving-${tab.item.id}`}
-        className="pane-tab-leaving"
+        className={`pane-tab-leaving${tab.selected ? " pane-tab-leaving-selected" : ""}`}
         aria-hidden="true"
         style={{ "--from": `${tab.width}px` } as CSSProperties}
         onAnimationEnd={() => done(tab.item.id)}

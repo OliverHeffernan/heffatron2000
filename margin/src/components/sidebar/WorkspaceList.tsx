@@ -4,7 +4,7 @@ import { showContextMenu } from "../../lib/contextMenu";
 import { working } from "../../lib/format";
 import { panesOf } from "../../lib/layout";
 import type { Task } from "../../lib/types";
-import type { Workspace } from "../../lib/workspaces";
+import { folderName, type Workspace } from "../../lib/workspaces";
 import "./WorkspaceList.css";
 
 interface WorkspaceListProps {
@@ -14,6 +14,8 @@ interface WorkspaceListProps {
   select: (id: string) => void;
   rename: (id: string, name: string) => void;
   close: (id: string) => void;
+  /** Workspaces just made, whose rows open into the list. */
+  entering: ReadonlySet<string>;
 }
 
 /** A workspace's terminals and chats, and how many chats are working or need you. */
@@ -43,7 +45,7 @@ function summary(workspace: Workspace, tasks: Task[]) {
 
 /** The sidebar's workspaces. Double-click a name, or right-click it, to rename it. */
 export function WorkspaceList(props: WorkspaceListProps) {
-  const { workspaces, tasks, selected, select, rename, close } = props;
+  const { workspaces, tasks, selected, select, rename, close, entering } = props;
   const [renaming, setRenaming] = useState<string | null>(null);
   const [closing, setClosing] = useState<string | null>(null);
   return (
@@ -51,7 +53,10 @@ export function WorkspaceList(props: WorkspaceListProps) {
       {workspaces.map((workspace) => {
         const { status, label, detail } = summary(workspace, tasks);
         return (
-          <span key={workspace.id} className="task-row has-archive-action">
+          <span
+            key={workspace.id}
+            className={`task-row has-archive-action${entering.has(workspace.id) ? " task-row-entering" : ""}`}
+          >
             {renaming === workspace.id ? (
               <RenameField
                 name={workspace.name}
@@ -79,7 +84,7 @@ export function WorkspaceList(props: WorkspaceListProps) {
                 }}
               >
                 <span className="task-card-title">{workspace.name}</span>
-                <span className="task-card-branch">{workspace.folder}</span>
+                <span className="task-card-branch">{folderName(workspace.folder)}</span>
                 <span className={`task-card-status ${status}`}>
                   <span className="status-dot" />
                   {label}

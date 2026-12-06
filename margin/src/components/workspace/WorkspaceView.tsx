@@ -12,6 +12,7 @@ import { api } from "../../lib/api";
 import { working } from "../../lib/format";
 import { findTab, panesOf, replaceTab, terminalTab, type Layout, type WidgetTab } from "../../lib/layout";
 import type { TabMark, TabStatus } from "../../lib/tabStatus";
+import { rememberShell, shellName } from "../../lib/shellName";
 import { terminalTabs } from "../../lib/terminalTabs";
 import type { ShortcutMap } from "../../lib/shortcuts";
 import type { Task } from "../../lib/types";
@@ -29,6 +30,8 @@ interface WorkspaceViewProps {
   setFolder: (folder: string) => void;
   tasks: Task[];
   active: boolean;
+  /** Just made: it rises and fades in. */
+  entering?: boolean;
   update: (task: Task) => void;
   restore: (taskId: string) => void;
   mode: string;
@@ -117,11 +120,14 @@ export function WorkspaceView(props: WorkspaceViewProps) {
   function label(item: WidgetTab) {
     if (item.widget === "chat") return taskOf(item)?.title ?? "Chat";
     if (item.file) return item.file.path.split(/[\\/]/).at(-1)!;
-    return programs[item.id] ?? "Terminal";
+    return programs[item.id] ?? shellName();
   }
 
   return (
-    <div className="workspace-view thread-workspace" hidden={!active}>
+    <div
+      className={`workspace-view thread-workspace${props.entering ? " workspace-view-entering" : ""}`}
+      hidden={!active}
+    >
       {(visited || active) && (
         <PaneLayout
           workspaceId={workspace.id}
@@ -164,11 +170,12 @@ export function WorkspaceView(props: WorkspaceViewProps) {
                       });
                     }}
                     rename={(program) =>
-                      setPrograms((current) =>
-                        current[item.id] === program
-                          ? current
-                          : { ...current, [item.id]: program },
-                      )
+                      setPrograms((current) => {
+                        if (current[item.id] === program) return current;
+                        // A terminal's first program is its shell; new tabs start named after it.
+                        if (!(item.id in current) && !item.file) rememberShell(program);
+                        return { ...current, [item.id]: program };
+                      })
                     }
                   />
                 </Suspense>
