@@ -1,13 +1,37 @@
-import { lazy, memo, Suspense, useState } from "react";
+import { lazy, memo, Suspense, useMemo, useState } from "react";
 import { SquareTerminal } from "lucide-react";
 import { desktop } from "../../lib/api";
 import type { Message } from "../../lib/types";
+import { parseStyledTranscript } from "../../lib/terminalTranscript";
 import { MessageTime } from "./MessageTime";
 
 const InlineTerminalSession = lazy(() => import("./InlineTerminalSession"));
 
 /** Terminals whose shell already closed in this run; a new shell would overwrite their history. */
 const ended = new Set<string>();
+
+/** A saved transcript, in its saved colours when it has them, else as plain text. */
+function Transcript({ message }: { message: Message }) {
+  const runs = useMemo(
+    () => (message.styled ? parseStyledTranscript(message.styled) : undefined),
+    [message.styled],
+  );
+  return (
+    <pre className="inline-terminal-transcript">
+      {runs
+        ? runs.map((run, index) =>
+            run.style ? (
+              <span key={index} style={run.style}>
+                {run.text}
+              </span>
+            ) : (
+              run.text
+            ),
+          )
+        : message.text}
+    </pre>
+  );
+}
 
 function shared(message: Message) {
   return new TextEncoder().encode(message.text).length <= (message.delivered ?? 0);
@@ -45,7 +69,7 @@ export const InlineTerminal = memo(function InlineTerminal({ taskId, message }: 
           The browser demo has no shell. Open heffatron2000’s desktop app to use /term.
         </p>
       ) : message.text ? (
-        <pre className="inline-terminal-transcript">{message.text}</pre>
+        <Transcript message={message} />
       ) : (
         <p className="inline-terminal-closed">This terminal closed without output.</p>
       )}

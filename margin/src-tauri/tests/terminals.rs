@@ -41,10 +41,11 @@ fn real_interactive_pty_streams_utf8_cwd_resize_input_and_exit() {
     terminals.resize(&id, 111, 37).unwrap();
     assert!(terminals.resize(&id, 0, 10).is_err());
     // Octal output avoids confusing command echo with proof of UTF-8 delivery.
-    terminals.write(&id, "test -t 0 && test -t 1 && printf '\\120\\124\\131-\\303\\251\\342\\234\\223\\n'; printf '\\103\\117\\114\\117\\122:%s/%s\\n' \"$TERM\" \"$COLORTERM\"; printf '\\111\\104:%s\\n' \"$HT2_TERMINAL\"; printf '\\033[38;2;17;93;201m\\033[48;2;203;67;19mRGB\\033[0m\\n'; pwd; stty size; exit 7\r").unwrap();
+    terminals.write(&id, "test -t 0 && test -t 1 && printf '\\120\\124\\131-\\303\\251\\342\\234\\223\\363\\260\\200\\201\\356\\202\\260\\360\\237\\232\\200\\n'; printf '\\103\\117\\114\\117\\122:%s/%s\\n' \"$TERM\" \"$COLORTERM\"; printf '\\111\\104:%s\\n' \"$HT2_TERMINAL\"; printf '\\033[38;2;17;93;201m\\033[48;2;203;67;19mRGB\\033[0m\\n'; pwd; stty size; exit 7\r").unwrap();
     let (bytes, event) = until(&rx, &id, |_, event| event.exited);
     let output = String::from_utf8(bytes).expect("raw bytes reconstruct valid UTF-8");
-    assert!(output.contains("PTY-é✓"), "{output}");
+    // Four-byte Nerd Font icons, Powerline glyphs and emoji arrive as raw bytes too.
+    assert!(output.contains("PTY-é✓\u{f0001}\u{e0b0}🚀"), "{output}");
     assert!(
         output.contains("COLOR:xterm-256color/truecolor"),
         "{output}"

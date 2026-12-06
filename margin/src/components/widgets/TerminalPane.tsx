@@ -7,7 +7,6 @@ import { terminalTabs } from "../../lib/terminalTabs";
 import type { TerminalRoot } from "../../lib/types";
 import { TerminalUnavailable } from "./TerminalUnavailable";
 import "@xterm/xterm/css/xterm.css";
-import "./TerminalPane.css";
 
 interface TerminalPaneProps {
   tabId: string;
