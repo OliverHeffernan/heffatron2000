@@ -1577,10 +1577,21 @@ fn inline_terminal_transcripts_keep_every_unicode_character_across_restarts() {
     };
     let service = Service::open(data, |_| {}).unwrap();
     let task = service.task(&task_id).unwrap();
-    let saved = |id: &str| task.messages.iter().find(|m| m.id == id).unwrap().text.clone();
+    let saved = |id: &str| {
+        task.messages
+            .iter()
+            .find(|m| m.id == id)
+            .unwrap()
+            .text
+            .clone()
+    };
     assert_eq!(saved(&message), text);
     let trimmed = saved(&other);
-    assert!(trimmed.ends_with(text), "{:?}", &trimmed[trimmed.len() - 80..]);
+    assert!(
+        trimmed.ends_with(text),
+        "{:?}",
+        &trimmed[trimmed.len() - 80..]
+    );
     assert!(!trimmed.contains('\u{fffd}'));
 }
 
@@ -1596,7 +1607,10 @@ fn inline_terminal_styled_transcripts_keep_their_colours_across_restarts() {
     // A line with escape sequences around four-byte characters, repeated until the styled
     // transcript has to be trimmed.
     let line = "\x1b[0;31m\u{f0219}\x1b[0;38;5;208m\u{f0001}\x1b[0m";
-    let long = format!("{}\n{styled}", vec![line; 1024 * 1024 / line.len() + 1].join("\n"));
+    let long = format!(
+        "{}\n{styled}",
+        vec![line; 1024 * 1024 / line.len() + 1].join("\n")
+    );
     let (task_id, message, other, cleared) = {
         let service = Service::open(data.clone(), |_| {}).unwrap();
         let task = service.create_task("", "Colours", None).unwrap();
@@ -1632,7 +1646,10 @@ fn inline_terminal_styled_transcripts_keep_their_colours_across_restarts() {
     assert!(!trimmed.contains('\u{fffd}'));
     // Everything after the omission note is whole lines of the original.
     let kept = trimmed.split_once('\n').unwrap().1;
-    assert!(kept.split('\n').all(|l| l == line || styled.contains(l)), "{kept:?}");
+    assert!(
+        kept.split('\n').all(|l| l == line || styled.contains(l)),
+        "{kept:?}"
+    );
     let cleared = find(&cleared);
     assert_eq!(cleared.text, "$");
     assert_eq!(cleared.styled, None);
