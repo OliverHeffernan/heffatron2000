@@ -840,6 +840,61 @@ async fn separate_tasks_can_run_concurrently_and_a_declined_command_does_not_exe
 }
 
 #[tokio::test]
+async fn codex_mcp_tool_calls_ask_for_approval_instead_of_being_refused() {
+    let fixture = tempfile::tempdir().unwrap();
+    let repo = fixture.path().join("project");
+    repository(&repo);
+    let peer = fixture.path().join("codex fixture.py");
+    fs::write(&peer, include_str!("fixtures/codex.py")).unwrap();
+    fs::set_permissions(&peer, fs::Permissions::from_mode(0o755)).unwrap();
+    let service = Service::open(fixture.path().join("state"), |_| {}).unwrap();
+    service
+        .save_settings(&Settings {
+            harness: "codex".into(),
+            executables: [("codex".to_string(), peer.to_string_lossy().into())].into(),
+            model: None,
+        })
+        .unwrap();
+    for (decision, answer) in [
+        ("accept", "MCP tool call accept"),
+        ("decline", "MCP tool call decline"),
+    ] {
+        let task = service
+            .create_task(repo.to_str().unwrap(), "Update the pull request", None)
+            .unwrap();
+        service
+            .start(&task.id, Action::Code("MCP_APPROVAL".into(), vec![]))
+            .unwrap();
+        let awaiting = wait_for(&service, &task.id, |t| t.status == "needsApproval").await;
+        let approval = &awaiting.approvals[0];
+        assert_eq!(approval.method, "mcpServer/elicitation/request");
+        assert_eq!(
+            approval.command,
+            r#"github: update_pull_request {"pull_number":7}"#
+        );
+        assert_eq!(
+            approval.reason,
+            r#"Allow GitHub to run tool "update_pull_request"?"#
+        );
+        service
+            .approve(&task.id, &approval.id, decision)
+            .await
+            .unwrap();
+        let finished = wait_for(&service, &task.id, |t| {
+            t.status == "idle" || t.status == "error"
+        })
+        .await;
+        assert!(finished.error.is_none(), "{:?}", finished.error);
+        assert_eq!(finished.messages.last().unwrap().text, answer);
+        assert!(!finished
+            .messages
+            .iter()
+            .any(|m| m.text.contains("was refused")));
+    }
+    service.shutdown().await;
+}
+
+#[tokio::test]
 async fn local_sessions_preserve_revisions_approvals_evidence_and_restart_history() {
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path();

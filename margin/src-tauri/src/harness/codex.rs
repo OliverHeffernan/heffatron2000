@@ -393,8 +393,9 @@ struct CodexSession {
     effort: Option<String>,
     turn: Mutex<Option<String>>,
     final_text: Mutex<String>,
-    /// Approval IDs shown to the user, mapped to their JSON-RPC request IDs.
-    pending: Mutex<HashMap<String, Value>>,
+    /// Approval IDs shown to the user, mapped to their JSON-RPC request IDs and whether each
+    /// is an MCP tool call approval, which is answered in the elicitation shape.
+    pending: Mutex<HashMap<String, (Value, bool)>>,
 }
 
 impl CodexSession {
@@ -502,8 +503,14 @@ impl Session for CodexSession {
             .remove(approval_id)
             .ok_or("This approval has already been resolved")?;
         let decision = if accept { "accept" } else { "decline" };
+        let (request, tool_call) = request;
+        let result = if tool_call {
+            json!({"action":decision,"content":null,"_meta":null})
+        } else {
+            json!({"decision":decision})
+        };
         self.client
-            .send(json!({"id":request,"result":{"decision":decision}}))
+            .send(json!({"id":request,"result":result}))
             .await
     }
     async fn close(&self) {
@@ -537,7 +544,7 @@ impl CodexSession {
                 self.pending
                     .lock()
                     .await
-                    .insert(key.clone(), request_id.clone());
+                    .insert(key.clone(), (request_id.clone(), false));
                 return Some(Event::ApprovalRequested(Approval {
                     id: key,
                     method: method.into(),
@@ -546,6 +553,40 @@ impl CodexSession {
                     reason: p["reason"]
                         .as_str()
                         .unwrap_or("Codex requests your permission")
+                        .into(),
+                    details: serde_json::to_string_pretty(p).unwrap_or_default(),
+                }));
+            }
+            // Codex asks before calling an MCP tool, such as one that updates a pull request,
+            // through an elicitation with no fields to fill in: a yes or no like the others.
+            let meta = &p["_meta"];
+            if method == "mcpServer/elicitation/request"
+                && p["mode"] == "form"
+                && meta["codex_approval_kind"] == "mcp_tool_call"
+                && p["requestedSchema"]["properties"]
+                    .as_object()
+                    .is_some_and(|fields| fields.is_empty())
+            {
+                let key = request_id.to_string();
+                self.pending
+                    .lock()
+                    .await
+                    .insert(key.clone(), (request_id.clone(), true));
+                let server = p["serverName"].as_str().unwrap_or("MCP");
+                let tool = meta["tool_name"].as_str().unwrap_or("tool");
+                let arguments = &meta["tool_params"];
+                return Some(Event::ApprovalRequested(Approval {
+                    id: key,
+                    method: method.into(),
+                    command: if arguments.is_null() {
+                        format!("{server}: {tool}")
+                    } else {
+                        format!("{server}: {tool} {}", display(arguments))
+                    },
+                    cwd: self.cwd.clone(),
+                    reason: p["message"]
+                        .as_str()
+                        .unwrap_or("Codex requests permission to call an MCP tool")
                         .into(),
                     details: serde_json::to_string_pretty(p).unwrap_or_default(),
                 }));

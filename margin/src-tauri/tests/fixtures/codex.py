@@ -73,6 +73,14 @@ def run(params, turn, cancelled):
         subprocess.run(["git", "add", name], check=True)
         subprocess.run(["git", "commit", "-qm", f"Add {name}"], check=True)
         answer = f"Wrote and committed {name}."
+    elif coding and "MCP_APPROVAL" in prompt:
+        # Codex asks before an MCP tool call through an elicitation, not a requestApproval.
+        request = str(uuid.uuid4())
+        decision = {"ready": threading.Event(), "value": None}
+        approvals[request] = decision
+        send({"id": request, "method": "mcpServer/elicitation/request", "params": {"threadId": thread, "turnId": turn, "serverName": "github", "mode": "form", "message": "Allow GitHub to run tool \"update_pull_request\"?", "requestedSchema": {"type": "object", "properties": {}}, "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_name": "update_pull_request", "tool_params": {"pull_number": 7}}}})
+        decision["ready"].wait(120)
+        answer = f"MCP tool call {decision['value']}"
     elif coding and "WAIT_FOR_STEER" in prompt:
         steer = steers[turn]
         steer["ready"].wait(15)
@@ -116,7 +124,9 @@ for line in sys.stdin:
     if not method:
         decision = approvals.get(str(message.get("id")))
         if decision:
-            decision["value"] = message.get("result", {}).get("decision")
+            result = message.get("result", {})
+            # Tool call elicitations are answered with an action instead of a decision.
+            decision["value"] = result.get("decision") or result.get("action")
             decision["ready"].set()
         continue
     params = message.get("params", {})
