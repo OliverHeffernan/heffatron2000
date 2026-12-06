@@ -1303,13 +1303,16 @@ main > .banner { margin: 8px 12px; flex-shrink: 0; max-height: 25dvh; overflow: 
 /* Over the terminal, not above it, so the terminal keeps its size when the notice goes. */
 .terminal-pane > .terminal-notice { position: absolute; z-index: 1; inset: 0 0 auto; background: var(--terminal-background); animation: terminal-notice-in 200ms ease-out both; }
 .terminal-notice { flex-shrink: 0; padding: 7px 12px; font-size: calc(10px * var(--font-scale)); color: var(--muted); border-bottom: 1px solid var(--border); }
-.terminal-host { flex: 1; min-height: 0; overflow: hidden; padding: 8px; transition: opacity 220ms ease-out; }
+.terminal-host { flex: 1; min-height: 0; overflow: hidden; transition: opacity 220ms ease-out; }
 .terminal-host.terminal-host-waiting { opacity: 0; }
 @keyframes terminal-notice-in { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
   .terminal-host { transition: none; }
 }
-.terminal-host .xterm { height: 100%; }
+/* The padding sits on xterm's own element, whose padding the fit addon subtracts. On the host
+   it would count as room for text, since border-box heights include padding, giving the
+   terminal a row and a couple of columns more than show. */
+.terminal-host .xterm { height: 100%; padding: 8px; }
 .app-layout > main > .empty { flex: 1; min-height: 0; overflow: auto; }
 @container (max-width: 500px) {
   .workspace .content { padding: 12px 14px 22px; }
@@ -1362,8 +1365,8 @@ kbd { display: inline-block; padding: 1px 5px; border: 1px solid var(--border); 
 .inline-terminal .message-label { margin: 0; padding: 6px 10px; gap: 8px; border-bottom: 1px solid var(--border); background: var(--panel); text-transform: none; }
 .inline-terminal .message-label time { margin-left: auto; }
 .inline-terminal-note { font-weight: 400; color: var(--faint); }
-.inline-terminal-host { height: 260px; min-height: 120px; max-height: 70dvh; padding: 6px 8px; resize: vertical; overflow: hidden; }
-.inline-terminal-host .xterm { height: 100%; }
+.inline-terminal-host { height: 260px; min-height: 120px; max-height: 70dvh; resize: vertical; overflow: hidden; }
+.inline-terminal-host .xterm { height: 100%; padding: 6px 8px; }
 .inline-terminal-transcript { margin: 0; max-height: 260px; overflow: auto; padding: 8px 10px; font: calc(11px * var(--font-scale)) / 1.45 var(--terminal-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .inline-terminal-closed { margin: 0; padding: 10px; color: var(--muted); }
 
