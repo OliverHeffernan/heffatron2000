@@ -1227,7 +1227,7 @@ async fn history_saved_with_change_briefs_still_loads_and_chats() {
 }
 
 #[tokio::test]
-#[ignore = "Run explicitly with MARGIN_CODEX_PATH set; requires installed Codex 0.172.x, but no model invocation"]
+#[ignore = "Run explicitly with MARGIN_CODEX_PATH set; requires installed Codex 0.172.x to 0.175.x, but no model invocation"]
 async fn real_codex_initializes_and_exposes_account_without_a_model_turn() {
     let root = tempfile::tempdir().unwrap();
     let binary = std::env::var("MARGIN_CODEX_PATH")

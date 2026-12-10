@@ -20,6 +20,19 @@ use tokio::{
 
 type Reply = oneshot::Sender<Result<Value, String>>;
 
+/// The Codex CLI minor versions whose app-server protocol this adapter was checked
+/// against: 0.172 to 0.175 change nothing it sends or reads.
+const TESTED_MINORS: std::ops::RangeInclusive<u32> = 172..=175;
+
+/// Whether `codex --version` output is a release in [`TESTED_MINORS`].
+pub fn supported_version(version: &str) -> bool {
+    version
+        .strip_prefix("codex-cli 0.")
+        .and_then(|rest| rest.split_once('.'))
+        .and_then(|(minor, _)| minor.parse().ok())
+        .is_some_and(|minor| TESTED_MINORS.contains(&minor))
+}
+
 pub async fn version(path: &str) -> Result<String, String> {
     let output = tokio::time::timeout(
         Duration::from_secs(10),
@@ -34,8 +47,8 @@ pub async fn version(path: &str) -> Result<String, String> {
         return Err("Codex --version failed. Check the executable path.".into());
     }
     let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if !version.starts_with("codex-cli 0.172.") {
-        return Err(format!("{version} is outside the tested protocol range. This build supports Codex CLI 0.172.x (developed against 0.172.0)."));
+    if !supported_version(&version) {
+        return Err(format!("{version} is outside the tested protocol range. This build supports Codex CLI 0.{}.x to 0.{}.x.", TESTED_MINORS.start(), TESTED_MINORS.end()));
     }
     Ok(version)
 }
@@ -203,7 +216,7 @@ impl Harness for Codex {
             id: "codex".into(),
             name: "Codex".into(),
             default_executable: "codex".into(),
-            setup_hint: "Install Codex CLI 0.172.x (npm install -g @openai/codex), then run codex login in a terminal.".into(),
+            setup_hint: "Install Codex CLI 0.172.x to 0.175.x (npm install -g @openai/codex), then run codex login in a terminal.".into(),
             icon: include_str!("../../icons/agents/codex.svg").into(),
         }
     }

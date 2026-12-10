@@ -176,3 +176,24 @@ async fn missing_configured_cli_is_an_error_not_a_fallback_catalog() {
         .contains("was not found"));
     assert!(service.state().unwrap().tasks.is_empty());
 }
+
+#[test]
+fn codex_versions_from_172_to_175_are_supported() {
+    use margin_core::harness::codex::supported_version;
+    for version in [
+        "codex-cli 0.172.0",
+        "codex-cli 0.174.2",
+        "codex-cli 0.175.0",
+    ] {
+        assert!(supported_version(version), "{version}");
+    }
+    for version in [
+        "codex-cli 0.171.9",
+        "codex-cli 0.176.0",
+        "codex-cli 0.1750.0",
+        "codex-cli 1.172.0",
+        "codex 0.175.0",
+    ] {
+        assert!(!supported_version(version), "{version}");
+    }
+}

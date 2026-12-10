@@ -73,7 +73,7 @@ Running the install command again also updates to the latest release.
 Requirements:
 
 - Node.js 22+, pnpm 10.12.1, Git, and current stable Rust.
-- An agent CLI: **Codex CLI 0.172.x** (the adapter rejects other protocol versions rather than misreading them) or **Claude Code**. Sign in through the CLI's own flow, such as `codex login`.
+- An agent CLI: **Codex CLI 0.172.x to 0.175.x** (the adapter rejects other protocol versions rather than misreading them) or **Claude Code**. Sign in through the CLI's own flow, such as `codex login`.
 - Neovim (`nvim`) on PATH to open file references. macOS also checks `/opt/homebrew/bin/nvim` and `/usr/local/bin/nvim`.
 - Windows 10/11: Microsoft C++ Build Tools with "Desktop development with C++", the Windows SDK, and WebView2. Use native Windows Git and agent CLIs, not ones inside WSL.
 - macOS 13+: Xcode Command Line Tools (`xcode-select --install`). The app uses the system WKWebView.
