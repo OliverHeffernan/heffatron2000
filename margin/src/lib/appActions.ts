@@ -1,0 +1,390 @@
+import {
+  addTab,
+  browserTab,
+  chatTab,
+  closeWidget,
+  findTab,
+  layoutRegions,
+  leaf,
+  movePane,
+  moveTab,
+  panesOf,
+  replacePane,
+  selectTab,
+  setRatio,
+  splitPane,
+  splitTab,
+  terminalTab,
+  type Layout,
+  type Pane,
+  type SplitEdge,
+  type WidgetTab,
+} from "./layout";
+import type { Task } from "./types";
+import { folderName, type Workspace, type Workspaces } from "./workspaces";
+
+/** Changes to the window an agent asked for at the end of a turn, as the backend checked
+ *  them (fields left out arrive as null): folders are absolute and existing, links are web addresses, a chat is a
+ *  top-level thread, and typed text has no control characters. */
+export type Open =
+  | { terminal: { cwd?: string } }
+  | { chat: string }
+  | { browser: string }
+  | { file: { path: string; line?: number } };
+export type AppAction = { index: number; as?: string; focus?: boolean } & (
+  | { action: "new_workspace"; folder: string; name?: string; open?: Open }
+  | { action: "select_workspace"; workspace: string }
+  | { action: "rename_workspace"; workspace: string; name: string }
+  | { action: "close_workspace"; workspace: string }
+  | { action: "open_tab"; workspace?: string; pane?: string; open: Open }
+  | { action: "split"; pane?: string; tab?: string; edge: SplitEdge; open?: Open }
+  | { action: "move_tab"; tab: string; pane: string; before?: string }
+  | { action: "swap_panes"; pane: string; with: string }
+  | { action: "focus"; tab?: string; pane?: string }
+  | { action: "resize"; pane: string; ratio: number }
+  | { action: "close_tab"; tab: string }
+  | { action: "type"; tab: string; text: string }
+);
+export interface AppActionBatch {
+  id: string;
+  taskId: string;
+  actions: AppAction[];
+}
+export interface ActionResult {
+  index: number;
+  ok: boolean;
+  summary: string;
+}
+/** What applying a batch changes besides the workspaces. */
+export interface Applied {
+  state: Workspaces;
+  results: ActionResult[];
+  /** The tab to focus afterwards, if an action asked for focus. */
+  focus: { workspaceId: string; tabId: string } | null;
+  /** Text to type into terminal tabs once they are running, by result. */
+  typing: { result: ActionResult; tabId: string; text: string }[];
+}
+
+/** Where a reference points: a workspace, and maybe a pane and a tab in it. */
+interface Place {
+  workspace: string;
+  pane?: string;
+  tab?: string;
+}
+
+/** Applies a batch to a copy of the workspaces, in order. An action that fails is
+ *  reported and skipped. `focusedPane` is the pane with keyboard focus, if any. */
+export function applyAppActions(
+  batch: AppActionBatch,
+  start: Workspaces,
+  focusedPane: string | undefined,
+): Applied {
+  let { workspaces, active } = start;
+  const labels = new Map<string, Place>();
+  const results: ActionResult[] = [];
+  const typing: Applied["typing"] = [];
+  let focus: Applied["focus"] = null;
+  const owner = batch.taskId;
+
+  const space = (id: string) => workspaces.find((item) => item.id === id);
+  const setLayout = (id: string, layout: Layout) => {
+    workspaces = workspaces.map((item) => (item.id === id ? { ...item, layout } : item));
+  };
+  const paneOf = (item: Workspace, id: string) => panesOf(item.layout).find((pane) => pane.id === id);
+  /** The pane on screen in a workspace: the focused one, else its first. */
+  const shownPane = (item: Workspace) =>
+    (focusedPane && item.id === active && paneOf(item, focusedPane)) || panesOf(item.layout)[0];
+  const here = (): Place | undefined => {
+    for (const item of workspaces) {
+      for (const pane of panesOf(item.layout)) {
+        const tab = pane.tabs.find((tab) => tab.widget === "chat" && tab.taskId === owner);
+        if (tab) return { workspace: item.id, pane: pane.id, tab: tab.id };
+      }
+    }
+  };
+  function place(reference: string | null | undefined): Place {
+    if (reference == null) return here() ?? place("active");
+    if (reference === "here") {
+      const found = here();
+      if (!found) throw new Error("this thread's chat is not open in any workspace");
+      return found;
+    }
+    if (reference === "active") {
+      const item = space(active);
+      if (!item) throw new Error("no workspace is on screen");
+      const pane = shownPane(item);
+      return { workspace: item.id, pane: pane?.id, tab: pane?.activeTab ?? undefined };
+    }
+    if (reference.startsWith("@")) {
+      const found = labels.get(reference.slice(1));
+      if (!found) throw new Error(`${reference} was not made`);
+      return found;
+    }
+    for (const item of workspaces) {
+      if (item.id === reference) return { workspace: item.id };
+      for (const pane of panesOf(item.layout)) {
+        if (pane.id === reference)
+          return { workspace: item.id, pane: pane.id, tab: pane.activeTab ?? undefined };
+        if (pane.tabs.some((tab) => tab.id === reference))
+          return { workspace: item.id, pane: pane.id, tab: reference };
+      }
+    }
+    throw new Error(`there is no workspace, pane or tab ${reference}`);
+  }
+  function workspaceAt(reference: string | null | undefined) {
+    const item = space(place(reference).workspace);
+    if (!item) throw new Error(`workspace ${reference} is gone`);
+    return item;
+  }
+  function paneAt(reference: string | null | undefined): { item: Workspace; pane: Pane } {
+    const at = place(reference);
+    const item = space(at.workspace);
+    const pane = item && (at.pane ? paneOf(item, at.pane) : shownPane(item));
+    if (!item || !pane) throw new Error(`${reference ?? "here"} has no pane`);
+    return { item, pane };
+  }
+  function tabAt(reference: string | null | undefined) {
+    const at = place(reference);
+    const item = space(at.workspace);
+    const id = at.tab ?? (item && shownPane(item)?.activeTab);
+    const found = item && id ? findTab(item.layout, id) : undefined;
+    if (!item || !found) throw new Error(`${reference ?? "here"} has no tab`);
+    return { item, pane: found.pane, tab: found.item };
+  }
+  function tabFor(open: Open | null | undefined, fallback?: string): WidgetTab {
+    const opened = (tab: WidgetTab): WidgetTab => ({ ...tab, openedBy: owner });
+    if (!open) return opened(terminalTab(fallback));
+    if ("terminal" in open) return opened(terminalTab(open.terminal.cwd));
+    if ("browser" in open) return opened(browserTab(open.browser));
+    if ("file" in open) {
+      const { path, line } = open.file;
+      return opened({ ...terminalTab(), file: { path, ...(line ? { line } : {}) }, taskId: owner });
+    }
+    for (const item of workspaces) {
+      const tab = panesOf(item.layout)
+        .flatMap((pane) => pane.tabs)
+        .find((tab) => tab.widget === "chat" && tab.taskId === open.chat);
+      if (tab) throw new Error(`that chat is already open in tab ${tab.id}; use focus to show it`);
+    }
+    return opened(chatTab(open.chat));
+  }
+  const describe = (tab: WidgetTab) =>
+    tab.widget === "chat"
+      ? "chat"
+      : tab.widget === "browser"
+        ? `browser on ${tab.url}`
+        : tab.file
+          ? `Neovim on ${tab.file.path}`
+          : "terminal";
+  const label = (action: AppAction) => (action.as ? ` as @${action.as}` : "");
+  const focusOn = (workspaceId: string, tabId: string) => {
+    active = workspaceId;
+    focus = { workspaceId, tabId };
+  };
+  /** A tab may be closed only by the thread that opened it, and never that thread's chat. */
+  function closable(tab: WidgetTab) {
+    if (tab.widget === "chat" && tab.taskId === owner) throw new Error("a thread cannot close its own chat");
+    if (tab.openedBy !== owner) throw new Error("only tabs this thread's app actions opened can be closed");
+  }
+
+  function run(action: AppAction): string {
+    switch (action.action) {
+      case "new_workspace": {
+        const tab = tabFor(action.open, action.folder);
+        const pane = leaf(tab);
+        const added: Workspace = {
+          id: crypto.randomUUID(),
+          name: action.name ?? folderName(action.folder),
+          folder: action.folder,
+          layout: pane,
+          openedBy: owner,
+        };
+        workspaces = [...workspaces, added];
+        if (action.as) labels.set(action.as, { workspace: added.id, pane: pane.id, tab: tab.id });
+        if (action.focus) focusOn(added.id, tab.id);
+        return `Made workspace ${added.id} "${added.name}" in ${added.folder}, with ${describe(tab)} tab ${tab.id} in pane ${pane.id}${label(action)}.`;
+      }
+      case "select_workspace": {
+        const item = workspaceAt(action.workspace);
+        const tab = shownPane(item)?.activeTab;
+        active = item.id;
+        if (tab) focus = { workspaceId: item.id, tabId: tab };
+        return `Showed workspace ${item.id} "${item.name}".`;
+      }
+      case "rename_workspace": {
+        const item = workspaceAt(action.workspace);
+        workspaces = workspaces.map((space) =>
+          space.id === item.id ? { ...space, name: action.name } : space,
+        );
+        return `Renamed workspace ${item.id} to "${action.name}".`;
+      }
+      case "close_workspace": {
+        const item = workspaceAt(action.workspace);
+        if (item.openedBy !== owner)
+          throw new Error("only workspaces this thread's app actions made can be closed");
+        if (here()?.workspace === item.id) throw new Error("it holds this thread's chat");
+        const index = workspaces.indexOf(item);
+        workspaces = workspaces.filter((space) => space.id !== item.id);
+        if (active === item.id) active = workspaces[Math.min(index, workspaces.length - 1)]?.id ?? "";
+        return `Closed workspace ${item.id} "${item.name}".`;
+      }
+      case "open_tab": {
+        const { item, pane } = action.workspace
+          ? (() => {
+              const item = workspaceAt(action.workspace);
+              return { item, pane: shownPane(item) };
+            })()
+          : paneAt(action.pane);
+        const tab = tabFor(action.open);
+        const layout = addTab(item.layout, tab, pane?.id);
+        setLayout(item.id, layout);
+        const holder = findTab(layout, tab.id)!.pane;
+        if (action.as) labels.set(action.as, { workspace: item.id, pane: holder.id, tab: tab.id });
+        if (action.focus) focusOn(item.id, tab.id);
+        return `Opened ${describe(tab)} tab ${tab.id} in pane ${holder.id} of workspace ${item.id}${label(action)}.`;
+      }
+      case "split": {
+        const paneId = crypto.randomUUID();
+        if (action.tab && !action.open) {
+          const { item, pane, tab } = tabAt(action.tab);
+          if (pane.tabs.length === 1) throw new Error("the tab is alone in its pane, so there is nothing to split it from");
+          setLayout(item.id, splitTab(item.layout, tab.id, pane.id, action.edge, paneId));
+          if (action.as) labels.set(action.as, { workspace: item.id, pane: paneId, tab: tab.id });
+          if (action.focus) focusOn(item.id, tab.id);
+          return `Moved tab ${tab.id} to new pane ${paneId} on the ${action.edge} of pane ${pane.id}${label(action)}.`;
+        }
+        const { item, pane } = action.tab
+          ? tabAt(action.tab)
+          : paneAt(action.pane);
+        const source = findTab(item.layout, pane.activeTab ?? "")?.item;
+        const fallback = source?.widget === "terminal" && !source.file ? source.cwd : undefined;
+        const tab = tabFor(action.open, fallback ?? item.folder);
+        setLayout(item.id, splitPane(item.layout, pane.id, action.edge, paneId, tab));
+        if (action.as) labels.set(action.as, { workspace: item.id, pane: paneId, tab: tab.id });
+        if (action.focus) focusOn(item.id, tab.id);
+        return `Split pane ${pane.id}: new pane ${paneId} on its ${action.edge} with ${describe(tab)} tab ${tab.id}${label(action)}.`;
+      }
+      case "move_tab": {
+        const from = tabAt(action.tab);
+        const to = paneAt(action.pane);
+        const before = action.before ? tabAt(action.before).tab.id : undefined;
+        if (from.item.id === to.item.id) {
+          setLayout(from.item.id, moveTab(from.item.layout, from.tab.id, to.pane.id, before));
+        } else {
+          setLayout(from.item.id, closeWidget(from.item.layout, from.pane.id, from.tab.id));
+          const target = space(to.item.id)!;
+          setLayout(
+            target.id,
+            replacePane(target.layout, to.pane.id, (node) => {
+              if (!("tabs" in node)) return node;
+              const tabs = [...node.tabs];
+              const at = before ? tabs.findIndex((tab) => tab.id === before) : -1;
+              tabs.splice(at < 0 ? tabs.length : at, 0, from.tab);
+              return { ...node, tabs, activeTab: from.tab.id };
+            }),
+          );
+          // A workspace left with no tabs goes, without removing any worktree.
+          if (!space(from.item.id)?.layout)
+            workspaces = workspaces.filter((item) => item.id !== from.item.id);
+        }
+        return `Moved tab ${from.tab.id} to pane ${to.pane.id}.`;
+      }
+      case "swap_panes": {
+        const first = paneAt(action.pane);
+        const second = paneAt(action.with);
+        if (first.item.id !== second.item.id) throw new Error("both panes must be in the same workspace");
+        setLayout(first.item.id, movePane(first.item.layout, first.pane.id, second.pane.id));
+        return `Swapped panes ${first.pane.id} and ${second.pane.id}.`;
+      }
+      case "focus": {
+        const { item, tab } = action.tab
+          ? tabAt(action.tab)
+          : (() => {
+              const { item, pane } = paneAt(action.pane);
+              const tab = pane.tabs.find((tab) => tab.id === pane.activeTab) ?? pane.tabs[0];
+              return { item, tab };
+            })();
+        setLayout(item.id, selectTab(item.layout, tab.id));
+        focusOn(item.id, tab.id);
+        return `Focused ${describe(tab)} tab ${tab.id}.`;
+      }
+      case "resize": {
+        const { item, pane } = paneAt(action.pane);
+        if (item.layout === pane) throw new Error("the pane is not split, so there is nothing to resize");
+        setLayout(item.id, setRatio(item.layout, pane.id, action.ratio));
+        return `Gave pane ${pane.id} ${Math.round(action.ratio * 100)}% of its split.`;
+      }
+      case "close_tab": {
+        const { item, pane, tab } = tabAt(action.tab);
+        closable(tab);
+        const layout = closeWidget(item.layout, pane.id, tab.id);
+        if (!layout) {
+          // Closing the last tab closes its workspace, which only its maker may do.
+          if (item.openedBy !== owner)
+            throw new Error("it is the last tab of a workspace this thread did not make");
+          workspaces = workspaces.filter((space) => space.id !== item.id);
+          if (active === item.id) active = workspaces[0]?.id ?? "";
+          return `Closed tab ${tab.id} and its workspace ${item.id}.`;
+        }
+        setLayout(item.id, layout);
+        return `Closed ${describe(tab)} tab ${tab.id}.`;
+      }
+      case "type": {
+        const { tab } = tabAt(action.tab);
+        if (tab.widget !== "terminal" || tab.file) throw new Error("text can only be typed into a shell's terminal tab");
+        return tab.id;
+      }
+    }
+  }
+
+  for (const action of batch.actions) {
+    try {
+      const summary = run(action);
+      if (action.action === "type") {
+        typing.push({ result: { index: action.index, ok: true, summary: "" }, tabId: summary, text: action.text });
+      } else {
+        results.push({ index: action.index, ok: true, summary });
+      }
+    } catch (failure) {
+      const reason = failure instanceof Error ? failure.message : String(failure);
+      results.push({ index: action.index, ok: false, summary: `${action.action}: ${reason}.` });
+    }
+  }
+  return { state: { workspaces, active }, results, focus, typing };
+}
+
+/** The window as agents see it: each workspace's panes, where they sit, and their tabs. */
+export function layoutReport(state: Workspaces, focusedPane: string | undefined, tasks: Task[]) {
+  const percent = (value: number) => Math.round(value);
+  return {
+    active: state.active,
+    focusedPane: focusedPane ?? null,
+    workspaces: state.workspaces.slice(0, 20).map((item) => ({
+      id: item.id,
+      name: item.name,
+      folder: item.folder,
+      ...(item.openedBy ? { openedBy: item.openedBy } : {}),
+      panes: layoutRegions(item.layout)
+        .filter((region): region is typeof region & { node: Pane } => "tabs" in region.node)
+        .map(({ node, x, y, width, height }) => ({
+          id: node.id,
+          area: `x ${percent(x)}–${percent(x + width)}%, y ${percent(y)}–${percent(y + height)}%`,
+          tabs: node.tabs.slice(0, 30).map((tab) => ({
+            id: tab.id,
+            kind: tab.widget === "terminal" && tab.file ? "editor" : tab.widget,
+            ...(tab.id === node.activeTab ? { active: true } : {}),
+            ...(tab.widget === "chat"
+              ? {
+                  thread: tab.taskId,
+                  title: tasks.find((task) => task.id === tab.taskId)?.title,
+                }
+              : {}),
+            ...(tab.cwd ? { cwd: tab.cwd } : {}),
+            ...(tab.url ? { url: tab.url } : {}),
+            ...(tab.file ? { file: tab.file.path } : {}),
+            ...(tab.openedBy ? { openedBy: tab.openedBy } : {}),
+          })),
+        })),
+    })),
+  };
+}

@@ -8,7 +8,13 @@ import { useNewWorkspaceShortcut } from "../../hooks/useNewWorkspaceShortcut";
 import { useWorkspaceNavigation } from "../../hooks/useWorkspaceNavigation";
 import { useWorkspaces } from "../../hooks/useWorkspaces";
 import { AllTasks, SelectThread } from "../../lib/allTasks";
-import { api, desktop } from "../../lib/api";
+import { api, appActionsDone, desktop, followAppActions, reportLayout } from "../../lib/api";
+import {
+  applyAppActions,
+  layoutReport,
+  type ActionResult,
+  type AppActionBatch,
+} from "../../lib/appActions";
 import { handleLinks } from "../../lib/browser";
 import { resetDemo, type DemoExample } from "../../lib/demo";
 import { errorText } from "../../lib/format";
@@ -35,6 +41,38 @@ import { ConfigError } from "./ConfigError";
 import { ErrorBanner } from "./ErrorBanner";
 import { StatusBar } from "./StatusBar";
 import { macTitlebar, TitlebarSpacer } from "./TitlebarSpacer";
+
+/** The pane holding keyboard focus, if any. */
+const focusedPaneId = () =>
+  document.activeElement?.closest<HTMLElement>("[data-pane-id]")?.dataset.paneId;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Types text at a terminal tab's prompt, without pressing Enter, once its shell has
+ *  started and while no program runs in front of it. */
+async function typeInto(tabId: string, text: string): Promise<string | null> {
+  const deadline = Date.now() + 10_000;
+  let since = 0;
+  let busy = false;
+  while (Date.now() < deadline) {
+    const session = terminalTabs.sessionOf(tabId);
+    if (session) {
+      since ||= Date.now();
+      // A moment after it opens, so a new shell has read its startup files.
+      if (Date.now() - since >= 600) {
+        const state = await api.terminalState(session).catch(() => null);
+        busy = !!state?.busy;
+        if (state && !busy) {
+          await api.writeTerminal(session, text);
+          return null;
+        }
+      }
+    }
+    await sleep(200);
+  }
+  return busy
+    ? "a program is running in that terminal, so nothing was typed"
+    : "the terminal has not started; a workspace starts its terminals once it is shown";
+}
 
 // The key predates workspaces; keeping it keeps everyone's open or closed choice.
 const sidebarKey = "margin.threads-window";
@@ -76,6 +114,64 @@ export function App() {
   });
   useNewWorkspaceShortcut(loaded, () => void newWorkspace());
   useCliRequests(loaded, handleCliRequest);
+
+  // Agents change the window with app actions at the end of their turns, and see it
+  // through the layout reported here.
+  const [focusedPane, setFocusedPane] = useState<string>();
+  useEffect(() => {
+    const changed = () => setFocusedPane(focusedPaneId());
+    document.addEventListener("focusin", changed);
+    return () => document.removeEventListener("focusin", changed);
+  }, []);
+  const titles = state.tasks.map((task) => `${task.id} ${task.title}`).join("\n");
+  useEffect(() => {
+    if (!loaded) return;
+    const timer = window.setTimeout(() => {
+      void reportLayout(layoutReport({ workspaces, active }, focusedPane, state.tasks)).catch(
+        () => undefined,
+      );
+    }, 250);
+    return () => window.clearTimeout(timer);
+    // Titles, not the threads: they change with every streamed word.
+  }, [loaded, workspaces, active, focusedPane, titles]);
+  /** The workspaces as last changed, so batches arriving together build on each other. */
+  const latest = useRef({ workspaces, active });
+  latest.current = { workspaces, active };
+  const applyBatch = useRef<(batch: AppActionBatch) => void>(() => {});
+  applyBatch.current = (batch) => {
+    const applied = applyAppActions(batch, latest.current, focusedPaneId());
+    latest.current = applied.state;
+    spaces.replace(applied.state);
+    if (applied.focus) show(applied.focus.workspaceId, applied.focus.tabId);
+    void Promise.all(
+      applied.typing.map(async ({ result, tabId, text }): Promise<ActionResult> => {
+        const failure = await typeInto(tabId, text).catch((error) => errorText(error));
+        return failure
+          ? { ...result, ok: false, summary: `type: ${failure}.` }
+          : { ...result, summary: `Typed "${text}" into terminal tab ${tabId}, without pressing Enter.` };
+      }),
+    )
+      .then((typed) =>
+        appActionsDone(
+          batch.id,
+          [...applied.results, ...typed].sort((a, b) => a.index - b.index),
+        ),
+      )
+      .catch((failure) => setError(errorText(failure)));
+  };
+  useEffect(() => {
+    if (!loaded) return;
+    let alive = true;
+    let stop: (() => void) | undefined;
+    void followAppActions((batch) => applyBatch.current(batch)).then((unlisten) => {
+      if (alive) stop = unlisten;
+      else unlisten();
+    });
+    return () => {
+      alive = false;
+      stop?.();
+    };
+  }, [loaded]);
 
   useEffect(() => {
     try {

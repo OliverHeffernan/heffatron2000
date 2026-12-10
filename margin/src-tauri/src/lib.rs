@@ -1,3 +1,4 @@
+pub mod app_actions;
 pub mod cli;
 pub mod config;
 pub mod files;

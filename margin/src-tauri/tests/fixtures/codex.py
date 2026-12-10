@@ -57,6 +57,9 @@ def run(params, turn, cancelled):
         # The rest of the prompt is the block's body, as is, so tests can send invalid blocks.
         body = prompt.split("SEND_MESSAGE ", 1)[1].replace("PARENT", str(context(params)["parentThread"]))
         answer = "Sending.\n\n```send-message\n" + body + "\n```"
+    elif coding and "APP_ACTIONS " in prompt:
+        # The rest of the prompt is the block's body, as is, so tests can send invalid blocks.
+        answer = "Changing the window.\n\n```app-actions\n" + prompt.split("APP_ACTIONS ", 1)[1] + "\n```"
     elif coding and "REQUEST_SECRET " in prompt:
         answer = "I need a token.\n\n```request-secret\n" + prompt.split("REQUEST_SECRET ", 1)[1] + "\n```"
     elif coding and prompt.startswith("I entered the secrets"):

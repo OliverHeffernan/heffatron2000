@@ -17,5 +17,7 @@ export function CodeBlock({ children }: { children?: ReactNode }) {
   if (artifacts && language === "language-sub-threads") return null;
   // Answered with the secret form below the conversation, never in the chat.
   if (artifacts && language === "language-request-secret") return null;
+  // Applied to the window when the turn ends; the chat notes what changed.
+  if (artifacts && language === "language-app-actions") return null;
   return <pre>{children}</pre>;
 }

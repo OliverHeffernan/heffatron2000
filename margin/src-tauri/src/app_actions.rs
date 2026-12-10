@@ -1,0 +1,481 @@
+//! Changes to heffatron2000's own window that an agent asks for at the end of a turn,
+//! with an `app-actions` block: workspaces, tabs, split panes, browser pages, and text
+//! typed into terminals without pressing Enter. The backend checks what it can, such as
+//! the block's shape, folders, files, links and typed text; the window, which owns the
+//! layout, resolves the panes and tabs named and applies the rest.
+use crate::model::Task;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::HashSet,
+    fs,
+    path::{Path, PathBuf},
+};
+
+pub const ACTIONS_PER_TURN: usize = 20;
+const WORKSPACES_PER_TURN: usize = 5;
+const TYPED_LIMIT: usize = 1000;
+const NAME_LIMIT: usize = 64;
+/// The window's layout as it last reported it, at most this large.
+pub const LAYOUT_LIMIT: usize = 200_000;
+
+/// What a new tab holds.
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "lowercase", deny_unknown_fields)]
+pub enum Open {
+    /// A shell, in `cwd` or the thread's working directory.
+    Terminal {
+        #[serde(default)]
+        cwd: Option<String>,
+    },
+    /// A thread's chat, by ID.
+    Chat(String),
+    /// A web page.
+    Browser(String),
+    /// Neovim on a file in the thread's working directory.
+    File {
+        path: String,
+        #[serde(default)]
+        line: Option<u32>,
+    },
+}
+
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Edge {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+/// One change to the window. Workspaces, panes and tabs are named by an ID from the
+/// `app` context, "here" (where this thread's chat is), "active" (what is on screen and
+/// focused), or "@label" for something an earlier action in the block made with "as".
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AppAction {
+    NewWorkspace {
+        #[serde(default)]
+        folder: Option<String>,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        open: Option<Open>,
+        #[serde(default)]
+        focus: bool,
+        #[serde(default, rename = "as")]
+        label: Option<String>,
+    },
+    SelectWorkspace {
+        workspace: String,
+    },
+    RenameWorkspace {
+        workspace: String,
+        name: String,
+    },
+    CloseWorkspace {
+        workspace: String,
+    },
+    OpenTab {
+        #[serde(default)]
+        workspace: Option<String>,
+        #[serde(default)]
+        pane: Option<String>,
+        open: Open,
+        #[serde(default)]
+        focus: bool,
+        #[serde(default, rename = "as")]
+        label: Option<String>,
+    },
+    Split {
+        #[serde(default)]
+        pane: Option<String>,
+        #[serde(default)]
+        tab: Option<String>,
+        edge: Edge,
+        #[serde(default)]
+        open: Option<Open>,
+        #[serde(default)]
+        focus: bool,
+        #[serde(default, rename = "as")]
+        label: Option<String>,
+    },
+    MoveTab {
+        tab: String,
+        pane: String,
+        #[serde(default)]
+        before: Option<String>,
+    },
+    SwapPanes {
+        pane: String,
+        with: String,
+    },
+    Focus {
+        #[serde(default)]
+        tab: Option<String>,
+        #[serde(default)]
+        pane: Option<String>,
+    },
+    Resize {
+        pane: String,
+        ratio: f64,
+    },
+    CloseTab {
+        tab: String,
+    },
+    Type {
+        tab: String,
+        text: String,
+    },
+}
+
+impl AppAction {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::NewWorkspace { .. } => "new_workspace",
+            Self::SelectWorkspace { .. } => "select_workspace",
+            Self::RenameWorkspace { .. } => "rename_workspace",
+            Self::CloseWorkspace { .. } => "close_workspace",
+            Self::OpenTab { .. } => "open_tab",
+            Self::Split { .. } => "split",
+            Self::MoveTab { .. } => "move_tab",
+            Self::SwapPanes { .. } => "swap_panes",
+            Self::Focus { .. } => "focus",
+            Self::Resize { .. } => "resize",
+            Self::CloseTab { .. } => "close_tab",
+            Self::Type { .. } => "type",
+        }
+    }
+    fn label(&self) -> Option<&str> {
+        match self {
+            Self::NewWorkspace { label, .. }
+            | Self::OpenTab { label, .. }
+            | Self::Split { label, .. } => label.as_deref(),
+            _ => None,
+        }
+    }
+    /// Every workspace, pane or tab the action names.
+    fn references(&self) -> Vec<&str> {
+        let all: Vec<Option<&String>> = match self {
+            Self::NewWorkspace { .. } => vec![],
+            Self::SelectWorkspace { workspace }
+            | Self::RenameWorkspace { workspace, .. }
+            | Self::CloseWorkspace { workspace } => vec![Some(workspace)],
+            Self::OpenTab {
+                workspace, pane, ..
+            } => vec![workspace.as_ref(), pane.as_ref()],
+            Self::Split { pane, tab, .. } | Self::Focus { pane, tab } => {
+                vec![pane.as_ref(), tab.as_ref()]
+            }
+            Self::MoveTab { tab, pane, before } => vec![Some(tab), Some(pane), before.as_ref()],
+            Self::SwapPanes { pane, with } => vec![Some(pane), Some(with)],
+            Self::Resize { pane, .. } => vec![Some(pane)],
+            Self::CloseTab { tab } | Self::Type { tab, .. } => vec![Some(tab)],
+        };
+        all.into_iter().flatten().map(String::as_str).collect()
+    }
+}
+
+/// An accepted action, numbered as it was in the block.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Numbered {
+    pub index: usize,
+    #[serde(flatten)]
+    pub action: AppAction,
+}
+
+/// What the window is asked to do for one turn.
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct AppActionBatch {
+    pub id: String,
+    pub task_id: String,
+    pub actions: Vec<Numbered>,
+}
+
+/// How the window applied one action: what it did, with the IDs it made, or why not.
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
+pub struct ActionResult {
+    pub index: usize,
+    pub ok: bool,
+    pub summary: String,
+}
+
+/// The actions in an agent's final answer, from its `app-actions` block.
+pub fn requests(answer: &str) -> Option<Result<Vec<AppAction>, String>> {
+    let body = crate::prompts::fenced_block(answer, "app-actions")?;
+    Some(
+        serde_json::from_str::<Vec<AppAction>>(body)
+            .map_err(|e| format!("the app-actions block is not valid: {e}"))
+            .and_then(|actions| {
+                if actions.is_empty() || actions.len() > ACTIONS_PER_TURN {
+                    Err(format!(
+                        "a turn can ask for 1 to {ACTIONS_PER_TURN} app actions."
+                    ))
+                } else {
+                    Ok(actions)
+                }
+            }),
+    )
+}
+
+/// Checks each action and fills in what the window cannot know, such as the thread's
+/// folder, a sub-thread's top-level chat and text with its control characters removed.
+/// Returns the accepted actions and, for the others, their number and why.
+pub fn check(
+    actions: Vec<AppAction>,
+    task: &Task,
+    tasks: &[Task],
+) -> (Vec<Numbered>, Vec<(usize, String)>) {
+    let mut accepted = Vec::new();
+    let mut rejected = Vec::new();
+    let mut labels: HashSet<String> = HashSet::new();
+    let mut workspaces = 0;
+    for (index, action) in actions.into_iter().enumerate() {
+        let label = action.label().map(String::from);
+        let new_workspace = matches!(action, AppAction::NewWorkspace { .. });
+        let result = (|| {
+            if let Some(label) = &label {
+                if !valid_label(label) {
+                    return Err(format!("\"{label}\" is not a valid label: use 1 to 32 lowercase letters, digits, - or _."));
+                }
+                if labels.contains(label) {
+                    return Err(format!("the label \"{label}\" is used twice."));
+                }
+            }
+            for reference in action.references() {
+                check_reference(reference, &labels)?;
+            }
+            if new_workspace && workspaces >= WORKSPACES_PER_TURN {
+                return Err(format!(
+                    "a turn can make at most {WORKSPACES_PER_TURN} workspaces."
+                ));
+            }
+            resolve(action, task, tasks)
+        })();
+        match result {
+            Ok(action) => {
+                if let Some(label) = label {
+                    labels.insert(label);
+                }
+                workspaces += usize::from(new_workspace);
+                accepted.push(Numbered { index, action });
+            }
+            Err(error) => rejected.push((index, error)),
+        }
+    }
+    (accepted, rejected)
+}
+
+fn valid_label(label: &str) -> bool {
+    (1..=32).contains(&label.len())
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+fn check_reference(reference: &str, labels: &HashSet<String>) -> Result<(), String> {
+    if reference.trim().is_empty() || reference.len() > 100 {
+        return Err("a workspace, pane or tab reference is empty or too long.".into());
+    }
+    match reference.strip_prefix('@') {
+        Some(label) if !labels.contains(label) => Err(format!(
+            "\"{reference}\" names nothing an earlier action in this block made with \"as\"."
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn resolve(action: AppAction, task: &Task, tasks: &[Task]) -> Result<AppAction, String> {
+    let root = Path::new(&task.worktree_path);
+    Ok(match action {
+        AppAction::NewWorkspace {
+            folder,
+            name,
+            open,
+            focus,
+            label,
+        } => AppAction::NewWorkspace {
+            folder: Some(folder_in(root, folder.as_deref())?),
+            name: name.map(|name| check_name(&name)).transpose()?,
+            open: open
+                .map(|open| resolve_open(open, task, tasks))
+                .transpose()?,
+            focus,
+            label,
+        },
+        AppAction::RenameWorkspace { workspace, name } => AppAction::RenameWorkspace {
+            workspace,
+            name: check_name(&name)?,
+        },
+        AppAction::OpenTab {
+            workspace,
+            pane,
+            open,
+            focus,
+            label,
+        } => {
+            if workspace.is_some() && pane.is_some() {
+                return Err("name a workspace or a pane, not both.".into());
+            }
+            AppAction::OpenTab {
+                workspace,
+                pane,
+                open: resolve_open(open, task, tasks)?,
+                focus,
+                label,
+            }
+        }
+        AppAction::Split {
+            pane,
+            tab,
+            edge,
+            open,
+            focus,
+            label,
+        } => {
+            if pane.is_some() && tab.is_some() {
+                return Err("name a pane to split, or a tab to split off, not both.".into());
+            }
+            AppAction::Split {
+                pane,
+                tab,
+                edge,
+                open: open
+                    .map(|open| resolve_open(open, task, tasks))
+                    .transpose()?,
+                focus,
+                label,
+            }
+        }
+        AppAction::Focus { tab, pane } => {
+            if tab.is_some() == pane.is_some() {
+                return Err("focus needs a tab or a pane.".into());
+            }
+            AppAction::Focus { tab, pane }
+        }
+        AppAction::Resize { pane, ratio } => {
+            if !(0.1..=0.9).contains(&ratio) {
+                return Err("ratio must be from 0.1 to 0.9.".into());
+            }
+            AppAction::Resize { pane, ratio }
+        }
+        AppAction::Type { tab, text } => AppAction::Type {
+            tab,
+            text: typed(&text)?,
+        },
+        other => other,
+    })
+}
+
+/// Text to type into a terminal: control characters, including newlines, are removed so
+/// the user is the one who presses Enter and nothing runs without them.
+pub fn typed(text: &str) -> Result<String, String> {
+    let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+    if clean.trim().is_empty() || clean.chars().count() > TYPED_LIMIT {
+        return Err(format!(
+            "type needs 1 to {TYPED_LIMIT} characters of text (control characters and newlines are removed)."
+        ));
+    }
+    Ok(clean)
+}
+
+fn check_name(name: &str) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > NAME_LIMIT || name.chars().any(char::is_control) {
+        return Err(format!(
+            "a name needs 1 to {NAME_LIMIT} characters on one line."
+        ));
+    }
+    Ok(name.into())
+}
+
+/// An existing folder, relative to the thread's working directory, as a plain path.
+fn folder_in(root: &Path, folder: Option<&str>) -> Result<String, String> {
+    let path = match folder {
+        Some(folder) => root.join(folder),
+        None => root.to_path_buf(),
+    };
+    let full = fs::canonicalize(&path)
+        .ok()
+        .filter(|full| full.is_dir())
+        .ok_or_else(|| format!("{} is not a folder.", path.display()))?;
+    Ok(plain(full))
+}
+
+fn plain(path: PathBuf) -> String {
+    crate::terminal::plain_path(&path)
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn resolve_open(open: Open, task: &Task, tasks: &[Task]) -> Result<Open, String> {
+    let root = Path::new(&task.worktree_path);
+    Ok(match open {
+        Open::Terminal { cwd } => Open::Terminal {
+            cwd: Some(folder_in(root, cwd.as_deref())?),
+        },
+        Open::Chat(id) => Open::Chat(top_level(&id, tasks)?),
+        Open::Browser(url) => Open::Browser(web_address(&url)?),
+        Open::File { path, line } => {
+            if line == Some(0) {
+                return Err("line numbers start at 1.".into());
+            }
+            crate::git::contained_file(root, &path)
+                .map_err(|_| format!("{path} is not a file in this thread's working directory."))?;
+            Open::File { path, line }
+        }
+    })
+}
+
+/// The thread whose chat shows `id`: a sub-thread is shown inside its top-level thread's.
+fn top_level(id: &str, tasks: &[Task]) -> Result<String, String> {
+    let find = |id: &str| tasks.iter().find(|task| task.id == id && !task.archived);
+    let mut thread = find(id).ok_or_else(|| format!("there is no open thread {id}."))?;
+    for _ in 0..tasks.len() {
+        match thread.parent_id.as_deref().and_then(find) {
+            Some(parent) => thread = parent,
+            None => break,
+        }
+    }
+    Ok(thread.id.clone())
+}
+
+fn web_address(url: &str) -> Result<String, String> {
+    let url = url.trim();
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .filter(|rest| !rest.is_empty() && !rest.starts_with('/'));
+    if rest.is_none() || url.len() > 2048 || url.chars().any(|c| c.is_control() || c == ' ') {
+        return Err(format!("{url} is not an http or https address."));
+    }
+    Ok(url.into())
+}
+
+/// The window as an agent sees it: the layout the window last reported, with where this
+/// thread's chat is, and how the last batch of actions went.
+pub fn context(layout: Option<&Value>, task: &Task, last: &[ActionResult]) -> Value {
+    let Some(layout) = layout else {
+        return json!({"available": false});
+    };
+    let here = layout["workspaces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|workspace| {
+            workspace["panes"].as_array()?.iter().find_map(|pane| {
+                let tab = pane["tabs"].as_array()?.iter().find(|tab| {
+                    tab["kind"] == "chat" && tab["thread"].as_str() == Some(task.id.as_str())
+                })?;
+                Some(json!({"workspace": workspace["id"], "pane": pane["id"], "tab": tab["id"]}))
+            })
+        });
+    let mut view = layout.clone();
+    view["here"] = here.unwrap_or(Value::Null);
+    if !last.is_empty() {
+        view["lastAppActions"] = json!(last);
+    }
+    view
+}

@@ -251,6 +251,23 @@ fn save_terminal_transcript(
 ) -> Result<(), String> {
     service.save_terminal_transcript(&task_id, &message_id, text, styled)
 }
+/// The window's workspaces, panes and tabs, for agents to see in their context.
+#[tauri::command(async)]
+fn report_layout(
+    service: State<'_, Arc<Service>>,
+    layout: serde_json::Value,
+) -> Result<(), String> {
+    service.set_layout(layout)
+}
+/// How the window applied a batch of app actions an agent asked for.
+#[tauri::command(async)]
+fn app_actions_done(
+    service: State<'_, Arc<Service>>,
+    batch_id: String,
+    results: Vec<margin_core::app_actions::ActionResult>,
+) -> Result<(), String> {
+    service.app_actions_done(&batch_id, results)
+}
 #[tauri::command]
 async fn refresh_task(service: State<'_, Arc<Service>>, task_id: String) -> Result<Task, String> {
     let service = service.inner().clone();
@@ -477,23 +494,6 @@ fn main() {
             }
         }))
         .setup(|app| {
-            let handle = app.handle().clone();
-            let service = Service::open(app.path().app_data_dir()?, move |update| {
-                let _ = match update {
-                    Update::Task(task) => handle.emit("margin://task", task),
-                    Update::Text(text) => handle.emit("margin://text", text),
-                };
-            })?;
-            if let Ok(dir) = config_dir(app.handle()) {
-                service.set_config_dir(dir.clone());
-                let _ = config::ensure(&dir, &service.legacy_config_lines().unwrap_or_default());
-                if let Some(loaded) = config::read(&dir).config {
-                    service.apply_config(&loaded);
-                }
-                let service = service.clone();
-                // Rerun init.lua whenever a file in the folder is added, removed or saved.
-                let handle = app.handle().clone();
-                std::thread::spawn(move || {
             // Release builds on Windows have no console, so a panic would leave no trace.
             // It is appended to crash.log beside the thread history instead.
             let crash_log = app.path().app_data_dir()?.join("crash.log");
@@ -514,6 +514,24 @@ fn main() {
                 }
                 report(info);
             }));
+            let handle = app.handle().clone();
+            let service = Service::open(app.path().app_data_dir()?, move |update| {
+                let _ = match update {
+                    Update::Task(task) => handle.emit("margin://task", task),
+                    Update::Text(text) => handle.emit("margin://text", text),
+                    Update::AppActions(batch) => handle.emit("margin://app-actions", batch),
+                };
+            })?;
+            if let Ok(dir) = config_dir(app.handle()) {
+                service.set_config_dir(dir.clone());
+                let _ = config::ensure(&dir, &service.legacy_config_lines().unwrap_or_default());
+                if let Some(loaded) = config::read(&dir).config {
+                    service.apply_config(&loaded);
+                }
+                let service = service.clone();
+                // Rerun init.lua whenever a file in the folder is added, removed or saved.
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
                     let mut last = config::fingerprint(&dir);
                     loop {
                         std::thread::sleep(std::time::Duration::from_millis(400));
@@ -554,7 +572,7 @@ fn main() {
             app.manage(terminals);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, load_config, set_task_archived, rename_task, reveal_worktree, open_worktree_terminal, project_icons, pick_project_icon, reset_project_icon, thread_details, list_harnesses, list_models, pick_project, create_task, list_project_branches, send_message, steer_message, provide_secrets, set_task_model, capture_diff, interrupt, approve, refresh_task, list_files, list_branches, compare_branch, add_inline_terminal, save_terminal_transcript, open_terminal, write_terminal, resize_terminal, terminal_state, remove_clean_worktrees, close_terminal, take_cli_requests, browser::browser_open, browser::browser_place, browser::browser_navigate, browser::browser_history, browser::browser_focus, browser::browser_close, browser::open_external, update::check_for_update, update::install_update])
+        .invoke_handler(tauri::generate_handler![get_state, load_config, set_task_archived, rename_task, reveal_worktree, open_worktree_terminal, project_icons, pick_project_icon, reset_project_icon, thread_details, list_harnesses, list_models, pick_project, create_task, list_project_branches, send_message, steer_message, provide_secrets, set_task_model, capture_diff, interrupt, approve, refresh_task, list_files, list_branches, compare_branch, add_inline_terminal, save_terminal_transcript, open_terminal, write_terminal, resize_terminal, terminal_state, remove_clean_worktrees, close_terminal, take_cli_requests, report_layout, app_actions_done, browser::browser_open, browser::browser_place, browser::browser_navigate, browser::browser_history, browser::browser_focus, browser::browser_close, browser::open_external, update::check_for_update, update::install_update])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let service = window.state::<Arc<Service>>();

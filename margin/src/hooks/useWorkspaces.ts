@@ -83,6 +83,8 @@ export function useWorkspaces() {
         ...item,
         layout: typeof action === "function" ? action(item.layout) : action,
       })),
+    /** Replaces the workspaces and the one on screen, as app actions an agent asked for do. */
+    replace: (next: Workspaces) => setState(next),
     /** Changes every workspace's layout at once, for moves that span workspaces. */
     setAll: (action: (workspaces: Workspace[]) => Workspace[]) =>
       setState((current) => ({ ...current, workspaces: action(current.workspaces) })),

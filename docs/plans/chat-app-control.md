@@ -4,7 +4,7 @@ Goal: an agent running in a thread (Claude Code, Codex) can create workspaces, o
 tabs (terminals, chats), split panes, focus/move panes, rename and close things,
 the same moves the user makes with the keyboard.
 
-Status: plan only. Nothing here is implemented.
+Status: phase 1 (the `app-actions` block) is implemented in `src-tauri/src/app_actions.rs` and `src/lib/appActions.ts`. Phase 2 (`ht2 layout`) is not. Differences from this plan: `open` also takes `{"browser": url}`, `rename_tab` is left out, and app-action results live in memory rather than on the `Task`.
 
 ## 1. What exists today
 

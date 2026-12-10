@@ -15,6 +15,8 @@ export type WidgetTab = {
   cwd?: string;
   /** A browser tab's page. */
   url?: string;
+  /** The thread whose app actions opened the tab; only that thread may close it. */
+  openedBy?: string;
 };
 export type Pane = { id: string; tabs: WidgetTab[]; activeTab: string | null };
 export type LayoutNode =
@@ -71,21 +73,27 @@ function readTab(value: unknown): WidgetTab | undefined {
   if (!value || typeof value !== "object") return undefined;
   const item = value as Record<string, unknown>;
   if (typeof item.id !== "string" || !item.id) return undefined;
+  const tab = readWidget(item, item.id);
+  return tab && typeof item.openedBy === "string" && item.openedBy
+    ? { ...tab, openedBy: item.openedBy }
+    : tab;
+}
+function readWidget(item: Record<string, unknown>, id: string): WidgetTab | undefined {
   const taskId = typeof item.taskId === "string" && item.taskId ? item.taskId : undefined;
-  if (item.widget === "chat") return taskId ? { id: item.id, widget: "chat", taskId } : undefined;
+  if (item.widget === "chat") return taskId ? { id, widget: "chat", taskId } : undefined;
   if (item.widget === "browser") {
     return typeof item.url === "string" && /^https?:\/\//.test(item.url)
-      ? { id: item.id, widget: "browser", url: item.url }
+      ? { id, widget: "browser", url: item.url }
       : undefined;
   }
   if (item.widget !== "terminal") return undefined;
   // An editor needs the chat whose worktree holds its file.
   if (item.file !== undefined) {
     if (!isFileReference(item.file) || !taskId) return undefined;
-    return { id: item.id, widget: "terminal", file: item.file, taskId };
+    return { id, widget: "terminal", file: item.file, taskId };
   }
   const cwd = typeof item.cwd === "string" && item.cwd ? item.cwd : undefined;
-  return { id: item.id, widget: "terminal", ...(cwd ? { cwd } : {}) };
+  return { id, widget: "terminal", ...(cwd ? { cwd } : {}) };
 }
 
 // Undefined is corrupt; null is an intentionally empty workspace.
@@ -291,6 +299,13 @@ export function movePane(root: Layout, sourceId: string, targetId: string): Layo
     return "tabs" in node ? node : { ...node, first: swap(node.first), second: swap(node.second) };
   }
   return root ? swap(root) : null;
+}
+/** Gives a pane `ratio` of the split it is directly in. */
+export function setRatio(root: Layout, paneId: string, ratio: number): Layout {
+  if (!root || "tabs" in root) return root;
+  if (root.first.id === paneId) return { ...root, ratio };
+  if (root.second.id === paneId) return { ...root, ratio: 1 - ratio };
+  return { ...root, first: setRatio(root.first, paneId, ratio)!, second: setRatio(root.second, paneId, ratio)! };
 }
 export function splitPane(
   root: Layout,

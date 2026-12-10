@@ -16,6 +16,7 @@ import type {
   ThreadDetails,
 } from "./types";
 import { demoApi } from "./demo";
+import type { ActionResult, AppActionBatch } from "./appActions";
 
 export const desktop = isTauri();
 export const desktopApi: MarginApi = {
@@ -99,3 +100,17 @@ export interface AvailableUpdate {
 export const checkForUpdate = () => invoke<AvailableUpdate | null>("check_for_update");
 /** Installs the checked update and restarts; false when the user keeps active turns running. */
 export const installUpdate = () => invoke<boolean>("install_update");
+
+/** Delivers the window changes agents ask for at the end of their turns. */
+export async function followAppActions(
+  listener: (batch: AppActionBatch) => void,
+): Promise<() => void> {
+  if (!desktop) return () => {};
+  return listen<AppActionBatch>("margin://app-actions", (event) => listener(event.payload));
+}
+/** Tells the backend the window's layout, which agents see in their context. */
+export const reportLayout = (layout: unknown) =>
+  desktop ? invoke("report_layout", { layout }) : Promise.resolve();
+/** Tells the backend how a batch of app actions went. */
+export const appActionsDone = (batchId: string, results: ActionResult[]) =>
+  desktop ? invoke("app_actions_done", { batchId, results }) : Promise.resolve();

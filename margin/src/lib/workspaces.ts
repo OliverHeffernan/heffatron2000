@@ -7,6 +7,8 @@ export interface Workspace {
   name: string;
   folder: string;
   layout: Layout;
+  /** The thread whose app actions made the workspace; only that thread may close it. */
+  openedBy?: string;
 }
 export interface Workspaces {
   workspaces: Workspace[];
@@ -43,6 +45,7 @@ export function loadWorkspaces(): Workspaces {
         name: typeof item.name === "string" && item.name.trim() ? item.name : folderName(item.folder),
         folder: item.folder,
         layout: layout === undefined ? leaf() : layout,
+        ...(typeof item.openedBy === "string" && item.openedBy ? { openedBy: item.openedBy } : {}),
       });
     }
     const active = typeof saved.active === "string" ? saved.active : "";

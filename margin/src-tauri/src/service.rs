@@ -25,6 +25,8 @@ pub enum Update {
     Task(Box<Task>),
     /// Reply text streamed into a thread since it was last sent.
     Text(StreamedText),
+    /// Changes to the window a thread's turn asked for, for the window to apply.
+    AppActions(crate::app_actions::AppActionBatch),
 }
 /// Streamed output not saved yet, which the thread's next save applies.
 enum Streamed {
@@ -50,6 +52,12 @@ pub struct Service {
     inbox: Mutex<HashMap<String, VecDeque<Delivery>>>,
     /// Set on shutdown, so stopping turns do not wake other threads.
     closing: AtomicBool,
+    /// The window's workspaces, panes and tabs as it last reported them.
+    layout: Mutex<Option<serde_json::Value>>,
+    /// Batches of app actions sent to the window and not answered yet, with their thread.
+    app_batches: Mutex<HashMap<String, String>>,
+    /// How each thread's last batch of app actions went, shown to its next turn.
+    app_results: Mutex<HashMap<String, Vec<crate::app_actions::ActionResult>>>,
 }
 struct Runtime {
     checkout: PathBuf,
@@ -97,6 +105,9 @@ impl Service {
             streamed: Mutex::new(HashMap::new()),
             inbox: Mutex::new(HashMap::new()),
             closing: AtomicBool::new(false),
+            layout: Mutex::new(None),
+            app_batches: Mutex::new(HashMap::new()),
+            app_results: Mutex::new(HashMap::new()),
         }))
     }
     /// Lets agents see and edit the app's config folder. Set once at startup.
@@ -1040,6 +1051,11 @@ impl Service {
             .filter(|project| *project != checkout)
             .into_iter()
             .collect();
+        // Agents get plain paths, such as C:\dir rather than the \\?\C:\dir that
+        // canonicalize gives on Windows: Codex compares its sandbox rules and working
+        // folder in the plain form, and Windows shells cannot start in a verbatim folder.
+        let plain = |paths: Vec<PathBuf>| paths.iter().map(|p| plain_path(p)).collect::<Vec<_>>();
+        let (writable, protected, git) = (plain(writable), plain(protected), plain(git));
         let config = SessionConfig {
             model: task.model.as_deref(),
             effort: task.effort.as_deref(),
@@ -1053,11 +1069,6 @@ impl Service {
             .await?;
         *runtime.session.lock().await = Some(session.clone());
         Ok(session)
-        // Agents get plain paths, such as C:\dir rather than the \\?\C:\dir that
-        // canonicalize gives on Windows: Codex compares its sandbox rules and working
-        // folder in the plain form, and Windows shells cannot start in a verbatim folder.
-        let plain = |paths: Vec<PathBuf>| paths.iter().map(|p| plain_path(p)).collect::<Vec<_>>();
-        let (writable, protected, git) = (plain(writable), plain(protected), plain(git));
     }
     async fn execute(
         self: &Arc<Self>,
@@ -1090,10 +1101,21 @@ impl Service {
         if task.thread_id.is_none() {
             self.update(task_id, |task| task.thread_id = Some(session.thread_id()))?;
         }
+        let current = self.task(task_id)?;
+        let app = crate::app_actions::context(
+            self.layout.lock().unwrap().as_ref(),
+            &current,
+            self.app_results
+                .lock()
+                .unwrap()
+                .get(task_id)
+                .map_or(&[][..], Vec::as_slice),
+        );
         let context = prompts::coding_context(
-            &self.task(task_id)?,
+            &current,
             &self.state()?.tasks,
             self.config_dir.get().map(PathBuf::as_path),
+            Some(app),
         );
         let mut parts = vec![Input::Text(context)];
         parts.extend(self.take_terminal_context(task_id)?);
@@ -1114,11 +1136,118 @@ impl Service {
         if let Some(Err(error)) = prompts::secret_requests(&answer) {
             self.note(task_id, &format!("No secrets were requested: {error}"));
         }
+        if let Some(requests) = crate::app_actions::requests(&answer) {
+            self.apply_app_actions(&task, requests, hops);
+        }
         // A sub-thread's work is inspected by its parent, not with a saved diff of its own.
         if task.repo_path.is_empty() || task.parent_id.is_some() {
             return Ok(());
         }
         self.save_snapshot(task_id)
+    }
+    /// Checks the app actions a turn asked for and sends the accepted ones to the window.
+    /// Only a top-level thread's turn that the user started may change the window.
+    fn apply_app_actions(
+        &self,
+        task: &Task,
+        requests: Result<Vec<crate::app_actions::AppAction>, String>,
+        hops: u32,
+    ) {
+        let note =
+            |text: String| self.note(&task.id, &format!("No app actions were applied: {text}"));
+        if task.parent_id.is_some() {
+            return note(
+                "only threads the user talks to can change the window, not sub-threads.".into(),
+            );
+        }
+        if hops > 0 {
+            return note("this turn was started by another thread's message, and only the user's own messages can change the window.".into());
+        }
+        let actions = match requests {
+            Ok(actions) => actions,
+            Err(error) => return note(error),
+        };
+        let tasks = match self.state() {
+            Ok(state) => state.tasks,
+            Err(error) => return note(error),
+        };
+        let (accepted, rejected) = crate::app_actions::check(actions, task, &tasks);
+        let mut results: Vec<crate::app_actions::ActionResult> = rejected
+            .iter()
+            .map(|(index, error)| crate::app_actions::ActionResult {
+                index: *index,
+                ok: false,
+                summary: error.clone(),
+            })
+            .collect();
+        results.sort_by_key(|result| result.index);
+        if !rejected.is_empty() {
+            let lines: Vec<String> = rejected
+                .iter()
+                .map(|(index, error)| format!("- Action {}: {error}", index + 1))
+                .collect();
+            self.note(
+                &task.id,
+                &format!("Some app actions were not applied:\n{}", lines.join("\n")),
+            );
+        }
+        self.app_results
+            .lock()
+            .unwrap()
+            .insert(task.id.clone(), results);
+        if accepted.is_empty() {
+            return;
+        }
+        let batch = crate::app_actions::AppActionBatch {
+            id: uuid::Uuid::new_v4().to_string(),
+            task_id: task.id.clone(),
+            actions: accepted,
+        };
+        self.app_batches
+            .lock()
+            .unwrap()
+            .insert(batch.id.clone(), task.id.clone());
+        (self.emit)(Update::AppActions(batch));
+    }
+    /// The window's layout, which agents see in their next turn's context.
+    pub fn set_layout(&self, layout: serde_json::Value) -> Result<(), String> {
+        let size = serde_json::to_string(&layout)
+            .map_err(|e| e.to_string())?
+            .len();
+        if size > crate::app_actions::LAYOUT_LIMIT || !layout["workspaces"].is_array() {
+            return Err("The layout report is malformed or too large.".into());
+        }
+        *self.layout.lock().unwrap() = Some(layout);
+        Ok(())
+    }
+    /// How the window applied a batch of app actions: noted in the thread, and shown
+    /// to its next turn.
+    pub fn app_actions_done(
+        &self,
+        batch_id: &str,
+        results: Vec<crate::app_actions::ActionResult>,
+    ) -> Result<(), String> {
+        let task_id = self
+            .app_batches
+            .lock()
+            .unwrap()
+            .remove(batch_id)
+            .ok_or("This batch of app actions is unknown or already answered.")?;
+        let lines: Vec<String> = results
+            .iter()
+            .map(|result| {
+                let mark = if result.ok { "Done" } else { "Not applied" };
+                format!("- {mark}: {}", bounded(&result.summary, 300))
+            })
+            .collect();
+        if !lines.is_empty() {
+            self.note(&task_id, &format!("App actions:\n{}", lines.join("\n")));
+        }
+        let mut all = self.app_results.lock().unwrap();
+        let saved = all.entry(task_id).or_default();
+        saved.extend(results);
+        saved.sort_by_key(|result| result.index);
+        Ok(())
     }
     /// Creates and starts the sub-threads a coding turn asked for. Each gets its own
     /// worktree from the last commit on the parent's branch, or its own scratch folder.
