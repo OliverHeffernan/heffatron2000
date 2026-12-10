@@ -180,7 +180,10 @@ impl Client {
 
 impl Drop for Client {
     fn drop(&mut self) {
-        process::signal_tree(self.pid);
+        // Only while it runs: once closed and reaped, its ID may belong to another process.
+        if matches!(self.child.get_mut().try_wait(), Ok(None)) {
+            process::signal_tree(self.pid);
+        }
     }
 }
 

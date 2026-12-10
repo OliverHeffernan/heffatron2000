@@ -91,6 +91,17 @@ pub fn signal_tree(pid: u32) {
     unsafe {
         libc::kill(-(pid as i32), libc::SIGTERM);
     }
+    // Not waited for: Drop must not block. Without this, an agent dropped without being
+    // closed left its process tree running, since killing the launcher stops only it.
     #[cfg(windows)]
-    let _ = pid;
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .creation_flags(0x08000000)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
 }

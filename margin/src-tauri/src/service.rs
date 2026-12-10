@@ -4,6 +4,7 @@ use crate::{
     model::*,
     prompts,
     store::Store,
+    terminal::plain_path,
 };
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use std::{
@@ -1047,9 +1048,16 @@ impl Service {
             protected: &protected,
             git: &git,
         };
-        let session = harness.start(&executable, &checkout, config).await?;
+        let session = harness
+            .start(&executable, &plain_path(&checkout), config)
+            .await?;
         *runtime.session.lock().await = Some(session.clone());
         Ok(session)
+        // Agents get plain paths, such as C:\dir rather than the \\?\C:\dir that
+        // canonicalize gives on Windows: Codex compares its sandbox rules and working
+        // folder in the plain form, and Windows shells cannot start in a verbatim folder.
+        let plain = |paths: Vec<PathBuf>| paths.iter().map(|p| plain_path(p)).collect::<Vec<_>>();
+        let (writable, protected, git) = (plain(writable), plain(protected), plain(git));
     }
     async fn execute(
         self: &Arc<Self>,

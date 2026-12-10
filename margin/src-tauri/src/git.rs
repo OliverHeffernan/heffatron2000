@@ -238,19 +238,29 @@ pub fn fingerprint(root: &Path) -> Result<String, String> {
     let mut hasher = Sha256::new();
     hasher.update(output(root, &["rev-parse", "HEAD"])?.stdout);
     hasher.update(output(root, &["diff", "--cached", "--raw", "-z", "--no-ext-diff"])?.stdout);
-    let mut paths = nul_paths(
-        &output(
-            root,
-            &[
-                "ls-files",
-                "-z",
-                "--cached",
-                "--others",
-                "--exclude-standard",
-            ],
-        )?
-        .stdout,
+    // HEAD and the staged diff pin down the index, so files that match the index add
+    // nothing; only the ones that differ from it, and untracked ones, are read. Reading
+    // every file made each command the agent ran take seconds in a large checkout.
+    // `--no-optional-locks` keeps status from writing the index while the agent uses Git.
+    let status = output(
+        root,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--no-renames",
+            "--ignore-submodules=none",
+        ],
     )?;
+    let mut paths: Vec<String> = nul_paths(&status.stdout)?
+        .into_iter()
+        // "XY path": X is the index against HEAD, already in the staged diff; Y is the
+        // checkout against the index, and "??" an untracked file.
+        .filter(|entry| entry.len() > 3 && (entry.as_bytes()[1] != b' ' || entry.starts_with("??")))
+        .map(|entry| entry[3..].to_string())
+        .collect();
     paths.sort();
     paths.dedup();
     for path in paths {

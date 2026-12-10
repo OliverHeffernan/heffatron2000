@@ -34,18 +34,20 @@ fn config_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
         .join("heffatron2000"))
 }
 
-#[tauri::command]
+// Commands marked async run off the window's thread: the others run on it, so one
+// that reads the store or runs Git would freeze the window until it finished.
+#[tauri::command(async)]
 fn load_config(app: AppHandle) -> Result<config::Loaded, String> {
     Ok(config::read(&config_dir(&app)?))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_state(service: State<'_, Arc<Service>>) -> Result<AppState, String> {
     let mut state = service.state()?;
     state.tasks = state.tasks.into_iter().map(Task::without_history).collect();
     Ok(state)
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn set_task_archived(
     service: State<'_, Arc<Service>>,
     task_id: String,
@@ -55,7 +57,7 @@ fn set_task_archived(
         .set_task_archived(&task_id, archived)
         .map(Task::without_history)
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn rename_task(
     service: State<'_, Arc<Service>>,
     task_id: String,
@@ -74,7 +76,7 @@ fn open_worktree_terminal(service: State<'_, Arc<Service>>, task_id: String) -> 
     sidebar::open_terminal(std::path::Path::new(&service.task(&task_id)?.worktree_path))
 }
 /// The icons of these projects as data URLs, by project path; projects without one are left out.
-#[tauri::command]
+#[tauri::command(async)]
 fn project_icons(
     service: State<'_, Arc<Service>>,
     repo_paths: Vec<String>,
@@ -103,7 +105,7 @@ async fn pick_project_icon(
     sidebar::set_project_icon(service.data_dir(), &repo_path, file.path())?;
     Ok(true)
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn reset_project_icon(service: State<'_, Arc<Service>>, repo_path: String) -> Result<(), String> {
     sidebar::reset_project_icon(service.data_dir(), &repo_path)
 }
@@ -198,7 +200,7 @@ async fn steer_message(
         .steer(&task_id, text, attachments.unwrap_or_default())
         .await
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn set_task_model(
     service: State<'_, Arc<Service>>,
     task_id: String,
@@ -216,7 +218,7 @@ async fn provide_secrets(
 ) -> Result<(), String> {
     service.provide_secrets(&task_id, values)
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn capture_diff(service: State<'_, Arc<Service>>, task_id: String) -> Result<(), String> {
     service.capture_diff(&task_id)
 }
@@ -233,13 +235,13 @@ async fn approve(
 ) -> Result<(), String> {
     service.approve(&task_id, &approval_id, &decision).await
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn add_inline_terminal(service: State<'_, Arc<Service>>, task_id: String) -> Result<Task, String> {
     service
         .add_inline_terminal(&task_id)
         .map(Task::without_history)
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn save_terminal_transcript(
     service: State<'_, Arc<Service>>,
     task_id: String,
@@ -492,6 +494,26 @@ fn main() {
                 // Rerun init.lua whenever a file in the folder is added, removed or saved.
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
+            // Release builds on Windows have no console, so a panic would leave no trace.
+            // It is appended to crash.log beside the thread history instead.
+            let crash_log = app.path().app_data_dir()?.join("crash.log");
+            let report = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |info| {
+                use std::io::Write;
+                if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&crash_log) {
+                    let thread = std::thread::current();
+                    let _ = writeln!(
+                        file,
+                        "{} heffatron2000 {} on {}, thread {}: {info}\n{}\n",
+                        margin_core::model::now(),
+                        env!("CARGO_PKG_VERSION"),
+                        std::env::consts::OS,
+                        thread.name().unwrap_or("unnamed"),
+                        std::backtrace::Backtrace::force_capture()
+                    );
+                }
+                report(info);
+            }));
                     let mut last = config::fingerprint(&dir);
                     loop {
                         std::thread::sleep(std::time::Duration::from_millis(400));

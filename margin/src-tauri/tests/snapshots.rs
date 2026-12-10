@@ -89,6 +89,51 @@ fn snapshots_include_staged_unstaged_deleted_untracked_and_omitted_content() {
     assert!(git::contained_file(root, "../outside.txt").is_err());
 }
 
+/// The fingerprint reads only files Git reports as differing from the index, so every
+/// kind of change must still move it, and undoing a change must restore it.
+#[test]
+fn fingerprint_follows_the_checkout_content_not_file_times() {
+    let repo = repository();
+    let root = repo.path();
+    let clean = git::fingerprint(root).unwrap();
+    let mut seen = vec![clean.clone()];
+    let mut changed = |label: &str| {
+        let now = git::fingerprint(root).unwrap();
+        assert!(
+            !seen.contains(&now),
+            "{label} did not change the fingerprint"
+        );
+        seen.push(now);
+    };
+    fs::write(root.join("policy.ts"), "export const limit = 3;\n").unwrap();
+    changed("editing a tracked file");
+    // Staged and then edited again: the staged copy and the checkout's copy both count.
+    git_run(root, &["add", "policy.ts"]);
+    changed("staging the edit");
+    fs::write(root.join("policy.ts"), "export const limit = 4;\n").unwrap();
+    changed("editing the staged file");
+    fs::write(root.join("café notes.md"), "draft\n").unwrap();
+    changed("adding an untracked file");
+    fs::remove_file(root.join("deleted.ts")).unwrap();
+    changed("deleting a tracked file");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(root.join("run.sh"), "echo hi\n").unwrap();
+        changed("adding a script");
+        fs::set_permissions(root.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+        changed("making the script executable");
+        fs::remove_file(root.join("run.sh")).unwrap();
+    }
+
+    // Undoing every change gives the clean fingerprint back, even though the files'
+    // times changed and Git's index no longer matches their stat data.
+    fs::remove_file(root.join("café notes.md")).unwrap();
+    git_run(root, &["reset", "-q", "--hard"]);
+    fs::write(root.join("policy.ts"), "export const limit = 2;\n").unwrap();
+    assert_eq!(git::fingerprint(root).unwrap(), clean);
+}
+
 #[test]
 fn worktrees_preserve_dirty_original_and_do_not_run_project_hooks() {
     let repo = repository();
