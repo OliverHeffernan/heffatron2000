@@ -175,7 +175,14 @@ impl Client {
             self.pending.lock().await.remove(&id);
             return Err(error);
         }
-        match tokio::time::timeout(Duration::from_secs(60), rx).await {
+        // Starting or resuming a thread waits for its MCP servers, each up to its own
+        // startup_timeout_sec, and a required one that fails ends in an error that says
+        // which. Giving up sooner hid that error behind a timeout.
+        let limit = match method {
+            "thread/start" | "thread/resume" => Duration::from_secs(600),
+            _ => Duration::from_secs(60),
+        };
+        match tokio::time::timeout(limit, rx).await {
             Ok(Ok(result)) => result,
             _ => {
                 self.pending.lock().await.remove(&id);
