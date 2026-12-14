@@ -161,8 +161,13 @@ pub fn git_info(path: &Path) -> ThreadInfo {
     if let Some(status) = git(&root, &["status", "--porcelain=v1", "--untracked-files=all"]) {
         info.untracked = status.lines().filter(|line| line.starts_with("??")).count() as u32;
     }
-    // An unborn branch has nothing to compare with.
+    // A branch with no commits yet has no base; its tracked files count against the empty tree.
     if git(&root, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).is_none() {
+        if let Some(numstat) = git(&root, &["hash-object", "-t", "tree", "--stdin"])
+            .and_then(|empty| git(&root, &["diff", "--numstat", &empty, "--"]))
+        {
+            (info.files_changed, info.added, info.removed) = parse_numstat(&numstat);
+        }
         return info;
     }
     let base = default_base(&root);

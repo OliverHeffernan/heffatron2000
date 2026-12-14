@@ -11,7 +11,39 @@ use std::{
 const MAX_FILE: u64 = 256 * 1024;
 const MAX_DIFF: usize = 512 * 1024;
 
-/// Only real branch refs already available locally. Never contacts a remote.
+/// What creating a worktree or a branch from a repository with no commits says.
+pub const NO_COMMITS: &str =
+    "This repository has no commits yet; make a first commit to use a new worktree or another branch.";
+
+/// The checked-out branch's ref when it has no commits yet (as after `git init`), so
+/// its ref does not exist. None on a branch with commits, a detached HEAD or outside Git.
+pub fn unborn_branch(root: &Path) -> Option<String> {
+    let reference = text(root, &["symbolic-ref", "--quiet", "HEAD"]).ok()?;
+    let born = text(root, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).is_ok();
+    (!born && !reference.is_empty()).then_some(reference)
+}
+
+/// The empty tree's object name in this repository's hash format. Diffs against it
+/// show every tracked file as added: the base for work on a branch with no commits.
+pub fn empty_tree(root: &Path) -> Result<String, String> {
+    // Without -w nothing is written; Git knows the empty tree without storing it.
+    text(root, &["hash-object", "-t", "tree", "--stdin"])
+}
+
+/// The commit `reference` points to, or the empty tree when it is the checked-out
+/// branch and has no commits yet.
+pub fn resolve_base(root: &Path, reference: &str) -> Result<String, String> {
+    if unborn_branch(root).is_some_and(|branch| reference == "HEAD" || reference == branch) {
+        return empty_tree(root);
+    }
+    text(
+        root,
+        &["rev-parse", "--verify", &format!("{reference}^{{commit}}")],
+    )
+}
+
+/// Real branch refs already available locally, plus the checked-out branch when it has
+/// no commits yet, so a chat can work on it. Never contacts a remote.
 pub fn list_branches(root: &Path) -> Result<Vec<Branch>, String> {
     let refs = text(
         root,
@@ -22,7 +54,7 @@ pub fn list_branches(root: &Path) -> Result<Vec<Branch>, String> {
             "refs/remotes/",
         ],
     )?;
-    Ok(refs
+    let mut branches: Vec<Branch> = refs
         .lines()
         .filter_map(|line| {
             let mut fields = line.split('\t');
@@ -38,7 +70,19 @@ pub fn list_branches(root: &Path) -> Result<Vec<Branch>, String> {
                 r#ref: reference.into(),
             })
         })
-        .collect())
+        .collect();
+    if let Some(reference) = unborn_branch(root) {
+        if let Some(name) = reference.strip_prefix("refs/heads/") {
+            branches.insert(
+                0,
+                Branch {
+                    name: name.into(),
+                    r#ref: reference.clone(),
+                },
+            );
+        }
+    }
+    Ok(branches)
 }
 
 pub fn compare_branch(root: &Path, base_ref: &str) -> Result<Snapshot, String> {
@@ -49,11 +93,8 @@ pub fn compare_branch(root: &Path, base_ref: &str) -> Result<Snapshot, String> {
         return Err("Select an existing local or remote-tracking branch ref.".into());
     }
     // Pin the validated ref to a commit so a concurrent ref update cannot mix bases.
-    let commit = text(
-        root,
-        &["rev-parse", "--verify", &format!("{base_ref}^{{commit}}")],
-    )?;
-    capture(root, &commit)
+    // The checked-out branch with no commits yet compares with the empty tree.
+    capture(root, &resolve_base(root, base_ref)?)
 }
 
 pub fn command(root: &Path) -> Result<Command, String> {
@@ -118,9 +159,7 @@ pub fn create_worktree_from(
             &format!("{}^{{commit}}", base_ref.unwrap_or("HEAD")),
         ],
     )
-    .map_err(|_| {
-        "The project needs an initial Git commit before creating a task worktree.".to_string()
-    })?;
+    .map_err(|_| NO_COMMITS.to_string())?;
     fs::create_dir_all(hooks).map_err(|e| e.to_string())?;
     let result = command(&path)?
         .arg("-c")
@@ -236,7 +275,11 @@ fn nul_paths(bytes: &[u8]) -> Result<Vec<String>, String> {
 /// Ignored dependencies and external services are outside this source fingerprint.
 pub fn fingerprint(root: &Path) -> Result<String, String> {
     let mut hasher = Sha256::new();
-    hasher.update(output(root, &["rev-parse", "HEAD"])?.stdout);
+    // A branch with no commits yet has no HEAD commit; its first commit changes this.
+    match output(root, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) {
+        Ok(head) => hasher.update(head.stdout),
+        Err(_) => hasher.update(b"unborn"),
+    }
     hasher.update(output(root, &["diff", "--cached", "--raw", "-z", "--no-ext-diff"])?.stdout);
     // HEAD and the staged diff pin down the index, so files that match the index add
     // nothing; only the ones that differ from it, and untracked ones, are read. Reading
