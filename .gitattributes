@@ -1,0 +1,3 @@
+# Embedded with include_str! as the starter config and as the "unedited theme" baseline
+# upgrade_themes compares against, so they must not depend on the checkout's core.autocrlf.
+margin/src-tauri/config-templates/** text eol=lf
