@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronUp, GitBranch, GitCommitHorizontal, GitPullRequest, Info } from "lucide-react";
 import { AllTasks, OpenSubThread, SelectThread } from "../../lib/allTasks";
 import { openLink } from "../../lib/browser";
@@ -12,6 +12,8 @@ import "./ThreadInfoPanel.css";
 const collapsedKey = "thread-info-collapsed";
 /** Narrower panes than this show only the chip. */
 const narrowWidth = 560;
+/** How long the panel takes to fade out once there is nothing to show; matches the CSS. */
+const leaveMs = 180;
 
 const prState: Record<NonNullable<ThreadInfo["pr"]>["state"], string> = {
   open: "Open",
@@ -43,13 +45,17 @@ export function ThreadInfoPanel({ task }: { task: Task }) {
   /** Unfolded by hand while the pane is narrow; the pane's width no longer folds it. */
   const [opened, setOpened] = useState(false);
   useEffect(() => {
-    // The layer fills the conversation area; its width is the pane's.
-    const element = host.current?.parentElement;
-    if (!element) return;
-    const observer = new ResizeObserver(([entry]) =>
-      setNarrow(entry.contentRect.width < narrowWidth),
-    );
-    observer.observe(element);
+    // The layer fills the conversation area; its size is the pane's.
+    const layer = host.current?.parentElement;
+    if (!layer) return;
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      setNarrow(width < narrowWidth);
+      // The panel is positioned inside a shell sized to it, so its limits come from here.
+      host.current?.style.setProperty("--thread-info-max-width", `${Math.max(0, width - 30)}px`);
+      host.current?.style.setProperty("--thread-info-max-height", `${Math.max(0, height - 18)}px`);
+    });
+    observer.observe(layer);
     return () => observer.disconnect();
   }, []);
 
@@ -67,37 +73,65 @@ export function ThreadInfoPanel({ task }: { task: Task }) {
   const changed = !!branch && !!info && (info.filesChanged > 0 || notes.length > 0);
   const pr = branch ? info?.pr ?? null : null;
 
-  if (!branch && !children.length) return <div ref={host} hidden />;
+  const present = !!branch || children.length > 0;
+  const collapsed = folded || (narrow && !opened);
 
-  if (folded || (narrow && !opened)) {
+  // Stays mounted while it fades out after there stops being anything to show.
+  const [lingering, setLingering] = useState(present);
+  useEffect(() => {
+    if (present) {
+      setLingering(true);
+      return;
+    }
+    const timer = window.setTimeout(() => setLingering(false), leaveMs);
+    return () => window.clearTimeout(timer);
+  }, [present]);
+  const rendered = present || lingering;
+
+  // Both faces stay rendered, positioned at the shell's top right, and the shell is
+  // sized to whichever is showing, so switching animates the size from one to the other.
+  const panelRef = useRef<HTMLElement>(null);
+  const chipRef = useRef<HTMLButtonElement>(null);
+  const [size, setSize] = useState<{ width: number; height: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!rendered) {
+      setSize(null);
+      return;
+    }
+    const measure = () => {
+      const face = collapsed ? chipRef.current : panelRef.current;
+      if (!face) return;
+      const width = face.offsetWidth;
+      const height = face.offsetHeight;
+      setSize((last) => (last && last.width === width && last.height === height ? last : { width, height }));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    if (panelRef.current) observer.observe(panelRef.current);
+    if (chipRef.current) observer.observe(chipRef.current);
+    return () => observer.disconnect();
+  }, [rendered, collapsed]);
+
+  // While fading out, the last contents stay so it never shrinks to an empty box.
+  const lastPanel = useRef<ReactNode>(null);
+  const lastChip = useRef<ReactNode>(null);
+
+  if (!rendered) return <div ref={host} className="thread-info-host" />;
+
+  if (present) {
     const summary = [
       workingCount ? `${workingCount} working` : "",
       waitingCount ? `${waitingCount} waiting` : "",
     ].filter(Boolean);
-    return (
-      <div ref={host} className="thread-info-chip-host">
-        <button
-          type="button"
-          className="thread-info-chip"
-          title="Show thread info"
-          aria-label="Show thread info"
-          aria-expanded={false}
-          onClick={() => {
-            fold(false);
-            setOpened(true);
-          }}
-        >
-          {branch ? <GitBranch size={12} aria-hidden="true" /> : <Info size={12} aria-hidden="true" />}
-          {workingCount > 0 && <SubThreadStatusIcon status="running" />}
-          {summary.length > 0 && <span>{summary.join(" · ")}</span>}
-        </button>
-      </div>
+    lastChip.current = (
+      <>
+        {branch ? <GitBranch size={12} aria-hidden="true" /> : <Info size={12} aria-hidden="true" />}
+        {workingCount > 0 && <SubThreadStatusIcon status="running" />}
+        {summary.length > 0 && <span>{summary.join(" · ")}</span>}
+      </>
     );
-  }
-
-  return (
-    <div ref={host} className="thread-info-host">
-      <aside className="thread-info" aria-label="Thread info">
+    lastPanel.current = (
+      <>
         <button
           type="button"
           className="icon thread-info-fold"
@@ -107,6 +141,8 @@ export function ThreadInfoPanel({ task }: { task: Task }) {
           onClick={() => {
             fold(true);
             setOpened(false);
+            // The panel goes inert, so keep keyboard focus on the chip that replaces it.
+            requestAnimationFrame(() => chipRef.current?.focus({ preventScroll: true }));
           }}
         >
           <ChevronUp size={13} aria-hidden="true" />
@@ -190,7 +226,40 @@ export function ThreadInfoPanel({ task }: { task: Task }) {
             </ul>
           </div>
         )}
-      </aside>
+      </>
+    );
+  }
+
+  const shellClass = [
+    "thread-info-shell",
+    collapsed ? "folded" : "open",
+    present ? "" : "leaving",
+  ].filter(Boolean).join(" ");
+  return (
+    <div ref={host} className="thread-info-host">
+      <div
+        className={shellClass}
+        style={size ? { width: size.width, height: size.height } : undefined}
+      >
+        <aside ref={panelRef} className="thread-info" aria-label="Thread info" inert={collapsed || !present}>
+          {lastPanel.current}
+        </aside>
+        <button
+          ref={chipRef}
+          type="button"
+          className="thread-info-chip"
+          title="Show thread info"
+          aria-label="Show thread info"
+          aria-expanded={false}
+          inert={!collapsed || !present}
+          onClick={() => {
+            fold(false);
+            setOpened(true);
+          }}
+        >
+          {lastChip.current}
+        </button>
+      </div>
     </div>
   );
 }
