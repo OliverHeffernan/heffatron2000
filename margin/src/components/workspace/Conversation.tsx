@@ -24,7 +24,6 @@ export const Conversation = memo(function Conversation({ task, agent, openFile }
         messages={task.messages}
         label="Coding conversation"
         taskId={task.id}
-        harness={task.harness}
         worktreePath={task.worktreePath}
         openFile={openFile}
       />

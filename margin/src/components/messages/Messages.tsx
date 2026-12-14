@@ -14,8 +14,6 @@ interface MessagesProps extends FileLinks {
   label: string;
   /** The thread the messages belong to, which inline terminals run in. */
   taskId?: string;
-  /** The agent that replies, whose icon and name label its replies. */
-  harness?: string;
 }
 
 /** Splits messages into runs, so consecutive tool calls share one group. */
@@ -31,7 +29,7 @@ function groupToolCalls(messages: Message[]) {
 
 /** A thread's conversation, as a live log for screen readers. */
 export function Messages(props: MessagesProps) {
-  const { messages, label, taskId, harness, worktreePath, openFile } = props;
+  const { messages, label, taskId, worktreePath, openFile } = props;
   const links = { worktreePath, openFile };
   return (
     <div
@@ -52,7 +50,7 @@ export function Messages(props: MessagesProps) {
           case "user":
             return <UserMessage key={first.id} message={first} {...links} />;
           case "assistant":
-            return <AssistantMessage key={first.id} message={first} harness={harness} {...links} />;
+            return <AssistantMessage key={first.id} message={first} {...links} />;
           case "system":
             return <SystemMessage key={first.id} message={first} {...links} />;
           case "thread":

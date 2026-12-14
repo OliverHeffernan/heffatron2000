@@ -86,7 +86,6 @@ export function SubThreadMessage({ id }: { id: string }) {
           )}
           label={`Sub-thread: ${task.title}`}
           taskId={task.id}
-          harness={task.harness}
         />
       </div>
     </details>
