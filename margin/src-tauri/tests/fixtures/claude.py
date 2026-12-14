@@ -17,6 +17,7 @@ args = sys.argv[1:]
 session = args[args.index("--session-id") + 1] if "--session-id" in args else args[args.index("--resume") + 1] if "--resume" in args else None
 waiting = None
 steering = False
+question = None
 
 
 def send(message):
@@ -67,6 +68,11 @@ for line in sys.stdin:
         prompt = message["message"]["content"][-1]["text"]
         record("turn", prompt=prompt, session=message["session_id"], context=message["message"]["content"][0]["text"])
         send({"type": "system", "subtype": "init", "session_id": session})
+        if "ASK_TOOL" in prompt:
+            question = str(uuid.uuid4())
+            assistant([{"type": "tool_use", "id": "ask-1", "name": "AskUserQuestion", "input": {"questions": [{"question": "Which file?"}]}}])
+            send({"type": "control_request", "request_id": question, "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": [{"question": "Which file?"}]}, "tool_use_id": "ask-1"}})
+            continue
         if "WAIT_FOR_STEER" in prompt:
             steering = True
             assistant([{"type": "text", "text": "Waiting for direction."}])
@@ -88,6 +94,13 @@ for line in sys.stdin:
         assistant([{"type": "tool_use", "id": tool, "name": "Bash", "input": {"command": COMMAND}}])
         waiting = {"tool": tool, "request": str(uuid.uuid4())}
         send({"type": "control_request", "request_id": waiting["request"], "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": COMMAND}, "tool_use_id": tool, "decision_reason": "Run fixture verification"}})
+    elif message["type"] == "control_response" and question and message["response"]["request_id"] == question:
+        decision = message["response"]["response"]
+        record("ask", behavior=decision["behavior"], message=decision.get("message"))
+        question = None
+        tool_result("ask-1", decision.get("message", ""), True)
+        assistant([{"type": "text", "text": "I need to know which file to change."}])
+        finish("I need to know which file to change.")
     elif message["type"] == "control_response" and waiting:
         decision = message["response"]["response"]
         record("decision", behavior=decision["behavior"], input=decision.get("updatedInput"))

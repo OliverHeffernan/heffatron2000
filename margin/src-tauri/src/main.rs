@@ -533,7 +533,7 @@ async fn remove_clean_worktrees(
             .state()?
             .tasks
             .iter()
-            .filter(|task| ["running", "asking", "needsApproval"].contains(&task.status.as_str()))
+            .filter(|task| ["running", "needsApproval"].contains(&task.status.as_str()))
             .filter(|task| !task.worktree_path.is_empty())
             .map(|task| task.worktree_path.clone().into()),
     );

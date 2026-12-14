@@ -1,7 +1,7 @@
 import { memo } from "react";
 import { LoaderCircle } from "lucide-react";
 import type { FileReference } from "../../lib/fileReferences";
-import { statusLabel, working } from "../../lib/format";
+import { inTurn, statusLabel } from "../../lib/format";
 import type { Task } from "../../lib/types";
 import { Messages } from "../messages/Messages";
 
@@ -27,7 +27,7 @@ export const Conversation = memo(function Conversation({ task, agent, openFile }
         worktreePath={task.worktreePath}
         openFile={openFile}
       />
-      {working(task) && (
+      {inTurn(task) && (
         <p className="activity" role="status">
           <LoaderCircle className="spin" size={14} />
           {statusLabel(task.status, agent)} — updates appear here.

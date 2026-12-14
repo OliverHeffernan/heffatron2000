@@ -59,7 +59,7 @@ pub async fn install_update(app: AppHandle, pending: State<'_, Pending>) -> Resu
         state
             .tasks
             .iter()
-            .any(|task| ["running", "asking", "needsApproval"].contains(&task.status.as_str()))
+            .any(|task| ["running", "needsApproval"].contains(&task.status.as_str()))
     });
     if active
         && rfd::AsyncMessageDialog::new()

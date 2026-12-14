@@ -140,6 +140,51 @@ pub(crate) fn delivered_prompt(sender: &Task, text: &str) -> String {
     )
 }
 
+/// Whether a turn's final message ends by asking its reader something, so the thread
+/// waits on an answer. The rule: drop fenced code blocks, take the last non-empty line,
+/// strip closing Markdown such as `**` or `)`, and require a final `?`. The last
+/// sentence of that line must not be an open-ended offer, such as "Let me know if you
+/// need anything else?", which needs no answer; a concrete question like "Should I also
+/// update the docs?" still counts.
+pub fn asks_question(text: &str) -> bool {
+    let mut fence: Option<&str> = None;
+    let mut last = "";
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(open) = fence {
+            if trimmed.starts_with(open) && trimmed.trim_start_matches(open.chars().next().unwrap()).trim().is_empty() {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(marker) = ["```", "~~~"].into_iter().find(|m| trimmed.starts_with(m)) {
+            fence = Some(marker);
+            continue;
+        }
+        if !trimmed.is_empty() {
+            last = trimmed;
+        }
+    }
+    let line = last.trim_end_matches(['*', '_', '`', ')', ']', '"', '\'', '\u{201d}', '\u{2019}', ' ']);
+    let Some(body) = line.strip_suffix('?') else {
+        return false;
+    };
+    let sentence = body
+        .rfind(['.', '!', '?', ':'])
+        .map_or(body, |end| &body[end + 1..])
+        .trim()
+        .to_lowercase();
+    const OFFERS: [&str; 6] = [
+        "let me know",
+        "anything else",
+        "any other questions",
+        "any questions",
+        "if you want",
+        "if you'd like",
+    ];
+    !OFFERS.iter().any(|offer| sentence.contains(offer))
+}
+
 /// A sub-thread's result as reported to its parent when its turn ends.
 pub(crate) fn sub_thread_report(child: &Task) -> String {
     let status = match child.status.as_str() {
@@ -148,6 +193,7 @@ pub(crate) fn sub_thread_report(child: &Task) -> String {
             child.error.as_deref().unwrap_or("unknown error")
         ),
         "interrupted" => "Stopped before finishing.".into(),
+        "asking" => "Finished with a question for you.".into(),
         _ => "Finished.".into(),
     };
     match turn_answer(child) {

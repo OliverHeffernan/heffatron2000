@@ -1,8 +1,8 @@
 import { useContext, useState } from "react";
-import { CircleAlert, LoaderCircle, ShieldAlert, Square } from "lucide-react";
+import { CircleAlert, LoaderCircle, MessageCircleQuestion, ShieldAlert, Square } from "lucide-react";
 import { AllTasks, OpenSubThread, SelectThread } from "../../lib/allTasks";
 import { api } from "../../lib/api";
-import { errorText } from "../../lib/format";
+import { errorText, interruptible } from "../../lib/format";
 import { useHarnesses } from "../../lib/harnesses";
 import type { Task } from "../../lib/types";
 import "./SubThreadMessage.css";
@@ -10,7 +10,7 @@ import "./SubThreadMessage.css";
 const statusText: Record<Task["status"], string> = {
   idle: "Done",
   running: "Working",
-  asking: "Working",
+  asking: "Asked a question",
   needsApproval: "Needs approval",
   error: "Failed",
   interrupted: "Stopped",
@@ -26,7 +26,8 @@ export function subThreadStatus(task: Task) {
 
 /** The status icon beside a sub-thread's status text. */
 export function SubThreadStatusIcon({ status }: { status: Task["status"] }) {
-  if (status === "running" || status === "asking") return <LoaderCircle className="spin" size={12} />;
+  if (status === "running") return <LoaderCircle className="spin" size={12} />;
+  if (status === "asking") return <MessageCircleQuestion size={12} />;
   if (status === "needsApproval") return <ShieldAlert size={12} />;
   if (status === "error") return <CircleAlert size={12} />;
   return null;
@@ -42,7 +43,6 @@ export function SubThreadMessage({ id }: { id: string }) {
   const [error, setError] = useState<string | null>(null);
   if (!task) return <div className="sub-thread missing">Sub-thread unavailable</div>;
   const harness = harnesses.find((item) => item.id === task.harness);
-  const working = ["running", "asking"].includes(task.status);
   const { status, text } = subThreadStatus(task);
   return (
     <div className="sub-thread" data-thread-id={task.id}>
@@ -65,7 +65,7 @@ export function SubThreadMessage({ id }: { id: string }) {
           {text}
         </span>
       </button>
-      {(working || task.status === "needsApproval") && (
+      {interruptible(task) && (
         <button
           type="button"
           className="icon sub-thread-stop"

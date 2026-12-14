@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { showContextMenu } from "../../lib/contextMenu";
-import { working } from "../../lib/format";
+import { needsYou, working } from "../../lib/format";
 import { panesOf } from "../../lib/layout";
 import type { Task } from "../../lib/types";
 import { folderName, type Workspace } from "../../lib/workspaces";
@@ -49,9 +49,7 @@ function summary(workspace: Workspace, tasks: Task[]) {
   const browsers = tabs.filter((item) => item.widget === "browser").length;
   const threads = threadsUnder(chats, tasks);
   const busy = threads.filter(working).length;
-  const attention = threads.filter(
-    (task) => task.status === "needsApproval" || task.status === "error" || task.approvals.length,
-  ).length;
+  const attention = threads.filter(needsYou).length;
   const parts = [
     terminals && `${terminals} terminal${terminals === 1 ? "" : "s"}`,
     chats.length && `${chats.length} chat${chats.length === 1 ? "" : "s"}`,

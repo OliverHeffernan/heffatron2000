@@ -2,7 +2,7 @@ import { useContext, useEffect, useRef, useState } from "react";
 import { ChevronUp, GitBranch, GitCommitHorizontal, GitPullRequest, Info } from "lucide-react";
 import { AllTasks, OpenSubThread, SelectThread } from "../../lib/allTasks";
 import { openLink } from "../../lib/browser";
-import { interruptible, working } from "../../lib/format";
+import { interruptible, needsYou, working } from "../../lib/format";
 import { useThreadInfo, type ThreadInfo } from "../../lib/threadInfo";
 import type { Task } from "../../lib/types";
 import { subThreadStatus, SubThreadStatusIcon } from "../messages/SubThreadMessage";
@@ -55,7 +55,8 @@ export function ThreadInfoPanel({ task }: { task: Task }) {
 
   const children = tasks.filter((item) => item.parentId === task.id && !item.archived);
   const workingCount = children.filter((item) => working(item)).length;
-  const waitingCount = children.filter((item) => subThreadStatus(item).status === "needsApproval").length;
+  // Failed sub-threads show as failed in the list, not as waiting.
+  const waitingCount = children.filter((item) => item.status !== "error" && needsYou(item)).length;
   const branch = info?.branch ?? null;
   const notes = info
     ? [

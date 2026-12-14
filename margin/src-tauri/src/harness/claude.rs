@@ -615,7 +615,21 @@ impl ClaudeSession {
                 let id = frame["request_id"].as_str().unwrap_or_default().to_string();
                 let request = &frame["request"];
                 let subtype = request["subtype"].as_str().unwrap_or_default();
-                if subtype == "can_use_tool" {
+                if subtype == "can_use_tool" && request["tool_name"] == "AskUserQuestion" {
+                    // The app has no question form: the agent asks in its final message
+                    // instead, and the thread waits on the user's answer in chat.
+                    let response = json!({"subtype":"success","request_id":id,"response":{"behavior":"deny","message":ASK_IN_CHAT}});
+                    turn.queue.push_back(
+                        match self
+                            .process
+                            .send(json!({"type":"control_response","response":response}))
+                            .await
+                        {
+                            Ok(()) => Event::AskedUser,
+                            Err(_) => Event::TurnEnded(TurnEnd::Disconnected),
+                        },
+                    );
+                } else if subtype == "can_use_tool" {
                     let input = &request["input"];
                     let tool = request["tool_name"].as_str().unwrap_or("tool");
                     turn.queue.push_back(Event::ApprovalRequested(Approval {
@@ -693,6 +707,9 @@ impl ClaudeSession {
         }
     }
 }
+
+/// Why heffatron2000 declines Claude Code's AskUserQuestion tool.
+const ASK_IN_CHAT: &str = "heffatron2000 cannot show this question form. Write your questions in your final message as plain text and end your turn now; the user answers in their next message.";
 
 fn tool_started(id: &str, block: &Value, cwd: &str) -> (Tool, Event) {
     let name = block["name"].as_str().unwrap_or("tool");

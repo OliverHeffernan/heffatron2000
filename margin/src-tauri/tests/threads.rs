@@ -232,7 +232,7 @@ async fn messages_wait_for_approvals_and_bad_targets_leave_a_note() {
         .start(&busy.id, Action::Code("Change the policy".into(), vec![]))
         .unwrap();
     let pending = wait_for(&service, &busy.id, |t| !t.approvals.is_empty()).await;
-    let message = serde_json::json!([{"to": busy.id, "text": "status?"}]);
+    let message = serde_json::json!([{"to": busy.id, "text": "status please"}]);
     send(&service, &sender.id, format!("SEND_MESSAGE {message}")).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(received(&service.task(&busy.id).unwrap()).is_empty());
@@ -246,7 +246,7 @@ async fn messages_wait_for_approvals_and_bad_targets_leave_a_note() {
     .await;
     assert_eq!(
         received(&busy_done),
-        [(sender.id.clone(), "status?".to_string())]
+        [(sender.id.clone(), "status please".to_string())]
     );
 
     // Archived and unknown threads cannot receive messages, and a bad block is reported.
