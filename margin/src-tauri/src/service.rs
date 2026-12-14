@@ -751,8 +751,9 @@ impl Service {
                 let branch = git::list_branches(&root)?
                     .into_iter()
                     .find(|branch| branch.name == name || branch.r#ref == name)
-                    .ok_or_else(|| {
-                        format!("No local or remote-tracking branch named \"{name}\".")
+                    .ok_or_else(|| match git::unborn_branch(&root) {
+                        Some(_) => git::NO_COMMITS.to_string(),
+                        None => format!("No local or remote-tracking branch named \"{name}\"."),
                     })?;
                 Some(CreateTaskOptions {
                     branch_ref: branch.r#ref,
@@ -834,7 +835,8 @@ impl Service {
                 .strip_prefix("refs/heads/")
                 .ok_or("Only local branch checkouts can be reused.")?
                 .to_owned();
-            let commit = git::text(&worktree, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+            // On a branch with no commits yet, the thread's work is compared with the empty tree.
+            let commit = git::resolve_base(&worktree, "HEAD")?;
             (worktree, branch, commit, "This thread reuses an existing Git checkout on the selected branch. Existing staged, unstaged and untracked files are retained; nothing was switched, reset or cleaned. Other threads sharing this checkout cannot run at the same time. No dependencies or setup scripts were run.")
         } else {
             let branch = format!("margin/task-{}", &id[..8]);
