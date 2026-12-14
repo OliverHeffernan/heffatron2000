@@ -7,7 +7,7 @@ export function useNewWorkspaceShortcut(loaded: boolean, open: () => void) {
       const command = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey;
       if (!command || event.key.toLowerCase() !== "n") return;
       event.preventDefault();
-      if (!event.repeat && loaded && !document.querySelector("dialog[open]")) open();
+      if (!event.repeat && loaded && !document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) open();
     };
     window.addEventListener("keydown", shortcut, true);
     return () => window.removeEventListener("keydown", shortcut, true);

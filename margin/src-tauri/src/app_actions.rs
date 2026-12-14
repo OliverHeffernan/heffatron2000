@@ -228,6 +228,16 @@ pub fn check(
     task: &Task,
     tasks: &[Task],
 ) -> (Vec<Numbered>, Vec<(usize, String)>) {
+    check_in(actions, Path::new(&task.worktree_path), tasks)
+}
+
+/// Like [`check`], for actions whose folders and files are relative to `root`, such as
+/// the palette's commands, relative to the workspace on screen.
+pub fn check_in(
+    actions: Vec<AppAction>,
+    root: &Path,
+    tasks: &[Task],
+) -> (Vec<Numbered>, Vec<(usize, String)>) {
     let mut accepted = Vec::new();
     let mut rejected = Vec::new();
     let mut labels: HashSet<String> = HashSet::new();
@@ -252,7 +262,7 @@ pub fn check(
                     "a turn can make at most {WORKSPACES_PER_TURN} workspaces."
                 ));
             }
-            resolve(action, task, tasks)
+            resolve(action, root, tasks)
         })();
         match result {
             Ok(action) => {
@@ -287,8 +297,7 @@ fn check_reference(reference: &str, labels: &HashSet<String>) -> Result<(), Stri
     }
 }
 
-fn resolve(action: AppAction, task: &Task, tasks: &[Task]) -> Result<AppAction, String> {
-    let root = Path::new(&task.worktree_path);
+fn resolve(action: AppAction, root: &Path, tasks: &[Task]) -> Result<AppAction, String> {
     Ok(match action {
         AppAction::NewWorkspace {
             folder,
@@ -300,7 +309,7 @@ fn resolve(action: AppAction, task: &Task, tasks: &[Task]) -> Result<AppAction, 
             folder: Some(folder_in(root, folder.as_deref())?),
             name: name.map(|name| check_name(&name)).transpose()?,
             open: open
-                .map(|open| resolve_open(open, task, tasks))
+                .map(|open| resolve_open(open, root, tasks))
                 .transpose()?,
             focus,
             label,
@@ -322,7 +331,7 @@ fn resolve(action: AppAction, task: &Task, tasks: &[Task]) -> Result<AppAction, 
             AppAction::OpenTab {
                 workspace,
                 pane,
-                open: resolve_open(open, task, tasks)?,
+                open: resolve_open(open, root, tasks)?,
                 focus,
                 label,
             }
@@ -343,7 +352,7 @@ fn resolve(action: AppAction, task: &Task, tasks: &[Task]) -> Result<AppAction, 
                 tab,
                 edge,
                 open: open
-                    .map(|open| resolve_open(open, task, tasks))
+                    .map(|open| resolve_open(open, root, tasks))
                     .transpose()?,
                 focus,
                 label,
@@ -391,10 +400,11 @@ fn check_name(name: &str) -> Result<String, String> {
     Ok(name.into())
 }
 
-/// An existing folder, relative to the thread's working directory, as a plain path.
+/// An existing folder, relative to the thread's working directory or under the home
+/// folder for `~/`, as a plain path.
 fn folder_in(root: &Path, folder: Option<&str>) -> Result<String, String> {
     let path = match folder {
-        Some(folder) => root.join(folder),
+        Some(folder) => crate::paths::expand(folder, root),
         None => root.to_path_buf(),
     };
     let full = fs::canonicalize(&path)
@@ -410,8 +420,7 @@ fn plain(path: PathBuf) -> String {
         .into_owned()
 }
 
-fn resolve_open(open: Open, task: &Task, tasks: &[Task]) -> Result<Open, String> {
-    let root = Path::new(&task.worktree_path);
+fn resolve_open(open: Open, root: &Path, tasks: &[Task]) -> Result<Open, String> {
     Ok(match open {
         Open::Terminal { cwd } => Open::Terminal {
             cwd: Some(folder_in(root, cwd.as_deref())?),

@@ -5,6 +5,7 @@ pub mod files;
 pub mod git;
 pub mod harness;
 pub mod model;
+pub mod paths;
 pub mod prompts;
 pub mod service;
 pub mod sidebar;
