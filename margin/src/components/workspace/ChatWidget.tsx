@@ -11,6 +11,7 @@ import type { ShortcutMap } from "../../lib/shortcuts";
 import { openSecretRequests } from "../../lib/secrets";
 import type { Task } from "../../lib/types";
 import { SubThreadModal } from "../modal/SubThreadModal";
+import { ThreadInfoPanel } from "../info/ThreadInfoPanel";
 import { ApprovalRequest } from "./ApprovalRequest";
 import { ChatSearch } from "./ChatSearch";
 import { Composer } from "./Composer";
@@ -137,46 +138,49 @@ export function ChatWidget(props: ChatWidgetProps) {
         // Behind the sub-thread modal, this chat takes no focus or clicks.
         inert={!!subThread}
       >
-        <div className="workspace-scroll" ref={follow.ref}>
-          {working(task) && (
-            <WorkspaceHeader task={task} agent={agent} />
-          )}
-          {(error || task.error) && (
-            <div className="banner error" role="alert">
-              <CircleAlert size={16} />
-              <div>
-                {error || task.error}
-                <div className="caption">
-                  Your drafts and saved diffs are kept. Retry the action or inspect the coding
-                  conversation.
+        <div className="thread-info-layer">
+          <div className="workspace-scroll" ref={follow.ref}>
+            {working(task) && (
+              <WorkspaceHeader task={task} agent={agent} />
+            )}
+            {(error || task.error) && (
+              <div className="banner error" role="alert">
+                <CircleAlert size={16} />
+                <div>
+                  {error || task.error}
+                  <div className="caption">
+                    Your drafts and saved diffs are kept. Retry the action or inspect the coding
+                    conversation.
+                  </div>
                 </div>
               </div>
+            )}
+            <div className="content">
+              <Conversation task={task} agent={agent} openFile={openFile} />
             </div>
-          )}
-          <div className="content">
-            <Conversation task={task} agent={agent} openFile={openFile} />
+            {/* After the conversation, where the turn that asked is happening. */}
+            {task.approvals.map((approval) => (
+              <ApprovalRequest
+                key={approval.id}
+                approval={approval}
+                pending={pending}
+                decide={(decision) => void run(() => api.approve(task.id, approval.id, decision))}
+              />
+            ))}
+            {secrets.length > 0 && (
+              <SecretForm
+                key={task.messages.at(-1)?.id}
+                requests={secrets}
+                agent={agent}
+                pending={pending}
+                submit={(values) => {
+                  follow.pin();
+                  void run(() => api.provideSecrets(task.id, values));
+                }}
+              />
+            )}
           </div>
-          {/* After the conversation, where the turn that asked is happening. */}
-          {task.approvals.map((approval) => (
-            <ApprovalRequest
-              key={approval.id}
-              approval={approval}
-              pending={pending}
-              decide={(decision) => void run(() => api.approve(task.id, approval.id, decision))}
-            />
-          ))}
-          {secrets.length > 0 && (
-            <SecretForm
-              key={task.messages.at(-1)?.id}
-              requests={secrets}
-              agent={agent}
-              pending={pending}
-              submit={(values) => {
-                follow.pin();
-                void run(() => api.provideSecrets(task.id, values));
-              }}
-            />
-          )}
+          <ThreadInfoPanel task={task} />
         </div>
         <ChatSearch />
         <Composer
