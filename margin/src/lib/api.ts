@@ -120,6 +120,26 @@ export const heffApi = {
   follow: (listener: (task: Task) => void) =>
     listen<Task>("margin://heff", (event) => listener(event.payload)),
 };
+const attachmentUrls = new Map<string, Promise<string | null>>();
+/**
+ * A blob URL for an attached image, read once per path and kept for the session. Null in the
+ * browser demo, which saves nothing, or when the file is gone.
+ */
+export function attachmentImageUrl(path: string, mimeType: string): Promise<string | null> {
+  if (!desktop) return Promise.resolve(null);
+  let url = attachmentUrls.get(path);
+  if (!url) {
+    url = invoke<ArrayBuffer>("read_attachment", { path }).then(
+      (bytes) => URL.createObjectURL(new Blob([bytes], { type: mimeType })),
+      () => {
+        attachmentUrls.delete(path);
+        return null;
+      },
+    );
+    attachmentUrls.set(path, url);
+  }
+  return url;
+}
 /** Tells the backend how a batch of app actions went. */
 export const appActionsDone = (batchId: string, results: ActionResult[]) =>
   desktop ? invoke("app_actions_done", { batchId, results }) : Promise.resolve();
