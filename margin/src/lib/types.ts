@@ -95,6 +95,8 @@ export interface Task {
   approvals: Approval[];
   error: string | null;
   createdAt: string;
+  /** Heff only: the terminal tabs Heff opened, the only ones it may type into. */
+  ownedTerminals?: string[];
 }
 /** A local agent CLI the backend can drive. The frontend treats ids as opaque. */
 export interface HarnessInfo {

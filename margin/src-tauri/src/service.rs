@@ -27,6 +27,9 @@ pub enum Update {
     Text(StreamedText),
     /// Changes to the window a thread's turn asked for, for the window to apply.
     AppActions(crate::app_actions::AppActionBatch),
+    /// Heff as just saved. Heff is not a thread the window lists, so it has its own
+    /// update; its approval requests reach the user from here even with its window closed.
+    Heff(Box<Task>),
 }
 /// Streamed output not saved yet, which the thread's next save applies.
 enum Streamed {
@@ -36,6 +39,18 @@ enum Streamed {
 /// How often a streaming turn saves its thread. The window gets the text as it arrives.
 const SAVE_STREAMED_EVERY: Duration = Duration::from_millis(500);
 const MAX_OUTPUT: usize = 64_000;
+/// How long an agent's listed models are trusted before Heff's turns list them again.
+const MODELS_FRESH_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// A thread Heff's new_thread action asks for, as checked.
+struct HeffThread {
+    title: Option<String>,
+    prompt: Option<String>,
+    agent: Option<String>,
+    model: Option<String>,
+    folder: Option<String>,
+    worktree: bool,
+}
 
 pub struct Service {
     store: Mutex<Store>,
@@ -45,6 +60,8 @@ pub struct Service {
     config_dir: std::sync::OnceLock<PathBuf>,
     /// Agent settings from init.lua; they replace the saved settings once loaded.
     configured: Mutex<Option<Settings>>,
+    /// Heff's own agent and model from init.lua, over the default ones.
+    heff_config: Mutex<crate::config::HeffConfig>,
     emit: Arc<dyn Fn(Update) + Send + Sync>,
     /// Streamed output waiting for its thread's next save, by thread.
     streamed: Mutex<HashMap<String, Vec<Streamed>>>,
@@ -52,6 +69,8 @@ pub struct Service {
     inbox: Mutex<HashMap<String, VecDeque<Delivery>>>,
     /// Set on shutdown, so stopping turns do not wake other threads.
     closing: AtomicBool,
+    /// The models each agent listed, and when, for Heff.
+    models: Mutex<HashMap<String, (Instant, Vec<ModelOption>)>>,
     /// The window's workspaces, panes and tabs as it last reported them.
     layout: Mutex<Option<serde_json::Value>>,
     /// Batches of app actions sent to the window and not answered yet, with their thread.
@@ -101,11 +120,13 @@ impl Service {
             data_dir,
             config_dir: std::sync::OnceLock::new(),
             configured: Mutex::new(None),
+            heff_config: Mutex::new(Default::default()),
             emit: Arc::new(emit),
             streamed: Mutex::new(HashMap::new()),
             inbox: Mutex::new(HashMap::new()),
             closing: AtomicBool::new(false),
             layout: Mutex::new(None),
+            models: Mutex::new(HashMap::new()),
             app_batches: Mutex::new(HashMap::new()),
             app_results: Mutex::new(HashMap::new()),
         }))
@@ -136,6 +157,73 @@ impl Service {
             executables: config.executables.clone(),
             model: config.model.clone(),
         });
+        *self.heff_config.lock().unwrap() = config.heff.clone();
+    }
+    /// Heff's agent and model: `heffatron.heff`, else the defaults for new threads. A
+    /// default model goes with the default agent only.
+    pub fn heff_agent(&self) -> Result<(String, Option<String>), String> {
+        let settings = self.settings()?;
+        let heff = self.heff_config.lock().unwrap().clone();
+        let agent = heff.agent.unwrap_or_else(|| settings.harness.clone());
+        let model = heff
+            .model
+            .or_else(|| (agent == settings.harness).then_some(settings.model).flatten());
+        Ok((harness::get(&agent)?.info().id, model))
+    }
+    /// Heff's conversation, made the first time it is asked for.
+    pub fn heff(&self) -> Result<Task, String> {
+        if let Ok(task) = self.task(HEFF_ID) {
+            return Ok(task);
+        }
+        let (agent, model) = self.heff_agent()?;
+        self.create("", "Heff", model, None, Some(&agent), None, None, Some(HEFF_ID))
+    }
+    /// Sends the user's message to Heff, on the agent and model the config now names.
+    /// Changing Heff's agent starts a new session, as one agent cannot resume another's.
+    pub fn send_heff(self: &Arc<Self>, text: String) -> Result<(), String> {
+        let task = self.heff()?;
+        if !self.active.lock().unwrap().contains_key(HEFF_ID) {
+            let (agent, model) = self.heff_agent()?;
+            if task.harness != agent || task.model != model {
+                self.update(HEFF_ID, |task| {
+                    if task.harness != agent {
+                        task.thread_id = None;
+                        task.effort = None;
+                    }
+                    task.harness = agent;
+                    task.model = model;
+                })?;
+            }
+        }
+        self.start(HEFF_ID, Action::Code(text, Vec::new()))
+    }
+    /// Forgets Heff's conversation, its agent session and the terminals it opened, once
+    /// the user has confirmed it. A running turn is stopped first.
+    pub async fn clear_heff(self: &Arc<Self>) -> Result<Task, String> {
+        self.heff()?;
+        if self.active.lock().unwrap().contains_key(HEFF_ID) {
+            let _ = self.interrupt(HEFF_ID).await;
+            let stopped = tokio::time::timeout(Duration::from_secs(10), async {
+                while self.active.lock().unwrap().contains_key(HEFF_ID) {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await;
+            if stopped.is_err() {
+                return Err("Heff's turn did not stop, so its context was not cleared.".into());
+            }
+        }
+        self.inbox.lock().unwrap().remove(HEFF_ID);
+        self.app_results.lock().unwrap().remove(HEFF_ID);
+        self.update(HEFF_ID, |task| {
+            task.messages.clear();
+            task.thread_id = None;
+            task.approvals.clear();
+            task.owned_terminals.clear();
+            task.status = "idle".into();
+            task.error = None;
+            task.automatic_messages = 0;
+        })
     }
     /// init.lua lines that keep the agent settings saved by older versions.
     pub fn legacy_config_lines(&self) -> Result<String, String> {
@@ -589,7 +677,11 @@ impl Service {
     fn emit_task(&self, task: &mut Task) {
         let snapshots = std::mem::take(&mut task.snapshots);
         let evidence = std::mem::take(&mut task.evidence);
-        (self.emit)(Update::Task(Box::new(task.clone())));
+        (self.emit)(if task.is_heff() {
+            Update::Heff(Box::new(task.clone()))
+        } else {
+            Update::Task(Box::new(task.clone()))
+        });
         task.snapshots = snapshots;
         task.evidence = evidence;
     }
@@ -622,7 +714,7 @@ impl Service {
         options: Option<CreateTaskOptions>,
         harness: Option<&str>,
     ) -> Result<Task, String> {
-        self.create(repo_path, title, model, options, harness, None, None)
+        self.create(repo_path, title, model, options, harness, None, None, None)
     }
     /// A chat for `folder`, as `ht2` starts from a terminal. In a Git checkout on a branch
     /// it works in that checkout; with `new_worktree` (or on a detached HEAD) it gets its
@@ -647,7 +739,7 @@ impl Service {
                     folder.display()
                 ));
             }
-            return self.create("", title, model, None, harness, None, Some(folder));
+            return self.create("", title, model, None, harness, None, Some(folder), None);
         };
         let current = git::text(&folder, &["symbolic-ref", "-q", "HEAD"])
             .ok()
@@ -682,6 +774,7 @@ impl Service {
             harness,
             None,
             None,
+            None,
         )
     }
     #[allow(clippy::too_many_arguments)]
@@ -694,6 +787,7 @@ impl Service {
         harness: Option<&str>,
         parent_id: Option<String>,
         folder: Option<PathBuf>,
+        fixed_id: Option<&str>,
     ) -> Result<Task, String> {
         let harness = match harness {
             Some(id) => harness::get(id)?,
@@ -705,7 +799,7 @@ impl Service {
             return Err("Give the task a title of 1–200 characters.".into());
         }
         let active = self.active.lock().unwrap();
-        let id = id();
+        let id = fixed_id.map_or_else(id, String::from);
         let project_free = repo_path.trim().is_empty();
         if project_free && options.is_some() {
             return Err("Branch and checkout options require a project.".into());
@@ -786,6 +880,7 @@ impl Service {
             created_at: now(),
             base_commit,
             automatic_messages: 0,
+            owned_terminals: Vec::new(),
         };
         self.store.lock().unwrap().save(&task)?;
         drop(active);
@@ -1111,12 +1206,23 @@ impl Service {
                 .get(task_id)
                 .map_or(&[][..], Vec::as_slice),
         );
-        let context = prompts::coding_context(
-            &current,
-            &self.state()?.tasks,
-            self.config_dir.get().map(PathBuf::as_path),
-            Some(app),
-        );
+        let context = if current.is_heff() {
+            self.refresh_models();
+            prompts::heff_context(
+                &current,
+                &self.state()?.tasks,
+                self.config_dir.get().map(PathBuf::as_path),
+                app,
+                &self.model_catalog(),
+            )
+        } else {
+            prompts::coding_context(
+                &current,
+                &self.state()?.tasks,
+                self.config_dir.get().map(PathBuf::as_path),
+                Some(app),
+            )
+        };
         let mut parts = vec![Input::Text(context)];
         parts.extend(self.take_terminal_context(task_id)?);
         parts.extend(input);
@@ -1128,7 +1234,12 @@ impl Service {
         }
         let hops = runtime.hops.load(Ordering::Relaxed);
         if let Some(requests) = prompts::sub_thread_requests(&answer) {
-            self.start_sub_threads(&task, requests, hops);
+            if task.is_heff() {
+                // Heff's children would have no chat to be shown in.
+                self.note(task_id, "No sub-threads were started: Heff makes threads with the new_thread app action.");
+            } else {
+                self.start_sub_threads(&task, requests, hops);
+            }
         }
         if let Some(requests) = prompts::message_requests(&answer) {
             self.send_messages(&task, requests, hops, runtime);
@@ -1139,6 +1250,9 @@ impl Service {
         if let Some(requests) = crate::app_actions::requests(&answer) {
             self.apply_app_actions(&task, requests, hops);
         }
+        if task.is_heff() {
+            return Ok(());
+        }
         // A sub-thread's work is inspected by its parent, not with a saved diff of its own.
         if task.repo_path.is_empty() || task.parent_id.is_some() {
             return Ok(());
@@ -1148,37 +1262,124 @@ impl Service {
     /// Checks the app actions a turn asked for and sends the accepted ones to the window.
     /// Only a top-level thread's turn that the user started may change the window.
     fn apply_app_actions(
-        &self,
+        self: &Arc<Self>,
         task: &Task,
         requests: Result<Vec<crate::app_actions::AppAction>, String>,
         hops: u32,
-    ) {
+    ) -> Option<crate::app_actions::AppActionBatch> {
+        use crate::app_actions::{ActionResult, AppAction, Numbered, Open};
         let note =
             |text: String| self.note(&task.id, &format!("No app actions were applied: {text}"));
         if task.parent_id.is_some() {
-            return note(
-                "only threads the user talks to can change the window, not sub-threads.".into(),
-            );
+            note("only threads the user talks to can change the window, not sub-threads.".into());
+            return None;
         }
         if hops > 0 {
-            return note("this turn was started by another thread's message, and only the user's own messages can change the window.".into());
+            note("this turn was started by another thread's message, and only the user's own messages can change the window.".into());
+            return None;
         }
         let actions = match requests {
             Ok(actions) => actions,
-            Err(error) => return note(error),
+            Err(error) => {
+                note(error);
+                return None;
+            }
         };
         let tasks = match self.state() {
             Ok(state) => state.tasks,
-            Err(error) => return note(error),
+            Err(error) => {
+                note(error);
+                return None;
+            }
         };
-        let (accepted, rejected) = crate::app_actions::check(actions, task, &tasks);
-        let mut results: Vec<crate::app_actions::ActionResult> = rejected
+        let (checked, mut rejected) = crate::app_actions::check(actions, task, &tasks);
+        // Heff's new threads are made here, before the window opens any of them.
+        let mut made: Vec<ActionResult> = Vec::new();
+        let mut threads: HashMap<String, String> = HashMap::new();
+        let mut unopened: Vec<String> = Vec::new();
+        let mut accepted: Vec<Numbered> = Vec::new();
+        for Numbered { index, mut action } in checked {
+            if let AppAction::NewThread {
+                title,
+                prompt,
+                agent,
+                model,
+                folder,
+                worktree,
+                label,
+            } = action
+            {
+                let request = HeffThread {
+                    title,
+                    prompt,
+                    agent,
+                    model,
+                    folder,
+                    worktree,
+                };
+                match self.heff_thread(task, request) {
+                    Ok(thread) => {
+                        let named = label
+                            .as_ref()
+                            .map(|label| format!(" as @{label}"))
+                            .unwrap_or_default();
+                        let model = thread.model.as_deref().unwrap_or("its default model");
+                        made.push(ActionResult {
+                            index,
+                            ok: true,
+                            summary: format!(
+                                "Made thread {} \"{}\" on {} with {model} in {}{named}.",
+                                thread.id, thread.title, thread.harness, thread.worktree_path
+                            ),
+                            terminal: None,
+                        });
+                        if let Some(label) = label {
+                            threads.insert(label, thread.id.clone());
+                        }
+                        unopened.push(thread.id);
+                    }
+                    Err(error) => rejected.push((index, format!("new_thread: {error}"))),
+                }
+                continue;
+            }
+            if let Some(Open::Chat(id)) = action.open_mut() {
+                if let Some(label) = id.strip_prefix('@') {
+                    match threads.get(label) {
+                        Some(thread) => *id = thread.clone(),
+                        None => {
+                            rejected.push((index, format!("thread @{label} was not made.")));
+                            continue;
+                        }
+                    }
+                }
+                unopened.retain(|thread| thread != id);
+            }
+            accepted.push(Numbered { index, action });
+        }
+        // A thread Heff makes is shown, as one the user starts would be: in a tab of the
+        // workspace on screen, unless the block opened it somewhere itself.
+        for (offset, thread) in unopened.into_iter().enumerate() {
+            accepted.push(Numbered {
+                index: crate::app_actions::ACTIONS_PER_TURN + offset,
+                action: AppAction::OpenTab {
+                    workspace: None,
+                    pane: None,
+                    open: Open::Chat(thread),
+                    focus: false,
+                    label: None,
+                },
+            });
+        }
+        rejected.sort_by_key(|(index, _)| *index);
+        let mut results: Vec<ActionResult> = rejected
             .iter()
-            .map(|(index, error)| crate::app_actions::ActionResult {
+            .map(|(index, error)| ActionResult {
                 index: *index,
                 ok: false,
                 summary: error.clone(),
+                terminal: None,
             })
+            .chain(made.iter().cloned())
             .collect();
         results.sort_by_key(|result| result.index);
         if !rejected.is_empty() {
@@ -1191,12 +1392,16 @@ impl Service {
                 &format!("Some app actions were not applied:\n{}", lines.join("\n")),
             );
         }
+        if !made.is_empty() {
+            let lines: Vec<String> = made.iter().map(|r| format!("- Done: {}", r.summary)).collect();
+            self.note(&task.id, &format!("App actions:\n{}", lines.join("\n")));
+        }
         self.app_results
             .lock()
             .unwrap()
             .insert(task.id.clone(), results);
         if accepted.is_empty() {
-            return;
+            return None;
         }
         let batch = crate::app_actions::AppActionBatch {
             id: uuid::Uuid::new_v4().to_string(),
@@ -1207,7 +1412,114 @@ impl Service {
             .lock()
             .unwrap()
             .insert(batch.id.clone(), task.id.clone());
-        (self.emit)(Update::AppActions(batch));
+        (self.emit)(Update::AppActions(batch.clone()));
+        Some(batch)
+    }
+    /// Makes a thread Heff asked for, on the agent and model it chose or the defaults,
+    /// and sends it its first task as a message from Heff.
+    fn heff_thread(self: &Arc<Self>, heff: &Task, request: HeffThread) -> Result<Task, String> {
+        let settings = self.settings()?;
+        let catalog: std::collections::BTreeMap<String, Vec<String>> = self
+            .model_catalog()
+            .into_iter()
+            .map(|(agent, models)| (agent, models.into_iter().map(|m| m.id).collect()))
+            .collect();
+        let (agent, model) = crate::app_actions::choose_agent(
+            request.agent.as_deref(),
+            request.model.as_deref(),
+            &catalog,
+            &settings.harness,
+            settings.model.as_deref(),
+        )?;
+        let title = request.title.unwrap_or_else(|| {
+            let first = request
+                .prompt
+                .as_deref()
+                .and_then(|p| p.lines().find(|l| !l.trim().is_empty()))
+                .unwrap_or("New thread")
+                .trim();
+            let mut title: String = first.chars().take(60).collect();
+            if first.chars().count() > 60 {
+                title.push('…');
+            }
+            title
+        });
+        let thread = match &request.folder {
+            Some(folder) => self.create_in_folder(
+                Path::new(folder),
+                &title,
+                model,
+                Some(&agent),
+                None,
+                request.worktree,
+            )?,
+            None => self.create("", &title, model, None, Some(&agent), None, None, None)?,
+        };
+        if let Some(prompt) = request.prompt {
+            self.deliver(
+                &thread.id,
+                Delivery {
+                    from: heff.id.clone(),
+                    prompt: prompts::delivered_prompt(heff, &prompt),
+                    text: prompt,
+                    hops: 1,
+                },
+            )
+            .map_err(|error| {
+                format!("made thread {} but its task was not sent: {error}", thread.id)
+            })?;
+        }
+        Ok(thread)
+    }
+    /// Remembers the models an agent offers, which Heff sees and checks new threads against.
+    pub fn remember_models(&self, agent: &str, models: Vec<ModelOption>) {
+        self.models
+            .lock()
+            .unwrap()
+            .insert(agent.into(), (Instant::now(), models));
+    }
+    /// The models each agent last listed, by agent ID.
+    pub fn model_catalog(&self) -> std::collections::BTreeMap<String, Vec<ModelOption>> {
+        self.models
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(agent, (_, models))| (agent.clone(), models.clone()))
+            .collect()
+    }
+    /// Lists, in the background, the models of agents not listed in the last while, so
+    /// Heff's later turns know them. A turn never waits for this.
+    fn refresh_models(self: &Arc<Self>) {
+        let stale: Vec<String> = {
+            let models = self.models.lock().unwrap();
+            harness::all()
+                .iter()
+                .map(|h| h.info().id)
+                .filter(|id| {
+                    models
+                        .get(id)
+                        .is_none_or(|(at, _)| at.elapsed() > MODELS_FRESH_FOR)
+                })
+                .collect()
+        };
+        for agent in stale {
+            // Marked fresh first, so a failing agent is not asked again every turn.
+            self.models
+                .lock()
+                .unwrap()
+                .entry(agent.clone())
+                .and_modify(|(at, _)| *at = Instant::now())
+                .or_insert_with(|| (Instant::now(), Vec::new()));
+            let service = self.clone();
+            tokio::spawn(async move {
+                let listed =
+                    tokio::time::timeout(Duration::from_secs(30), service.list_models(&agent))
+                        .await;
+                if let Ok(Ok(models)) = listed {
+                    service.remember_models(&agent, models);
+                }
+            });
+        }
     }
     /// The window's layout, which agents see in their next turn's context.
     pub fn set_layout(&self, layout: serde_json::Value) -> Result<(), String> {
@@ -1216,6 +1528,23 @@ impl Service {
             .len();
         if size > crate::app_actions::LAYOUT_LIMIT || !layout["workspaces"].is_array() {
             return Err("The layout report is malformed or too large.".into());
+        }
+        // Heff's terminals that have closed are no longer its to type into.
+        let open: std::collections::HashSet<&str> = layout["workspaces"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|w| w["panes"].as_array().into_iter().flatten())
+            .flat_map(|p| p["tabs"].as_array().into_iter().flatten())
+            .filter(|t| t["kind"] == "terminal")
+            .filter_map(|t| t["id"].as_str())
+            .collect();
+        if let Ok(heff) = self.task(HEFF_ID) {
+            if heff.owned_terminals.iter().any(|id| !open.contains(id.as_str())) {
+                self.update(HEFF_ID, |task| {
+                    task.owned_terminals.retain(|id| open.contains(id.as_str()))
+                })?;
+            }
         }
         *self.layout.lock().unwrap() = Some(layout);
         Ok(())
@@ -1233,6 +1562,22 @@ impl Service {
             .unwrap()
             .remove(batch_id)
             .ok_or("This batch of app actions is unknown or already answered.")?;
+        if task_id == HEFF_ID {
+            let opened: Vec<String> = results
+                .iter()
+                .filter(|r| r.ok)
+                .filter_map(|r| r.terminal.clone())
+                .collect();
+            if !opened.is_empty() {
+                self.update(HEFF_ID, |task| {
+                    for id in opened {
+                        if !task.owned_terminals.contains(&id) {
+                            task.owned_terminals.push(id);
+                        }
+                    }
+                })?;
+            }
+        }
         let lines: Vec<String> = results
             .iter()
             .map(|result| {
@@ -1285,6 +1630,7 @@ impl Service {
                     options,
                     Some(harness),
                     Some(parent.id.clone()),
+                    None,
                     None,
                 )
                 .and_then(|child| {
@@ -1787,12 +2133,15 @@ impl Service {
         d
     }
     pub async fn list_models(&self, harness: &str) -> Result<Vec<ModelOption>, String> {
+        let id = harness;
         let harness = harness::get(harness)?;
         let executable = self.executable(harness)?;
         // Like diagnostics, discovery has no project context. Use the app-owned
         // directory, not a selected repository (or the executable's directory).
         let cwd = fs::canonicalize(&self.data_dir).map_err(|e| e.to_string())?;
-        harness.models(&executable, &cwd).await
+        let models = harness.models(&executable, &cwd).await?;
+        self.remember_models(id, models.clone());
+        Ok(models)
     }
     pub async fn shutdown(&self) {
         self.closing.store(true, Ordering::Relaxed);

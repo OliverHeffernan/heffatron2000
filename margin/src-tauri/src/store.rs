@@ -45,7 +45,8 @@ impl Store {
         ).map_err(|e| e.to_string())?;
         // Never replay a possibly side-effecting turn after a crash or app quit.
         // "reviewing" is the status older versions gave threads writing a change brief.
-        for mut task in store.state()?.tasks {
+        let heff = store.task(crate::model::HEFF_ID).ok();
+        for mut task in store.state()?.tasks.into_iter().chain(heff) {
             if ["running", "reviewing", "asking", "needsApproval"].contains(&task.status.as_str()) {
                 task.status = "interrupted".into();
                 task.approvals.clear();
@@ -168,7 +169,11 @@ impl Store {
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .map_err(|e| e.to_string())?
         {
-            tasks.push(read(row.map_err(|e| e.to_string())?)?);
+            let task = read(row.map_err(|e| e.to_string())?)?;
+            // Heff is never listed with the threads; it is read by its ID.
+            if !task.is_heff() {
+                tasks.push(task);
+            }
         }
         tasks.sort_by(|a, b| b.created_at.cmp(&a.created_at));
         Ok(AppState {

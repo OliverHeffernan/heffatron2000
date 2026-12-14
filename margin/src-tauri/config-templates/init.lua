@@ -12,6 +12,8 @@
 --   heffatron.executables.<agent> = "path"   CLI executable when not on PATH
 --   heffatron.sidebar = "left" | "right"
 --   heffatron.font_scale = 1.1               text size multiplier, 0.5 to 2
+--   heffatron.heff = { agent = "claude", model = "name" }  Heff's own agent and model
+--   heffatron.notifications = "bottom-right" corner for notifications (or top-left, ...)
 --   heffatron.config_dir                     this folder
 --   require("themes.dark") / dofile("x.lua") load other files from this folder
 --

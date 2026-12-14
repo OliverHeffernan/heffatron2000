@@ -111,6 +111,15 @@ export async function followAppActions(
 /** Tells the backend the window's layout, which agents see in their context. */
 export const reportLayout = (layout: unknown) =>
   desktop ? invoke("report_layout", { layout }) : Promise.resolve();
+/** Heff, the floating meta-agent: one conversation, outside the thread list. */
+export const heffApi = {
+  state: () => invoke<Task>("heff_state"),
+  send: (text: string) => invoke("send_heff", { text }),
+  clear: () => invoke<Task>("clear_heff"),
+  /** Heff's saves, including its approval requests. */
+  follow: (listener: (task: Task) => void) =>
+    listen<Task>("margin://heff", (event) => listener(event.payload)),
+};
 /** Tells the backend how a batch of app actions went. */
 export const appActionsDone = (batchId: string, results: ActionResult[]) =>
   desktop ? invoke("app_actions_done", { batchId, results }) : Promise.resolve();

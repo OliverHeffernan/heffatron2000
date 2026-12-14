@@ -19,6 +19,7 @@ export type ShortcutName =
   | "next_tab"
   | "prompt_send"
   | "terminal_back"
+  | "heff"
   | ChatMotion;
 /** CHAT-mode motions, in the order they are matched. */
 export const chatMotions = [
@@ -57,6 +58,7 @@ export const defaultShortcuts: ShortcutMap = {
   next_tab: "o",
   prompt_send: "enter",
   terminal_back: "shift+escape",
+  heff: "cmd+;",
   chat_down: "j",
   chat_up: "k",
   chat_half_down: "d",

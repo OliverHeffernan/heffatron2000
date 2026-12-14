@@ -86,7 +86,10 @@ pub const ACTIONS: &[&str] = &[
     "chat_previous_match",
     "prompt_send",
     "terminal_back",
+    "heff",
 ];
+/// Corners notifications can stack in, such as Heff's approval requests.
+pub const CORNERS: &[&str] = &["bottom-right", "bottom-left", "top-right", "top-left"];
 
 /// What init.lua set. Anything unset keeps the app's default for `scheme`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -105,6 +108,16 @@ pub struct Config {
     pub colors: BTreeMap<String, String>,
     pub terminal: BTreeMap<String, String>,
     pub keymap: BTreeMap<String, String>,
+    /// Heff's own agent and model; unset values fall back to `agent` and `model`.
+    pub heff: HeffConfig,
+    /// The screen corner notifications stack in.
+    pub notifications: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct HeffConfig {
+    pub agent: Option<String>,
+    pub model: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -193,7 +206,18 @@ pub fn read(dir: &Path) -> Loaded {
 
 const PRELUDE: &str = r##"
 local load_file, colors_keys, terminal_keys, actions, valid_key, dir, agents = ...
-local state = { scheme = "dark", sidebar = "left", font_scale = 1.1, colors = {}, terminal = {}, keymap = {}, executables = {} }
+local state = { scheme = "dark", sidebar = "left", font_scale = 1.1, colors = {}, terminal = {}, keymap = {}, executables = {}, heff = {}, notifications = "bottom-right" }
+local heff_fields = {
+  agent = function(v) return v == nil or agents[v], "an agent ID or nil" end,
+  model = function(v) return v == nil or (type(v) == "string" and v ~= ""), "a model name or nil" end,
+}
+local function set_heff(key, value, level)
+  local check = heff_fields[key]
+  if not check then error(("unknown heffatron.heff field %q: use agent or model"):format(tostring(key)), level + 1) end
+  local ok, expected = check(value)
+  if not ok then error(("heffatron.heff.%s must be %s"):format(key, expected), level + 1) end
+  state.heff[key] = value
+end
 
 local function palette(name, keys, store)
   return setmetatable({}, {
@@ -221,6 +245,10 @@ local api = {
       state.executables[key] = value
     end,
   }),
+  heff = setmetatable({}, {
+    __index = function(_, key) return state.heff[key] end,
+    __newindex = function(_, key, value) set_heff(key, value, 2) end,
+  }),
 }
 local scalars = {
   scheme = function(v) return v == "dark" or v == "light", '"dark" or "light"' end,
@@ -228,6 +256,10 @@ local scalars = {
   font_scale = function(v) return type(v) == "number" and v >= 0.5 and v <= 2, "a number from 0.5 to 2" end,
   agent = function(v) return v == nil or agents[v], "an agent ID or nil" end,
   model = function(v) return v == nil or (type(v) == "string" and v ~= ""), "a model name or nil" end,
+  notifications = function(v)
+    return v == "bottom-right" or v == "bottom-left" or v == "top-right" or v == "top-left",
+      '"bottom-right", "bottom-left", "top-right" or "top-left"'
+  end,
 }
 -- Names from before workspaces replaced threads.
 local renamed = { next_thread = "next_workspace", previous_thread = "previous_workspace" }
@@ -246,6 +278,15 @@ heffatron = setmetatable({}, {
     return api[key]
   end,
   __newindex = function(_, key, value)
+    if key == "heff" then
+      if type(value) ~= "table" then error('heffatron.heff must be a table such as { agent = "claude", model = "..." }', 2) end
+      for field in pairs(value) do
+        if not heff_fields[field] then error(("unknown heffatron.heff field %q: use agent or model"):format(tostring(field)), 2) end
+      end
+      state.heff = {}
+      for field in pairs(heff_fields) do set_heff(field, value[field], 2) end
+      return
+    end
     local check = scalars[key]
     if not check then error(("heffatron.%s cannot be set"):format(tostring(key)), 2) end
     local ok, expected = check(value)
@@ -365,6 +406,14 @@ fn run(lua: &Lua, root: &Path) -> mlua::Result<Config> {
         colors: map("colors")?,
         terminal: map("terminal")?,
         keymap: map("keymap")?,
+        heff: {
+            let heff: Table = state.get("heff")?;
+            HeffConfig {
+                agent: heff.get("agent")?,
+                model: heff.get("model")?,
+            }
+        },
+        notifications: state.get("notifications")?,
     })
 }
 

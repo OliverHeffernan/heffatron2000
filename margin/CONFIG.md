@@ -26,6 +26,8 @@ heffatron.keymap.set("terminal_back", "ctrl+g")  -- remap an action
 | `heffatron.executables.<agent> = "path"` | The CLI to run when it is not on `PATH`. |
 | `heffatron.sidebar = "left" \| "right"` | Sidebar side. |
 | `heffatron.font_scale = 1.1` | Multiplies every font size, from `0.5` to `2`. Default `1.1`. |
+| `heffatron.heff = { agent = "claude", model = "name" }` | Heff's own agent and model (also settable one field at a time, as `heffatron.heff.model = "name"`). Unset fields fall back to `heffatron.agent` and `heffatron.model`; a default model is used only with the default agent. |
+| `heffatron.notifications = "bottom-right"` | Corner notifications stack in, such as Heff's approval requests: `"bottom-right"` (default), `"bottom-left"`, `"top-right"` or `"top-left"`. |
 | `heffatron.config_dir` | This folder. |
 | `require("themes.dark")`, `dofile("x.lua")` | Load other files from this folder. |
 
@@ -51,3 +53,10 @@ Modes nest WORKSPACES > PANES > widget (CHAT, TERMINAL) > PROMPT. `enter` moves 
 | `chat_next_match`, `chat_previous_match` | `n`, `shift+n` | CHAT: repeat the last search in the same or opposite direction |
 | `prompt_send` | `enter` | PROMPT |
 | `enter`, `back`, `terminal_back` | `enter`, `escape`, `shift+escape` | All modes |
+| `heff` | `cmd+;` | Anywhere in the app, terminals included: open or close Heff |
+
+## Heff
+
+Heff is a meta-agent for heffatron2000 itself. Press `cmd+;` (the `heff` action) anywhere in the app to open its floating prompt, ask it to arrange workspaces, panes and tabs, open terminals, pages or files, start threads on any agent and model, or message threads; press it again or Escape to hide it. Heff is one conversation that survives restarts and never appears as a thread or tab. When a request only needs actions, Heff acts and its window closes by itself.
+
+Heff types into, and can run commands in, only the terminals it opened itself, never yours. Its own tool calls still need your approval, which arrives as a notification in the `heffatron.notifications` corner. Heff's context is cleared only after you confirm, whether you or Heff asked.

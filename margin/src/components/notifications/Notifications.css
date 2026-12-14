@@ -1,0 +1,72 @@
+.notification-stack {
+  position: fixed;
+  z-index: 1200;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(360px, calc(100vw - 32px));
+  pointer-events: none;
+}
+.notification-stack.bottom-right { right: 16px; bottom: 36px; }
+.notification-stack.bottom-left { left: 16px; bottom: 36px; }
+.notification-stack.top-right { right: 16px; top: 16px; }
+.notification-stack.top-left { left: 16px; top: 16px; }
+.notification {
+  pointer-events: auto;
+  padding: 10px 12px 12px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--panel) 82%, transparent);
+  border: 1px solid color-mix(in srgb, var(--fg) 12%, transparent);
+  box-shadow: var(--popup-shadow);
+  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  animation: notification-in 260ms cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+}
+.notification-stack.bottom-left .notification,
+.notification-stack.top-left .notification { --from: -24px; }
+.notification.warning { border-color: color-mix(in srgb, var(--warning) 45%, transparent); }
+.notification.error { border-color: color-mix(in srgb, var(--red) 45%, transparent); }
+.notification header {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.notification.warning header svg { color: var(--warning); }
+.notification.error header svg { color: var(--red); }
+.notification h3 {
+  flex: 1;
+  margin: 0;
+  font-size: 1em;
+  font-weight: 600;
+}
+.notification-close { margin: -4px -4px -4px 0; }
+.notification p {
+  margin: 6px 0 0;
+  color: var(--muted);
+}
+.notification pre {
+  margin: 8px 0 0;
+  padding: 6px 8px;
+  max-height: 5.5em;
+  overflow: auto;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--bg) 70%, transparent);
+  font-family: var(--mono);
+  font-size: 0.88em;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.notification-error { color: var(--red) !important; }
+.notification-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 10px;
+}
+@keyframes notification-in {
+  from { opacity: 0; transform: translateX(var(--from, 24px)) scale(0.97); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .notification { animation: notification-fade 150ms ease both; }
+  @keyframes notification-fade { from { opacity: 0; } }
+}

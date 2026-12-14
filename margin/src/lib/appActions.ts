@@ -43,7 +43,8 @@ export type AppAction = { index: number; as?: string; focus?: boolean } & (
   | { action: "focus"; tab?: string; pane?: string }
   | { action: "resize"; pane: string; ratio: number }
   | { action: "close_tab"; tab: string }
-  | { action: "type"; tab: string; text: string }
+  | { action: "type"; tab: string; text: string; run?: boolean }
+  | { action: "clear_heff_context" }
 );
 export interface AppActionBatch {
   id: string;
@@ -54,6 +55,8 @@ export interface ActionResult {
   index: number;
   ok: boolean;
   summary: string;
+  /** The terminal tab the action opened, which Heff may later type into. */
+  terminal?: string;
 }
 /** What applying a batch changes besides the workspaces. */
 export interface Applied {
@@ -61,8 +64,13 @@ export interface Applied {
   results: ActionResult[];
   /** The tab to focus afterwards, if an action asked for focus. */
   focus: { workspaceId: string; tabId: string } | null;
-  /** Text to type into terminal tabs once they are running, by result. */
-  typing: { result: ActionResult; tabId: string; text: string }[];
+  /** Text to type into terminal tabs once they are running, by result; with run, Enter
+   *  is pressed after it (Heff only, in its own terminals, as the backend checked). */
+  typing: { result: ActionResult; tabId: string; text: string; run: boolean }[];
+  /** Heff asked to clear its context, which the user must confirm. */
+  clearHeff: boolean;
+  /** Panes the batch opened, changed or focused something in. */
+  touched: string[];
 }
 
 /** Where a reference points: a workspace, and maybe a pane and a tab in it. */
@@ -84,6 +92,10 @@ export function applyAppActions(
   const results: ActionResult[] = [];
   const typing: Applied["typing"] = [];
   let focus: Applied["focus"] = null;
+  let clearHeff = false;
+  const touched = new Set<string>();
+  /** The terminal tab the current action opened, if any. */
+  let openedTerminal: string | undefined;
   const owner = batch.taskId;
 
   const space = (id: string) => workspaces.find((item) => item.id === id);
@@ -153,11 +165,22 @@ export function applyAppActions(
   }
   function tabFor(open: Open | null | undefined, fallback?: string): WidgetTab {
     const opened = (tab: WidgetTab): WidgetTab => ({ ...tab, openedBy: owner });
-    if (!open) return opened(terminalTab(fallback));
-    if ("terminal" in open) return opened(terminalTab(open.terminal.cwd));
+    const shell = (cwd?: string) => {
+      const tab = opened(terminalTab(cwd));
+      openedTerminal = tab.id;
+      return tab;
+    };
+    if (!open) return shell(fallback);
+    if ("terminal" in open) return shell(open.terminal.cwd);
     if ("browser" in open) return opened(browserTab(open.browser));
     if ("file" in open) {
       const { path, line } = open.file;
+      // Heff opens files by their full path, from a terminal in their folder.
+      const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+      if (/^(\/|[A-Za-z]:[\\/])/.test(path) && slash > 0) {
+        const name = path.slice(slash + 1);
+        return opened({ ...terminalTab(path.slice(0, slash)), file: { path: name, ...(line ? { line } : {}) } });
+      }
       return opened({ ...terminalTab(), file: { path, ...(line ? { line } : {}) }, taskId: owner });
     }
     for (const item of workspaces) {
@@ -334,23 +357,70 @@ export function applyAppActions(
         if (tab.widget !== "terminal" || tab.file) throw new Error("text can only be typed into a shell's terminal tab");
         return tab.id;
       }
+      case "clear_heff_context": {
+        clearHeff = true;
+        return "Asked the user to confirm clearing Heff's context; it is cleared only if they confirm.";
+      }
     }
   }
 
   for (const action of batch.actions) {
     try {
+      openedTerminal = undefined;
       const summary = run(action);
       if (action.action === "type") {
-        typing.push({ result: { index: action.index, ok: true, summary: "" }, tabId: summary, text: action.text });
+        typing.push({
+          result: { index: action.index, ok: true, summary: "" },
+          tabId: summary,
+          text: action.text,
+          run: !!action.run,
+        });
+        touch(summary);
       } else {
-        results.push({ index: action.index, ok: true, summary });
+        results.push({
+          index: action.index,
+          ok: true,
+          summary,
+          ...(openedTerminal ? { terminal: openedTerminal } : {}),
+        });
+        if (action.as) {
+          const made = labels.get(action.as);
+          if (made?.pane) touched.add(made.pane);
+        }
+        if ("tab" in action && action.tab) touch(action.tab);
+        if ("pane" in action && action.pane) touch(action.pane);
       }
     } catch (failure) {
       const reason = failure instanceof Error ? failure.message : String(failure);
       results.push({ index: action.index, ok: false, summary: `${action.action}: ${reason}.` });
     }
   }
-  return { state: { workspaces, active }, results, focus, typing };
+  if (focus) touch((focus as { tabId: string }).tabId);
+  // Panes that are new, or whose tabs changed.
+  const before = new Map(
+    start.workspaces.flatMap((item) =>
+      panesOf(item.layout).map((pane) => [pane.id, `${pane.activeTab} ${pane.tabs.map((tab) => tab.id)}`]),
+    ),
+  );
+  for (const item of workspaces)
+    for (const pane of panesOf(item.layout))
+      if (before.get(pane.id) !== `${pane.activeTab} ${pane.tabs.map((tab) => tab.id)}`) touched.add(pane.id);
+  return { state: { workspaces, active }, results, focus, typing, clearHeff, touched: [...touched] };
+
+  /** Notes the pane a reference ends up in, for Heff's exit animation. */
+  function touch(reference: string) {
+    try {
+      const at = place(reference);
+      if (at.pane) touched.add(at.pane);
+      else if (at.tab) {
+        const item = space(at.workspace);
+        const found = item && findTab(item.layout, at.tab);
+        if (found) touched.add(found.pane.id);
+      }
+    } catch {
+      /* Gone again, such as a closed tab: nothing to point at. */
+    }
+  }
 }
 
 /** The window as agents see it: each workspace's panes, where they sit, and their tabs. */

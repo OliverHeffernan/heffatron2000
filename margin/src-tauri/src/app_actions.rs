@@ -127,7 +127,35 @@ pub enum AppAction {
     Type {
         tab: String,
         text: String,
+        /// Heff only: press Enter after the text, in a terminal Heff opened.
+        #[serde(default, skip_serializing_if = "is_false")]
+        run: bool,
     },
+    /// Heff only: asks the user to confirm clearing Heff's conversation.
+    ClearHeffContext {},
+    /// Heff only: a new top-level thread, like one the user starts, optionally with a
+    /// first task. "as" names it for {"chat": "@label"} later in the block.
+    NewThread {
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        prompt: Option<String>,
+        #[serde(default)]
+        agent: Option<String>,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        folder: Option<String>,
+        /// In a Git checkout, give the thread its own worktree and branch.
+        #[serde(default, skip_serializing_if = "is_false")]
+        worktree: bool,
+        #[serde(default, rename = "as")]
+        label: Option<String>,
+    },
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 impl AppAction {
@@ -145,20 +173,25 @@ impl AppAction {
             Self::Resize { .. } => "resize",
             Self::CloseTab { .. } => "close_tab",
             Self::Type { .. } => "type",
+            Self::ClearHeffContext {} => "clear_heff_context",
+            Self::NewThread { .. } => "new_thread",
         }
     }
     fn label(&self) -> Option<&str> {
         match self {
             Self::NewWorkspace { label, .. }
             | Self::OpenTab { label, .. }
-            | Self::Split { label, .. } => label.as_deref(),
+            | Self::Split { label, .. }
+            | Self::NewThread { label, .. } => label.as_deref(),
             _ => None,
         }
     }
     /// Every workspace, pane or tab the action names.
     fn references(&self) -> Vec<&str> {
         let all: Vec<Option<&String>> = match self {
-            Self::NewWorkspace { .. } => vec![],
+            Self::NewWorkspace { .. } | Self::ClearHeffContext {} | Self::NewThread { .. } => {
+                vec![]
+            }
             Self::SelectWorkspace { workspace }
             | Self::RenameWorkspace { workspace, .. }
             | Self::CloseWorkspace { workspace } => vec![Some(workspace)],
@@ -174,6 +207,25 @@ impl AppAction {
             Self::CloseTab { tab } | Self::Type { tab, .. } => vec![Some(tab)],
         };
         all.into_iter().flatten().map(String::as_str).collect()
+    }
+    /// What the action opens in a new tab, if anything.
+    pub fn open_mut(&mut self) -> Option<&mut Open> {
+        match self {
+            Self::NewWorkspace { open, .. } | Self::Split { open, .. } => open.as_mut(),
+            Self::OpenTab { open, .. } => Some(open),
+            _ => None,
+        }
+    }
+    /// Whether the action opens a new shell, which its label then stands for.
+    fn opens_terminal(&self) -> bool {
+        let terminal = |open: &Option<Open>| matches!(open, None | Some(Open::Terminal { .. }));
+        match self {
+            Self::NewWorkspace { open, .. } => terminal(open),
+            Self::OpenTab { open, .. } => matches!(open, Open::Terminal { .. }),
+            // With a tab and nothing to open, split moves an existing tab.
+            Self::Split { open, tab, .. } => terminal(open) && (open.is_some() || tab.is_none()),
+            _ => false,
+        }
     }
 }
 
@@ -200,6 +252,9 @@ pub struct ActionResult {
     pub index: usize,
     pub ok: bool,
     pub summary: String,
+    /// The terminal tab the action opened, if it opened one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<String>,
 }
 
 /// The actions in an agent's final answer, from its `app-actions` block.
@@ -231,10 +286,16 @@ pub fn check(
     let mut accepted = Vec::new();
     let mut rejected = Vec::new();
     let mut labels: HashSet<String> = HashSet::new();
+    // Labels of the shells this block opens, which Heff may type into.
+    let mut terminal_labels: HashSet<String> = HashSet::new();
+    // Labels of the threads this block makes, which {"chat": "@label"} opens.
+    let mut thread_labels: HashSet<String> = HashSet::new();
     let mut workspaces = 0;
     for (index, action) in actions.into_iter().enumerate() {
         let label = action.label().map(String::from);
         let new_workspace = matches!(action, AppAction::NewWorkspace { .. });
+        let opens_terminal = action.opens_terminal();
+        let new_thread = matches!(action, AppAction::NewThread { .. });
         let result = (|| {
             if let Some(label) = &label {
                 if !valid_label(label) {
@@ -252,11 +313,18 @@ pub fn check(
                     "a turn can make at most {WORKSPACES_PER_TURN} workspaces."
                 ));
             }
-            resolve(action, task, tasks)
+            heff_rules(&action, task, &terminal_labels)?;
+            resolve(action, task, tasks, &thread_labels)
         })();
         match result {
             Ok(action) => {
                 if let Some(label) = label {
+                    if opens_terminal {
+                        terminal_labels.insert(label.clone());
+                    }
+                    if new_thread {
+                        thread_labels.insert(label.clone());
+                    }
                     labels.insert(label);
                 }
                 workspaces += usize::from(new_workspace);
@@ -266,6 +334,38 @@ pub fn check(
         }
     }
     (accepted, rejected)
+}
+
+/// What only Heff may do, and what it may not: Heff types, and runs commands, only in
+/// the terminals it opened itself, never in the user's own.
+fn heff_rules(
+    action: &AppAction,
+    task: &Task,
+    terminal_labels: &HashSet<String>,
+) -> Result<(), String> {
+    match action {
+        AppAction::ClearHeffContext {} if !task.is_heff() => {
+            Err("only Heff can clear its own context.".into())
+        }
+        AppAction::NewThread { .. } if !task.is_heff() => {
+            Err("only Heff can make threads with new_thread; use a sub-threads block.".into())
+        }
+        AppAction::Type { run: true, .. } if !task.is_heff() => Err(
+            "only Heff can run commands; type leaves the command for the user to run.".into(),
+        ),
+        AppAction::Type { tab, .. } if task.is_heff() => {
+            let owned = match tab.strip_prefix('@') {
+                Some(label) => terminal_labels.contains(label),
+                None => task.owned_terminals.iter().any(|id| id == tab),
+            };
+            if owned {
+                Ok(())
+            } else {
+                Err(format!("Heff can only type into terminals it opened itself, and {tab} is not one of them. Open a terminal with open_tab, split or new_workspace (with \"as\") and type into that."))
+            }
+        }
+        _ => Ok(()),
+    }
 }
 
 fn valid_label(label: &str) -> bool {
@@ -287,8 +387,33 @@ fn check_reference(reference: &str, labels: &HashSet<String>) -> Result<(), Stri
     }
 }
 
-fn resolve(action: AppAction, task: &Task, tasks: &[Task]) -> Result<AppAction, String> {
-    let root = Path::new(&task.worktree_path);
+/// The folder relative paths start from: the thread's working directory, or for Heff,
+/// which has no project, the user's home folder.
+fn base(task: &Task) -> PathBuf {
+    if task.is_heff() {
+        if let Some(home) = home() {
+            return home;
+        }
+    }
+    PathBuf::from(&task.worktree_path)
+}
+
+fn home() -> Option<PathBuf> {
+    ["HOME", "USERPROFILE"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .map(PathBuf::from)
+        .find(|path| path.is_dir())
+}
+
+fn resolve(
+    action: AppAction,
+    task: &Task,
+    tasks: &[Task],
+    threads: &HashSet<String>,
+) -> Result<AppAction, String> {
+    let root = &base(task);
+    let resolve_open = |open: Open| resolve_open(open, task, tasks, threads);
     Ok(match action {
         AppAction::NewWorkspace {
             folder,
@@ -300,7 +425,7 @@ fn resolve(action: AppAction, task: &Task, tasks: &[Task]) -> Result<AppAction, 
             folder: Some(folder_in(root, folder.as_deref())?),
             name: name.map(|name| check_name(&name)).transpose()?,
             open: open
-                .map(|open| resolve_open(open, task, tasks))
+                .map(resolve_open)
                 .transpose()?,
             focus,
             label,
@@ -322,7 +447,7 @@ fn resolve(action: AppAction, task: &Task, tasks: &[Task]) -> Result<AppAction, 
             AppAction::OpenTab {
                 workspace,
                 pane,
-                open: resolve_open(open, task, tasks)?,
+                open: resolve_open(open)?,
                 focus,
                 label,
             }
@@ -343,7 +468,7 @@ fn resolve(action: AppAction, task: &Task, tasks: &[Task]) -> Result<AppAction, 
                 tab,
                 edge,
                 open: open
-                    .map(|open| resolve_open(open, task, tasks))
+                    .map(resolve_open)
                     .transpose()?,
                 focus,
                 label,
@@ -361,9 +486,49 @@ fn resolve(action: AppAction, task: &Task, tasks: &[Task]) -> Result<AppAction, 
             }
             AppAction::Resize { pane, ratio }
         }
-        AppAction::Type { tab, text } => AppAction::Type {
+        AppAction::NewThread {
+            title,
+            prompt,
+            agent,
+            model,
+            folder,
+            worktree,
+            label,
+        } => {
+            let title = title.map(|title| title.trim().to_string());
+            if title
+                .as_ref()
+                .is_some_and(|t| t.is_empty() || t.len() > 200 || t.contains('\n'))
+            {
+                return Err("a thread's title needs 1 to 200 bytes on one line.".into());
+            }
+            let prompt = prompt.filter(|prompt| !prompt.trim().is_empty());
+            if prompt.as_ref().is_some_and(|p| p.len() > 100_000) {
+                return Err("a thread's prompt can be at most 100,000 bytes.".into());
+            }
+            let blank = |value: &Option<String>| value.as_ref().is_some_and(|v| v.trim().is_empty());
+            if blank(&agent) || blank(&model) {
+                return Err("leave agent or model out rather than blank.".into());
+            }
+            if worktree && folder.is_none() {
+                return Err("worktree needs a folder in a Git repository.".into());
+            }
+            AppAction::NewThread {
+                title,
+                prompt,
+                agent,
+                model,
+                folder: folder
+                    .map(|folder| folder_in(root, Some(&folder)))
+                    .transpose()?,
+                worktree,
+                label,
+            }
+        }
+        AppAction::Type { tab, text, run } => AppAction::Type {
             tab,
             text: typed(&text)?,
+            run,
         },
         other => other,
     })
@@ -410,17 +575,37 @@ fn plain(path: PathBuf) -> String {
         .into_owned()
 }
 
-fn resolve_open(open: Open, task: &Task, tasks: &[Task]) -> Result<Open, String> {
-    let root = Path::new(&task.worktree_path);
+fn resolve_open(
+    open: Open,
+    task: &Task,
+    tasks: &[Task],
+    threads: &HashSet<String>,
+) -> Result<Open, String> {
+    let root = &base(task);
     Ok(match open {
         Open::Terminal { cwd } => Open::Terminal {
             cwd: Some(folder_in(root, cwd.as_deref())?),
         },
+        // A thread new_thread makes earlier in the block, named once it exists.
+        Open::Chat(id) if id.strip_prefix('@').is_some_and(|label| threads.contains(label)) => {
+            Open::Chat(id)
+        }
         Open::Chat(id) => Open::Chat(top_level(&id, tasks)?),
         Open::Browser(url) => Open::Browser(web_address(&url)?),
         Open::File { path, line } => {
             if line == Some(0) {
                 return Err("line numbers start at 1.".into());
+            }
+            if task.is_heff() {
+                // Heff opens any file, by its full path, in a terminal in its folder.
+                let full = fs::canonicalize(root.join(&path))
+                    .ok()
+                    .filter(|full| full.is_file())
+                    .ok_or_else(|| format!("{path} is not a file."))?;
+                return Ok(Open::File {
+                    path: plain(full),
+                    line,
+                });
             }
             crate::git::contained_file(root, &path)
                 .map_err(|_| format!("{path} is not a file in this thread's working directory."))?;
@@ -478,4 +663,87 @@ pub fn context(layout: Option<&Value>, task: &Task, last: &[ActionResult]) -> Va
         view["lastAppActions"] = json!(last);
     }
     view
+}
+
+/// The agent and model for a thread Heff makes. Unset, they are the defaults for new
+/// threads; a model alone picks the agent that offers it. `catalog` holds the models each
+/// agent listed, by agent ID; an agent missing from it is not checked. A combination that
+/// does not fit is refused, never swapped for another.
+pub fn choose_agent(
+    agent: Option<&str>,
+    model: Option<&str>,
+    catalog: &std::collections::BTreeMap<String, Vec<String>>,
+    default_agent: &str,
+    default_model: Option<&str>,
+) -> Result<(String, Option<String>), String> {
+    let known = |agent: &str| catalog.get(agent).filter(|models| !models.is_empty());
+    let offers = |agent: &str, model: &str| {
+        known(agent).map(|models| models.iter().any(|m| m.eq_ignore_ascii_case(model)))
+    };
+    let exact = |agent: &str, model: &str| {
+        known(agent)
+            .and_then(|models| models.iter().find(|m| m.eq_ignore_ascii_case(model)).cloned())
+            .unwrap_or_else(|| model.to_string())
+    };
+    match (agent, model) {
+        (Some(agent), model) => {
+            let agent = crate::harness::get(agent)
+                .map_err(|_| format!("there is no agent \"{agent}\"; agents: {}.", agent_ids()))?
+                .info()
+                .id;
+            match model {
+                Some(model) if offers(&agent, model) == Some(false) => Err(format!(
+                    "{agent} does not offer the model \"{model}\"; its models are: {}.",
+                    known(&agent).unwrap().join(", ")
+                )),
+                Some(model) => {
+                    let model = exact(&agent, model);
+                    Ok((agent, Some(model)))
+                }
+                // A default model belongs to the default agent.
+                None if agent == default_agent => Ok((agent, default_model.map(String::from))),
+                None => Ok((agent, None)),
+            }
+        }
+        (None, Some(model)) => {
+            let matching: Vec<&String> = catalog
+                .keys()
+                .filter(|agent| offers(agent, model) == Some(true))
+                .collect();
+            match matching.as_slice() {
+                [one] => Ok(((*one).clone(), Some(exact(one, model)))),
+                [] => Err(format!(
+                    "no agent offers the model \"{model}\". {}",
+                    listing(catalog)
+                )),
+                several if several.iter().any(|a| *a == default_agent) => {
+                    Ok((default_agent.into(), Some(exact(default_agent, model))))
+                }
+                several => Err(format!(
+                    "the model \"{model}\" is offered by {}; name the agent too.",
+                    several.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(" and ")
+                )),
+            }
+        }
+        (None, None) => Ok((default_agent.into(), default_model.map(String::from))),
+    }
+}
+
+fn agent_ids() -> String {
+    crate::harness::all()
+        .map(|h| h.info().id)
+        .join(", ")
+}
+
+fn listing(catalog: &std::collections::BTreeMap<String, Vec<String>>) -> String {
+    let known: Vec<String> = catalog
+        .iter()
+        .filter(|(_, models)| !models.is_empty())
+        .map(|(agent, models)| format!("{agent}: {}", models.join(", ")))
+        .collect();
+    if known.is_empty() {
+        "No agent's models are known yet; name the agent as well as the model.".into()
+    } else {
+        format!("Models by agent: {}.", known.join("; "))
+    }
 }

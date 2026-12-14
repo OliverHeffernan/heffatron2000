@@ -144,7 +144,12 @@ export interface Config {
   colors: Record<string, string>;
   terminal: Record<string, string>;
   keymap: Record<string, string>;
+  /** Heff's own agent and model; unset values use agent and model. */
+  heff?: { agent: string | null; model: string | null };
+  /** The screen corner notifications stack in. */
+  notifications?: NotificationCorner;
 }
+export type NotificationCorner = "bottom-right" | "bottom-left" | "top-right" | "top-left";
 export interface LoadedConfig {
   dir: string;
   config: Config | null;

@@ -251,6 +251,25 @@ fn save_terminal_transcript(
 ) -> Result<(), String> {
     service.save_terminal_transcript(&task_id, &message_id, text, styled)
 }
+/// Heff's conversation, made the first time the window asks for it.
+#[tauri::command(async)]
+fn heff_state(service: State<'_, Arc<Service>>) -> Result<Task, String> {
+    service.heff().map(Task::without_history)
+}
+#[tauri::command]
+async fn send_heff(service: State<'_, Arc<Service>>, text: String) -> Result<(), String> {
+    service.inner().clone().send_heff(text)
+}
+/// Clears Heff's conversation; the window asks the user to confirm first.
+#[tauri::command]
+async fn clear_heff(service: State<'_, Arc<Service>>) -> Result<Task, String> {
+    service
+        .inner()
+        .clone()
+        .clear_heff()
+        .await
+        .map(Task::without_history)
+}
 /// The window's workspaces, panes and tabs, for agents to see in their context.
 #[tauri::command(async)]
 fn report_layout(
@@ -520,6 +539,7 @@ fn main() {
                     Update::Task(task) => handle.emit("margin://task", task),
                     Update::Text(text) => handle.emit("margin://text", text),
                     Update::AppActions(batch) => handle.emit("margin://app-actions", batch),
+                    Update::Heff(task) => handle.emit("margin://heff", task),
                 };
             })?;
             if let Ok(dir) = config_dir(app.handle()) {
@@ -572,7 +592,7 @@ fn main() {
             app.manage(terminals);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, load_config, set_task_archived, rename_task, reveal_worktree, open_worktree_terminal, project_icons, pick_project_icon, reset_project_icon, thread_details, list_harnesses, list_models, pick_project, create_task, list_project_branches, send_message, steer_message, provide_secrets, set_task_model, capture_diff, interrupt, approve, refresh_task, list_files, list_branches, compare_branch, add_inline_terminal, save_terminal_transcript, open_terminal, write_terminal, resize_terminal, terminal_state, remove_clean_worktrees, close_terminal, take_cli_requests, report_layout, app_actions_done, browser::browser_open, browser::browser_place, browser::browser_navigate, browser::browser_history, browser::browser_focus, browser::browser_close, browser::open_external, update::check_for_update, update::install_update])
+        .invoke_handler(tauri::generate_handler![get_state, load_config, set_task_archived, rename_task, reveal_worktree, open_worktree_terminal, project_icons, pick_project_icon, reset_project_icon, thread_details, list_harnesses, list_models, pick_project, create_task, list_project_branches, send_message, steer_message, provide_secrets, set_task_model, capture_diff, interrupt, approve, refresh_task, list_files, list_branches, compare_branch, add_inline_terminal, save_terminal_transcript, open_terminal, write_terminal, resize_terminal, terminal_state, remove_clean_worktrees, close_terminal, take_cli_requests, report_layout, app_actions_done, heff_state, send_heff, clear_heff, browser::browser_open, browser::browser_place, browser::browser_navigate, browser::browser_history, browser::browser_focus, browser::browser_close, browser::open_external, update::check_for_update, update::install_update])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let service = window.state::<Arc<Service>>();

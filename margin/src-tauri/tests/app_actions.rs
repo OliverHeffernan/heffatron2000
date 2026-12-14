@@ -190,11 +190,13 @@ async fn a_turn_sends_its_actions_to_the_window_and_sees_the_window_next_turn() 
                     index: 0,
                     ok: true,
                     summary: "Split pane p1: new pane p2".into(),
+                    terminal: Some("t2".into()),
                 },
                 ActionResult {
                     index: 1,
                     ok: false,
                     summary: "type: a program is running".into(),
+                    terminal: None,
                 },
             ],
         )

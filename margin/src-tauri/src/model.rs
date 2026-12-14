@@ -3,6 +3,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
+/// The ID of Heff, the user's meta-agent: one persistent conversation that is never
+/// listed with the threads or shown as a tab, only in its floating window.
+pub const HEFF_ID: &str = "heff";
+
 pub fn id() -> String {
     Uuid::new_v4().to_string()
 }
@@ -240,6 +244,10 @@ pub struct Task {
     /// thread. Capped so threads cannot keep each other running unattended.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub automatic_messages: u32,
+    /// Heff only: the terminal tabs Heff's own app actions opened, the only ones it may
+    /// type into and run commands in. Pruned when they close.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owned_terminals: Vec<String>,
 }
 impl Task {
     /// The thread as the app's window gets it: without its saved diffs and command
@@ -248,6 +256,9 @@ impl Task {
         self.snapshots = Vec::new();
         self.evidence = Vec::new();
         self
+    }
+    pub fn is_heff(&self) -> bool {
+        self.id == HEFF_ID
     }
 }
 fn is_zero(value: &u32) -> bool {

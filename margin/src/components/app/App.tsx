@@ -16,6 +16,7 @@ import {
   type AppActionBatch,
 } from "../../lib/appActions";
 import { handleLinks } from "../../lib/browser";
+import { HEFF_ID, heffApplied, requestHeffClear } from "../../lib/heff";
 import { resetDemo, type DemoExample } from "../../lib/demo";
 import { errorText } from "../../lib/format";
 import {
@@ -32,6 +33,8 @@ import { terminalTabs } from "../../lib/terminalTabs";
 import type { CliRequest } from "../../lib/types";
 import { workspaceFor } from "../../lib/workspaces";
 import { useConfig } from "../ConfigProvider";
+import { Heff } from "../heff/Heff";
+import { Notifications } from "../notifications/Notifications";
 import { DemoTools } from "../sidebar/DemoTools";
 import { Sidebar, type SidebarState } from "../sidebar/Sidebar";
 import { UpdateNotice } from "../sidebar/UpdateNotice";
@@ -47,9 +50,9 @@ const focusedPaneId = () =>
   document.activeElement?.closest<HTMLElement>("[data-pane-id]")?.dataset.paneId;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Types text at a terminal tab's prompt, without pressing Enter, once its shell has
- *  started and while no program runs in front of it. */
-async function typeInto(tabId: string, text: string): Promise<string | null> {
+/** Types text at a terminal tab's prompt, without pressing Enter unless `run` (Heff's own
+ *  terminals only), once its shell has started and while no program runs in front of it. */
+async function typeInto(tabId: string, text: string, run = false): Promise<string | null> {
   const deadline = Date.now() + 10_000;
   let since = 0;
   let busy = false;
@@ -62,7 +65,7 @@ async function typeInto(tabId: string, text: string): Promise<string | null> {
         const state = await api.terminalState(session).catch(() => null);
         busy = !!state?.busy;
         if (state && !busy) {
-          await api.writeTerminal(session, text);
+          await api.writeTerminal(session, run ? `${text}\r` : text);
           return null;
         }
       }
@@ -143,12 +146,19 @@ export function App() {
     latest.current = applied.state;
     spaces.replace(applied.state);
     if (applied.focus) show(applied.focus.workspaceId, applied.focus.tabId);
+    if (batch.taskId === HEFF_ID) heffApplied({ panes: applied.touched });
+    if (applied.clearHeff) requestHeffClear();
     void Promise.all(
-      applied.typing.map(async ({ result, tabId, text }): Promise<ActionResult> => {
-        const failure = await typeInto(tabId, text).catch((error) => errorText(error));
+      applied.typing.map(async ({ result, tabId, text, run }): Promise<ActionResult> => {
+        const failure = await typeInto(tabId, text, run).catch((error) => errorText(error));
         return failure
           ? { ...result, ok: false, summary: `type: ${failure}.` }
-          : { ...result, summary: `Typed "${text}" into terminal tab ${tabId}, without pressing Enter.` };
+          : {
+              ...result,
+              summary: run
+                ? `Ran "${text}" in terminal tab ${tabId}.`
+                : `Typed "${text}" into terminal tab ${tabId}, without pressing Enter.`,
+            };
       }),
     )
       .then((typed) =>
@@ -522,6 +532,8 @@ export function App() {
         </AllTasks.Provider>
       </div>
       <StatusBar mode={navMode} workspace={workspace} />
+      {loaded && <Heff />}
+      <Notifications corner={config?.notifications ?? "bottom-right"} />
     </div>
   );
 }
