@@ -692,7 +692,12 @@ fn wait(task_id: &str) -> Result<i32, String> {
                     0
                 }
                 "asking" => {
-                    println!("{} {} · {}", short(&task.id), status_label("asking"), task.title);
+                    println!(
+                        "{} {} · {}",
+                        short(&task.id),
+                        status_label("asking"),
+                        task.title
+                    );
                     0
                 }
                 status => {
