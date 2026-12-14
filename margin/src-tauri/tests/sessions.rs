@@ -1429,6 +1429,13 @@ async fn claude_code_threads_stream_ask_for_commands_resume_and_save_diffs() {
     assert_eq!(flag(&args(0), "--add-dir").as_deref(), config_dir.to_str());
     let context = turns[0]["context"].as_str().unwrap();
     assert!(context.contains(&format!("Config folder: {}.", config_dir.display())));
+    // Delegation goes through sub-threads: the built-in Agent tool is only for quick
+    // lookups, and nothing runs in the background, since the CLI closes with the turn.
+    assert!(context.contains("The sub-threads block is the only way to delegate work."));
+    assert!(!context.contains("Do not start sub-threads for a single task"));
+    for turn in &turns {
+        assert_eq!(turn["backgroundTasksDisabled"], "1");
+    }
     assert_eq!(turns[1]["session"], thread);
     assert!(turns[0]["prompt"] == "Add the constant" && turns[1]["prompt"] == "Again");
     for turn in &turns {
