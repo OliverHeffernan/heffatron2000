@@ -1348,6 +1348,11 @@ main > .banner { margin: 8px 12px; flex-shrink: 0; max-height: 25dvh; overflow: 
    it would count as room for text, since border-box heights include padding, giving the
    terminal a row and a couple of columns more than show. */
 .terminal-host .xterm { height: 100%; padding: 8px; }
+/* xterm.css paints the viewport, which spans xterm's padding box, #000; xterm only colours the
+   text area with the theme. Without this the padding and the fit addon's leftover space show
+   as a black frame around every terminal. */
+.terminal-host .xterm, .terminal-host .xterm .xterm-viewport,
+.inline-terminal-host .xterm, .inline-terminal-host .xterm .xterm-viewport { background-color: var(--terminal-background); }
 .app-layout > main > .empty { flex: 1; min-height: 0; overflow: auto; }
 @container (max-width: 500px) {
   .workspace .content { padding: 12px 14px 22px; }
