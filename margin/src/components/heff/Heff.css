@@ -196,8 +196,8 @@
 /* Closing: a quick fold back; exiting: the window dissolves as the particles take over. */
 .heff-overlay.closing .heff-scrim { animation: heff-scrim-out 160ms ease-in both; }
 .heff-overlay.closing .heff-stage { animation: heff-out 160ms ease-in both; }
-.heff-overlay.exiting .heff-scrim { animation: heff-scrim-out 240ms ease-in both; }
-.heff-overlay.exiting .heff-stage { animation: heff-dissolve 260ms ease-in both; }
+.heff-overlay.exiting .heff-scrim { animation: heff-scrim-out 220ms ease-out both; }
+.heff-overlay.exiting .heff-stage { animation: heff-dissolve 220ms ease-out both; }
 
 .heff-exit-canvas {
   position: fixed;
@@ -257,7 +257,7 @@
   to { opacity: 0; transform: translate(-50%, 8px) scale(0.97); }
 }
 @keyframes heff-dissolve {
-  to { opacity: 0; transform: translate(-50%, 0) scale(0.92); filter: blur(10px); }
+  to { opacity: 0; transform: translate(-50%, 0) scale(0.97); filter: blur(4px); }
 }
 @keyframes heff-scrim-in { from { opacity: 0; } }
 @keyframes heff-scrim-out { to { opacity: 0; } }

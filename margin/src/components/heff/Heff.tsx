@@ -98,14 +98,14 @@ export function Heff() {
     returnFocus.current = null;
     if (target instanceof HTMLElement && target.isConnected) target.focus({ preventScroll: true });
   }
-  /** The showpiece close after a turn that only acted. */
+  /** The quiet particle close after a turn that only acted. */
   function exit() {
     if (phaseRef.current !== "open") return;
     const rect = stage.current?.getBoundingClientRect();
     if (!rect || reducedMotion()) return close();
     setPhase("exiting");
     // The window dissolves while the particles take over from it.
-    window.setTimeout(() => finish(), 260);
+    window.setTimeout(() => finish(), 220);
     void playHeffExit(rect, [...turn.current.panes], nextPhrase());
   }
 
