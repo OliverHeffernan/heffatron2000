@@ -1,7 +1,8 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { CircleAlert } from "lucide-react";
 import { toNewAttachment, useAttachments } from "../../hooks/useAttachments";
 import { useStickToBottom } from "../../hooks/useStickToBottom";
+import { OpenSubThread } from "../../lib/allTasks";
 import { api } from "../../lib/api";
 import type { FileReference } from "../../lib/fileReferences";
 import { errorText, interruptible, working } from "../../lib/format";
@@ -9,6 +10,7 @@ import { useHarnessName } from "../../lib/harnesses";
 import type { ShortcutMap } from "../../lib/shortcuts";
 import { openSecretRequests } from "../../lib/secrets";
 import type { Task } from "../../lib/types";
+import { SubThreadModal } from "../modal/SubThreadModal";
 import { ApprovalRequest } from "./ApprovalRequest";
 import { ChatSearch } from "./ChatSearch";
 import { Composer } from "./Composer";
@@ -22,10 +24,25 @@ interface ChatWidgetProps {
   update: (task: Task) => void;
   openReference: (reference: FileReference) => void;
   shortcuts?: ShortcutMap;
+  /** Set inside a sub-thread modal: its sub-thread cards show in that modal. */
+  openSubThread?: (id: string) => void;
+  /** Places a thread in its workspace's panes; missing outside a workspace. */
+  openThread?: OpenThread;
 }
 
+/** Puts a thread in the panes beside the chat it was opened from. */
+export interface OpenThread {
+  place: (taskId: string, where: "tab" | "split") => void;
+  /** Opens a file from the thread's worktree in Neovim. */
+  file: (taskId: string, reference: FileReference) => void;
+}
+
+/** Asks a chat, through its element, to open one of its sub-threads in its modal. */
+export const openSubThreadEvent = "opensubthread";
+
 /** A chat tab: one thread's conversation, approvals and composer. */
-export function ChatWidget({ task, update, openReference, shortcuts }: ChatWidgetProps) {
+export function ChatWidget(props: ChatWidgetProps) {
+  const { task, update, openReference, shortcuts, openThread } = props;
   const agent = useHarnessName(task.harness);
   const [draft, setDraft] = useState("");
   const attachments = useAttachments();
@@ -48,6 +65,17 @@ export function ChatWidget({ task, update, openReference, shortcuts }: ChatWidge
     openLatest.current = openReference;
   });
   const openFile = useCallback((reference: FileReference) => openLatest.current(reference), []);
+  /** The sub-thread open in a modal over this chat; the modal stays with the chat's tab. */
+  const [subThread, setSubThread] = useState<string | null>(null);
+  const nested = !!props.openSubThread;
+  const section = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const element = section.current;
+    if (!element || nested) return;
+    const open = (event: Event) => setSubThread((event as CustomEvent<string>).detail);
+    element.addEventListener(openSubThreadEvent, open);
+    return () => element.removeEventListener(openSubThreadEvent, open);
+  }, [nested]);
 
   const interrupt = () => void run(() => api.interrupt(task.id));
   /** Runs one action at a time and shows its failure above the widget. */
@@ -100,65 +128,84 @@ export function ChatWidget({ task, update, openReference, shortcuts }: ChatWidge
   }
 
   return (
-    <section className="workspace widget-conversation" aria-label="Chat">
-      <div className="workspace-scroll" ref={follow.ref}>
-        {working(task) && (
-          <WorkspaceHeader task={task} agent={agent} />
-        )}
-        {(error || task.error) && (
-          <div className="banner error" role="alert">
-            <CircleAlert size={16} />
-            <div>
-              {error || task.error}
-              <div className="caption">
-                Your drafts and saved diffs are kept. Retry the action or inspect the coding
-                conversation.
+    <OpenSubThread.Provider value={props.openSubThread ?? setSubThread}>
+      <section
+        ref={section}
+        className="workspace widget-conversation"
+        aria-label="Chat"
+        data-chat-task={task.id}
+        // Behind the sub-thread modal, this chat takes no focus or clicks.
+        inert={!!subThread}
+      >
+        <div className="workspace-scroll" ref={follow.ref}>
+          {working(task) && (
+            <WorkspaceHeader task={task} agent={agent} />
+          )}
+          {(error || task.error) && (
+            <div className="banner error" role="alert">
+              <CircleAlert size={16} />
+              <div>
+                {error || task.error}
+                <div className="caption">
+                  Your drafts and saved diffs are kept. Retry the action or inspect the coding
+                  conversation.
+                </div>
               </div>
             </div>
+          )}
+          <div className="content">
+            <Conversation task={task} agent={agent} openFile={openFile} />
           </div>
-        )}
-        <div className="content">
-          <Conversation task={task} agent={agent} openFile={openFile} />
+          {/* After the conversation, where the turn that asked is happening. */}
+          {task.approvals.map((approval) => (
+            <ApprovalRequest
+              key={approval.id}
+              approval={approval}
+              pending={pending}
+              decide={(decision) => void run(() => api.approve(task.id, approval.id, decision))}
+            />
+          ))}
+          {secrets.length > 0 && (
+            <SecretForm
+              key={task.messages.at(-1)?.id}
+              requests={secrets}
+              agent={agent}
+              pending={pending}
+              submit={(values) => {
+                follow.pin();
+                void run(() => api.provideSecrets(task.id, values));
+              }}
+            />
+          )}
         </div>
-        {/* After the conversation, where the turn that asked is happening. */}
-        {task.approvals.map((approval) => (
-          <ApprovalRequest
-            key={approval.id}
-            approval={approval}
-            pending={pending}
-            decide={(decision) => void run(() => api.approve(task.id, approval.id, decision))}
-          />
-        ))}
-        {secrets.length > 0 && (
-          <SecretForm
-            key={task.messages.at(-1)?.id}
-            requests={secrets}
-            agent={agent}
-            pending={pending}
-            submit={(values) => {
-              follow.pin();
-              void run(() => api.provideSecrets(task.id, values));
-            }}
-          />
-        )}
-      </div>
-      <ChatSearch />
-      <Composer
-        value={draft}
-        change={setDraft}
-        disabled={composerBlocked}
-        label={steering ? `Steer ${agent}…` : `Message ${agent}…`}
-        sendShortcut={shortcuts?.prompt_send}
-        submit={send}
-        attachments={attachments.items}
-        attach={(files) => void attachments.add(files)}
-        detach={(id) => attachments.remove([id])}
-        attachmentError={attachments.error}
-        tools={
-          <ModelPicker task={task} choose={chooseModel} disabled={task.archived || pending} />
-        }
-        interrupt={interruptible(task) ? interrupt : undefined}
-      />
-    </section>
+        <ChatSearch />
+        <Composer
+          value={draft}
+          change={setDraft}
+          disabled={composerBlocked}
+          label={steering ? `Steer ${agent}…` : `Message ${agent}…`}
+          sendShortcut={shortcuts?.prompt_send}
+          submit={send}
+          attachments={attachments.items}
+          attach={(files) => void attachments.add(files)}
+          detach={(id) => attachments.remove([id])}
+          attachmentError={attachments.error}
+          tools={
+            <ModelPicker task={task} choose={chooseModel} disabled={task.archived || pending} />
+          }
+          interrupt={interruptible(task) ? interrupt : undefined}
+        />
+      </section>
+      {subThread && !nested && (
+        <SubThreadModal
+          taskId={subThread}
+          update={update}
+          shortcuts={shortcuts}
+          show={setSubThread}
+          openThread={openThread}
+          onClose={() => setSubThread(null)}
+        />
+      )}
+    </OpenSubThread.Provider>
   );
 }

@@ -7,6 +7,10 @@ import {
 } from "react";
 import { chatMotion } from "../lib/chatMotion";
 import {
+  addTab,
+  closeWidget,
+  equalize,
+  movePane,
   moveTab,
   nearestPane,
   replacePane,
@@ -14,8 +18,10 @@ import {
   splitTab,
   type Layout,
   type PaneRegion,
+  type SplitEdge,
   type WidgetTab,
 } from "../lib/layout";
+import { paneCommandEvent, type PaneCommand } from "../lib/paneCommands";
 import {
   chatMotions,
   matchesSequence,
@@ -75,6 +81,60 @@ export function usePaneKeys(options: PaneKeys) {
       event.stopPropagation();
     };
 
+    /** Focuses, moves the tab, splits or swaps towards `edge` from the focused pane. */
+    function towards(kind: "focus" | "move" | "split" | "swap", edge: SplitEdge, opened?: WidgetTab) {
+      const region = panes.find((item) => item.node.id === focused);
+      const pane = region?.node;
+      if (!region || !pane) return;
+      if (kind === "split") {
+        const newPaneId = crypto.randomUUID();
+        void (opened ? Promise.resolve(opened) : newTerminal(pane.activeTab)).then((item) => {
+          restoreFocus.current = { paneId: newPaneId };
+          setFocusedId(newPaneId);
+          setLayout((previous) => splitPane(previous, pane.id, edge, newPaneId, item));
+        });
+      } else if (kind === "move") {
+        const tabId = pane.activeTab;
+        const target = nearestPane(panes, region, edge);
+        if (tabId && pane.tabs.length > 1) {
+          // A tab with siblings splits off in that direction, like dropping it on that edge.
+          const newPaneId = crypto.randomUUID();
+          restoreFocus.current = { paneId: newPaneId, tabId };
+          setFocusedId(newPaneId);
+          setLayout((previous) => splitTab(previous, tabId, pane.id, edge, newPaneId));
+        } else if (tabId && target) {
+          restoreFocus.current = { paneId: target.id, tabId };
+          setFocusedId(target.id);
+          setLayout((previous) => moveTab(previous, tabId, target.id));
+        }
+      } else if (kind === "swap") {
+        const target = nearestPane(panes, region, edge);
+        if (!target) return;
+        restoreFocus.current = { paneId: pane.id };
+        setLayout((previous) => movePane(previous, pane.id, target.id));
+      } else {
+        const next = nearestPane(panes, region, edge);
+        if (next) {
+          setFocusedId(next.id);
+          focusTab(next.activeTab);
+        }
+      }
+    }
+
+    function cycle(step: number) {
+      const pane = panes.find((item) => item.node.id === focused)?.node;
+      if (!pane) return;
+      const current = pane.tabs.findIndex((item) => item.id === pane.activeTab);
+      const next = pane.tabs[(current + step + pane.tabs.length) % pane.tabs.length];
+      if (!next) return;
+      setLayout((previous) =>
+        replacePane(previous, pane.id, (node) =>
+          "tabs" in node ? { ...node, activeTab: next.id } : node,
+        ),
+      );
+      focusTab(next.id);
+    }
+
     function panesKey(event: KeyboardEvent, control: boolean) {
       const region = panes.find((item) => item.node.id === focused);
       const pane = region?.node;
@@ -84,47 +144,11 @@ export function usePaneKeys(options: PaneKeys) {
       if (direction && region && pane) {
         stop(event);
         const [, move, split, edge] = direction;
-        if (match(event, split)) {
-          const newPaneId = crypto.randomUUID();
-          void newTerminal(pane.activeTab).then((item) => {
-            restoreFocus.current = { paneId: newPaneId };
-            setFocusedId(newPaneId);
-            setLayout((previous) => splitPane(previous, pane.id, edge, newPaneId, item));
-          });
-        } else if (match(event, move)) {
-          const tabId = pane.activeTab;
-          const target = nearestPane(panes, region, edge);
-          if (tabId && pane.tabs.length > 1) {
-            // A tab with siblings splits off in that direction, like dropping it on that edge.
-            const newPaneId = crypto.randomUUID();
-            restoreFocus.current = { paneId: newPaneId, tabId };
-            setFocusedId(newPaneId);
-            setLayout((previous) => splitTab(previous, tabId, pane.id, edge, newPaneId));
-          } else if (tabId && target) {
-            restoreFocus.current = { paneId: target.id, tabId };
-            setFocusedId(target.id);
-            setLayout((previous) => moveTab(previous, tabId, target.id));
-          }
-        } else {
-          const next = nearestPane(panes, region, edge);
-          if (next) {
-            setFocusedId(next.id);
-            focusTab(next.activeTab);
-          }
-        }
+        towards(match(event, split) ? "split" : match(event, move) ? "move" : "focus", edge);
       } else if (match(event, "previous_tab") || match(event, "next_tab")) {
         if (!pane) return;
         stop(event);
-        const current = pane.tabs.findIndex((item) => item.id === pane.activeTab);
-        const step = match(event, "previous_tab") ? -1 : 1;
-        const next = pane.tabs[(current + step + pane.tabs.length) % pane.tabs.length];
-        if (!next) return;
-        setLayout((previous) =>
-          replacePane(previous, pane.id, (node) =>
-            "tabs" in node ? { ...node, activeTab: next.id } : node,
-          ),
-        );
-        focusTab(next.id);
+        cycle(match(event, "previous_tab") ? -1 : 1);
       } else if (match(event, "enter") && !control) {
         // Down: into the focused pane's active widget.
         const host = pane?.activeTab ? document.getElementById(`widget-${pane.activeTab}`) : null;
@@ -191,6 +215,8 @@ export function usePaneKeys(options: PaneKeys) {
       if (ignored || !enabled()) return;
       const target = event.target instanceof Element ? event.target : null;
       if (target?.closest('[role="menu"], [role="listbox"], [role="combobox"]')) return;
+      // A modal over a pane keeps its keys, including Escape, from that pane.
+      if (target?.closest(".pane-modal")) return;
       // Enter on a button, link or field keeps its own meaning; tabs and the log descend.
       const control = !!target?.closest(
         'button:not([role="tab"]), a, summary, input, select, textarea',
@@ -198,7 +224,38 @@ export function usePaneKeys(options: PaneKeys) {
       if (mode === "panes") panesKey(event, control);
       else widgetKey(event, target, control);
     };
+    /** What the palette asks of this workspace's focused pane. */
+    function command(event: Event) {
+      const detail = (event as CustomEvent<PaneCommand>).detail;
+      const pane = panes.find((item) => item.node.id === focused)?.node;
+      switch (detail.kind) {
+        case "focus":
+        case "move":
+        case "split":
+        case "swap":
+          return towards(detail.kind, detail.edge, detail.tab);
+        case "cycle":
+          return cycle(detail.step);
+        case "add":
+          void (detail.tab ? Promise.resolve(detail.tab) : newTerminal(pane?.activeTab)).then((item) => {
+            restoreFocus.current = { tabId: item.id, paneId: pane?.id };
+            setLayout((previous) => addTab(previous, item, pane?.id));
+          });
+          return;
+        case "close":
+          if (!pane?.activeTab) return;
+          restoreFocus.current = { paneId: pane.id };
+          setLayout((previous) => closeWidget(previous, pane.id, pane.activeTab!));
+          return;
+        case "equalize":
+          setLayout((previous) => equalize(previous));
+      }
+    }
     document.addEventListener("keydown", keydown, true);
-    return () => document.removeEventListener("keydown", keydown, true);
+    window.addEventListener(paneCommandEvent, command);
+    return () => {
+      document.removeEventListener("keydown", keydown, true);
+      window.removeEventListener(paneCommandEvent, command);
+    };
   }, [active, shortcuts, mode, focused, panes]);
 }

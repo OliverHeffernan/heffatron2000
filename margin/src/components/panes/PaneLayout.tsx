@@ -93,7 +93,8 @@ export function PaneLayout(props: PaneLayoutProps) {
   const enabled = () =>
     active &&
     !surface.current?.closest("[hidden], [inert]") &&
-    !document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]');
+    // A pane modal blocks only its own pane, which ignores keys from inside it.
+    !document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]:not(.pane-modal)');
 
   const update = (id: string, action: (node: LayoutNode) => LayoutNode | null) =>
     setLayout((previous) => replacePane(previous, id, action));

@@ -21,6 +21,7 @@ export interface AppNotification {
   timeout?: number;
 }
 
+const MAX_BRIEF = 4;
 type Listener = (items: AppNotification[]) => void;
 let items: AppNotification[] = [];
 const listeners = new Set<Listener>();
@@ -31,6 +32,13 @@ const publish = () => listeners.forEach((listener) => listener(items));
 export function notify(item: AppNotification): string {
   const known = items.some((other) => other.id === item.id);
   items = known ? items.map((other) => (other.id === item.id ? item : other)) : [...items, item];
+  // Brief notices make way for newer ones; those waiting on the user stay.
+  const brief = items.filter((other) => other.timeout);
+  if (brief.length > MAX_BRIEF) {
+    const dropped = new Set(brief.slice(0, brief.length - MAX_BRIEF).map((other) => other.id));
+    dropped.forEach((id) => window.clearTimeout(timers.get(id)));
+    items = items.filter((other) => !dropped.has(other.id));
+  }
   window.clearTimeout(timers.get(item.id));
   if (item.timeout) timers.set(item.id, window.setTimeout(() => dismiss(item.id), item.timeout));
   publish();

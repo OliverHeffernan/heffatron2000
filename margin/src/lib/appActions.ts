@@ -20,6 +20,7 @@ import {
   type SplitEdge,
   type WidgetTab,
 } from "./layout";
+import { HEFF_ID } from "./heff";
 import type { Task } from "./types";
 import { folderName, type Workspace, type Workspaces } from "./workspaces";
 
@@ -81,11 +82,14 @@ interface Place {
 }
 
 /** Applies a batch to a copy of the workspaces, in order. An action that fails is
- *  reported and skipped. `focusedPane` is the pane with keyboard focus, if any. */
+ *  reported and skipped. `focusedPane` is the pane with keyboard focus, if any. A
+ *  `trusted` batch is the user's own, from a palette command: it may close any tab or
+ *  workspace, and what it opens is not marked as a thread's. */
 export function applyAppActions(
   batch: AppActionBatch,
   start: Workspaces,
   focusedPane: string | undefined,
+  { trusted = false }: { trusted?: boolean } = {},
 ): Applied {
   let { workspaces, active } = start;
   const labels = new Map<string, Place>();
@@ -107,6 +111,7 @@ export function applyAppActions(
   const shownPane = (item: Workspace) =>
     (focusedPane && item.id === active && paneOf(item, focusedPane)) || panesOf(item.layout)[0];
   const here = (): Place | undefined => {
+    if (trusted) return undefined;
     for (const item of workspaces) {
       for (const pane of panesOf(item.layout)) {
         const tab = pane.tabs.find((tab) => tab.widget === "chat" && tab.taskId === owner);
@@ -164,7 +169,7 @@ export function applyAppActions(
     return { item, pane: found.pane, tab: found.item };
   }
   function tabFor(open: Open | null | undefined, fallback?: string): WidgetTab {
-    const opened = (tab: WidgetTab): WidgetTab => ({ ...tab, openedBy: owner });
+    const opened = (tab: WidgetTab): WidgetTab => (trusted ? tab : { ...tab, openedBy: owner });
     const shell = (cwd?: string) => {
       const tab = opened(terminalTab(cwd));
       openedTerminal = tab.id;
@@ -175,13 +180,13 @@ export function applyAppActions(
     if ("browser" in open) return opened(browserTab(open.browser));
     if ("file" in open) {
       const { path, line } = open.file;
+      const file = { path, ...(line ? { line } : {}) };
       // Heff opens files by their full path, from a terminal in their folder.
       const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
-      if (/^(\/|[A-Za-z]:[\\/])/.test(path) && slash > 0) {
-        const name = path.slice(slash + 1);
-        return opened({ ...terminalTab(path.slice(0, slash)), file: { path: name, ...(line ? { line } : {}) } });
+      if (owner === HEFF_ID && /^(\/|[A-Za-z]:[\\/])/.test(path) && slash > 0) {
+        return opened({ ...terminalTab(path.slice(0, slash)), file: { ...file, path: path.slice(slash + 1) } });
       }
-      return opened({ ...terminalTab(), file: { path, ...(line ? { line } : {}) }, taskId: owner });
+      return opened(trusted ? { ...terminalTab(), file } : { ...terminalTab(), file, taskId: owner });
     }
     for (const item of workspaces) {
       const tab = panesOf(item.layout)
@@ -206,6 +211,7 @@ export function applyAppActions(
   };
   /** A tab may be closed only by the thread that opened it, and never that thread's chat. */
   function closable(tab: WidgetTab) {
+    if (trusted) return;
     if (tab.widget === "chat" && tab.taskId === owner) throw new Error("a thread cannot close its own chat");
     if (tab.openedBy !== owner) throw new Error("only tabs this thread's app actions opened can be closed");
   }
@@ -220,7 +226,7 @@ export function applyAppActions(
           name: action.name ?? folderName(action.folder),
           folder: action.folder,
           layout: pane,
-          openedBy: owner,
+          ...(trusted ? {} : { openedBy: owner }),
         };
         workspaces = [...workspaces, added];
         if (action.as) labels.set(action.as, { workspace: added.id, pane: pane.id, tab: tab.id });
@@ -243,7 +249,7 @@ export function applyAppActions(
       }
       case "close_workspace": {
         const item = workspaceAt(action.workspace);
-        if (item.openedBy !== owner)
+        if (!trusted && item.openedBy !== owner)
           throw new Error("only workspaces this thread's app actions made can be closed");
         if (here()?.workspace === item.id) throw new Error("it holds this thread's chat");
         const index = workspaces.indexOf(item);
@@ -343,7 +349,7 @@ export function applyAppActions(
         const layout = closeWidget(item.layout, pane.id, tab.id);
         if (!layout) {
           // Closing the last tab closes its workspace, which only its maker may do.
-          if (item.openedBy !== owner)
+          if (!trusted && item.openedBy !== owner)
             throw new Error("it is the last tab of a workspace this thread did not make");
           workspaces = workspaces.filter((space) => space.id !== item.id);
           if (active === item.id) active = workspaces[0]?.id ?? "";

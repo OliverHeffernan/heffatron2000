@@ -29,6 +29,7 @@ import {
   replaceTab,
   selectTab,
 } from "../../lib/layout";
+import { matchesShortcut } from "../../lib/shortcuts";
 import { terminalTabs } from "../../lib/terminalTabs";
 import type { CliRequest } from "../../lib/types";
 import { workspaceFor } from "../../lib/workspaces";
@@ -39,7 +40,12 @@ import { DemoTools } from "../sidebar/DemoTools";
 import { Sidebar, type SidebarState } from "../sidebar/Sidebar";
 import { UpdateNotice } from "../sidebar/UpdateNotice";
 import { WorkspaceList } from "../sidebar/WorkspaceList";
+import { openSubThreadEvent } from "../workspace/ChatWidget";
 import { WorkspaceView } from "../workspace/WorkspaceView";
+import { CommandPalette } from "../palette/CommandPalette";
+import { builtinCommands, userCommands, type PaletteContext } from "../palette/commands";
+import type { PaletteLevel } from "../palette/types";
+import { toast } from "./Toasts";
 import { ConfigError } from "./ConfigError";
 import { ErrorBanner } from "./ErrorBanner";
 import { StatusBar } from "./StatusBar";
@@ -89,7 +95,7 @@ interface FocusRequest {
 
 export function App() {
   const { state, setState, update, loaded, error, setError, reconnect } = useAppState();
-  const { shortcuts, error: configError, config } = useConfig();
+  const { shortcuts, error: configError, config, dir: configDir } = useConfig();
   const spaces = useWorkspaces();
   const { workspaces, active } = spaces;
   const workspace = workspaces.find((item) => item.id === active);
@@ -103,8 +109,8 @@ export function App() {
     }
   });
   const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(null);
-  // A sub-thread to reveal in its parent's chat once that chat is showing.
-  const [reveal, setReveal] = useState<string | null>(null);
+  // A sub-thread to open over its top-level thread's chat once that chat is showing.
+  const [reveal, setReveal] = useState<{ root: string; id: string } | null>(null);
   const sidebarRight = config?.sidebar === "right";
 
   useWorkspaceNavigation({
@@ -141,13 +147,18 @@ export function App() {
   const latest = useRef({ workspaces, active });
   latest.current = { workspaces, active };
   const applyBatch = useRef<(batch: AppActionBatch) => void>(() => {});
-  applyBatch.current = (batch) => {
-    const applied = applyAppActions(batch, latest.current, focusedPaneId());
+  /** Applies app actions to the workspaces now; text to type follows once terminals run. */
+  function applyNow(batch: AppActionBatch, trusted: boolean) {
+    const applied = applyAppActions(batch, latest.current, focusedPaneId(), { trusted });
     latest.current = applied.state;
     spaces.replace(applied.state);
     if (applied.focus) show(applied.focus.workspaceId, applied.focus.tabId);
     if (batch.taskId === HEFF_ID) heffApplied({ panes: applied.touched });
     if (applied.clearHeff) requestHeffClear();
+    return applied;
+  }
+  applyBatch.current = (batch) => {
+    const applied = applyNow(batch, false);
     void Promise.all(
       applied.typing.map(async ({ result, tabId, text, run }): Promise<ActionResult> => {
         const failure = await typeInto(tabId, text, run).catch((error) => errorText(error));
@@ -238,18 +249,10 @@ export function App() {
   useEffect(() => {
     if (!reveal) return;
     setReveal(null);
-    const card = document.querySelector<HTMLDetailsElement>(
-      `.workspace-view:not([hidden]) details[data-thread-id="${CSS.escape(reveal)}"]`,
+    const chat = document.querySelector(
+      `.workspace-view:not([hidden]) [data-chat-task="${CSS.escape(reveal.root)}"]`,
     );
-    if (!card) return;
-    // Open every card on the way, for a sub-thread nested in another sub-thread.
-    let item: HTMLDetailsElement | null = card;
-    while (item) {
-      item.open = true;
-      item = item.parentElement?.closest("details") ?? null;
-    }
-    card.scrollIntoView({ block: "nearest" });
-    card.querySelector("summary")?.focus();
+    chat?.dispatchEvent(new CustomEvent(openSubThreadEvent, { detail: reveal.id }));
   }, [reveal]);
 
   /** Every folder a workspace is in: its own, its terminals' current folders, and its
@@ -299,6 +302,96 @@ export function App() {
       void closeWorkspace(item.id).finally(() => emptying.current.delete(item.id));
     }
   }, [loaded, workspaces]);
+
+  // The command palette, opened with `command_palette` from any mode.
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const paletteRoot = useRef<() => PaletteLevel>(() => ({ kind: "list", title: "Commands", items: [] }));
+  const openPalette = useRef<() => void>(() => {});
+  openPalette.current = () => {
+    const context = paletteContext();
+    paletteRoot.current = () => ({
+      kind: "list",
+      title: "Commands",
+      items: builtinCommands(context),
+      more: () => userCommands(context),
+    });
+    setPaletteOpen(true);
+  };
+  useEffect(() => {
+    if (!loaded) return;
+    const keydown = (event: KeyboardEvent) => {
+      if (event.isComposing || !matchesShortcut(event, shortcuts.command_palette)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.repeat) return;
+      if (paletteOpenRef.current) setPaletteOpen(false);
+      else openPalette.current();
+    };
+    window.addEventListener("keydown", keydown, true);
+    return () => window.removeEventListener("keydown", keydown, true);
+  }, [loaded, shortcuts]);
+  const paletteOpenRef = useRef(paletteOpen);
+  paletteOpenRef.current = paletteOpen;
+
+  /** What the palette's commands act on: the workspace on screen and its focused pane. */
+  function paletteContext(): PaletteContext {
+    const paneId =
+      focusedPaneId() ??
+      document.querySelector<HTMLElement>(".workspace-view:not([hidden]) .pane-focused[data-pane-id]")?.dataset
+        .paneId;
+    const all = workspace ? panesOf(workspace.layout) : [];
+    const pane = all.find((item) => item.id === paneId) ?? all[0];
+    const tab = pane?.tabs.find((item) => item.id === pane.activeTab);
+    return {
+      shortcuts,
+      config,
+      configDir,
+      workspaces,
+      workspace,
+      pane,
+      tab,
+      tasks: state.tasks,
+      sidebarOpen,
+      async folder() {
+        if (tab?.widget === "chat") {
+          const path = state.tasks.find((task) => task.id === tab.taskId)?.worktreePath;
+          if (path) return path;
+        }
+        if (tab?.widget === "terminal" && !tab.file) {
+          const session = terminalTabs.sessionOf(tab.id);
+          const live = session ? await api.terminalState(session).catch(() => null) : null;
+          if (live?.cwd ?? tab.cwd) return (live?.cwd ?? tab.cwd)!;
+        }
+        return workspace?.folder ?? (desktop ? await homeDir() : "~");
+      },
+      layout: () => layoutReport(latest.current, pane?.id, state.tasks),
+      selectWorkspace: (id) => {
+        spaces.select(id);
+        const item = workspaces.find((space) => space.id === id);
+        const shown = item && panesOf(item.layout)[0]?.activeTab;
+        if (item && shown) show(item.id, shown);
+      },
+      createWorkspace(folder, tab) {
+        const added = spaces.create(folder);
+        if (tab) {
+          spaces.setLayout(added.id, leaf(tab));
+          show(added.id, tab.id);
+        }
+      },
+      renameWorkspace: spaces.rename,
+      closeWorkspace: (id) => void closeWorkspace(id),
+      toggleSidebar,
+      selectThread,
+      update,
+      applyActions(actions) {
+        const applied = applyNow({ id: crypto.randomUUID(), taskId: "", actions }, true);
+        for (const result of applied.results) if (!result.ok) toast(result.summary, "error");
+        for (const { tabId, text } of applied.typing) {
+          void typeInto(tabId, text).then((failure) => failure && toast(`type: ${failure}.`, "error"));
+        }
+      },
+    };
+  }
 
   /** A workspace with a terminal in the home folder. */
   async function newWorkspace() {
@@ -361,7 +454,7 @@ export function App() {
       root = parent;
     }
     openChat(root.id, {});
-    setReveal(target.parentId ? target.id : null);
+    setReveal(target.parentId ? { root: root.id, id: target.id } : null);
   }
 
   /** Shows a page in a browser tab: in place of the app terminal `ht2 browse` ran in, else
@@ -532,6 +625,7 @@ export function App() {
         </AllTasks.Provider>
       </div>
       <StatusBar mode={navMode} workspace={workspace} />
+      <CommandPalette open={paletteOpen} root={paletteRoot.current} onClose={() => setPaletteOpen(false)} />
       {loaded && <Heff />}
       <Notifications corner={config?.notifications ?? "bottom-right"} />
     </div>

@@ -34,11 +34,133 @@ fn config_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
         .join("heffatron2000"))
 }
 
+/// The last config that ran without errors, kept alive so its palette commands can run.
+#[derive(Default)]
+struct UserPalette(Mutex<Option<config::Session>>);
+
+/// Runs init.lua, keeps its palette commands and applies its settings. A failing run keeps
+/// the last working config and its commands.
+fn reload(app: &AppHandle, dir: &std::path::Path) -> config::Loaded {
+    let (loaded, session) = config::read_session(dir);
+    if let Some(session) = session {
+        *app.state::<UserPalette>().0.lock().unwrap() = Some(session);
+    }
+    if let Some(config) = &loaded.config {
+        app.state::<Arc<Service>>().apply_config(config);
+    }
+    loaded
+}
+
 // Commands marked async run off the window's thread: the others run on it, so one
 // that reads the store or runs Git would freeze the window until it finished.
 #[tauri::command(async)]
 fn load_config(app: AppHandle) -> Result<config::Loaded, String> {
-    Ok(config::read(&config_dir(&app)?))
+    Ok(reload(&app, &config_dir(&app)?))
+}
+
+/// Reruns init.lua now, as saving a file in the config folder does.
+#[tauri::command(async)]
+fn reload_config(app: AppHandle) -> Result<(), String> {
+    let loaded = reload(&app, &config_dir(&app)?);
+    app.emit("margin://config", loaded).map_err(|e| e.to_string())
+}
+
+/// The palette commands init.lua added: the top level, or the children of `parent`.
+#[tauri::command(async)]
+fn palette_commands(
+    palette: State<'_, UserPalette>,
+    parent: Option<u64>,
+    layout: Option<serde_json::Value>,
+) -> Result<Vec<config::UserCommand>, String> {
+    match palette.0.lock().unwrap().as_ref() {
+        Some(session) => session.commands(parent, layout),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// Runs a palette command from init.lua and returns the window changes it asked for,
+/// checked as app actions are, with folders relative to `folder`.
+#[tauri::command(async)]
+fn palette_run(
+    palette: State<'_, UserPalette>,
+    service: State<'_, Arc<Service>>,
+    id: u64,
+    layout: Option<serde_json::Value>,
+    folder: Option<String>,
+) -> Result<Vec<margin_core::app_actions::Numbered>, String> {
+    let actions = match palette.0.lock().unwrap().as_ref() {
+        Some(session) => session.run(id, layout)?,
+        None => return Err("The config has no palette commands.".into()),
+    };
+    let root = folder
+        .map(|folder| margin_core::paths::expand(&folder, std::path::Path::new("/")))
+        .or_else(margin_core::paths::home)
+        .unwrap_or_default();
+    let tasks = service.state()?.tasks;
+    let (accepted, rejected) = margin_core::app_actions::check_in(actions, &root, &tasks);
+    if !rejected.is_empty() {
+        let reasons: Vec<String> = rejected
+            .into_iter()
+            .map(|(index, reason)| format!("change {}: {reason}", index + 1))
+            .collect();
+        return Err(reasons.join(" "));
+    }
+    Ok(accepted)
+}
+
+/// What a partly typed path could become, for the palette's folder and file pickers.
+#[tauri::command(async)]
+fn complete_path(input: String, base: Option<String>, files: bool) -> margin_core::paths::Completion {
+    let home = margin_core::paths::home().unwrap_or_default();
+    let base = base
+        .filter(|base| !base.is_empty())
+        .map(|base| margin_core::paths::expand(&base, &home))
+        .filter(|base| base.is_dir())
+        .unwrap_or(home);
+    margin_core::paths::complete(&input, &base, files)
+}
+
+#[tauri::command(async)]
+fn config_themes(app: AppHandle) -> Result<config::Themes, String> {
+    Ok(config::themes(&config_dir(&app)?))
+}
+#[tauri::command(async)]
+fn set_config_theme(app: AppHandle, name: String) -> Result<(), String> {
+    config::set_theme(&config_dir(&app)?, &name)
+}
+#[tauri::command(async)]
+fn set_config_value(
+    app: AppHandle,
+    key: String,
+    value: Option<serde_json::Value>,
+) -> Result<(), String> {
+    let setting = config::Setting::parse(&key, value.as_ref())?;
+    config::set(&config_dir(&app)?, &setting)
+}
+/// Shows a folder in Finder, Explorer or the file manager.
+#[tauri::command]
+fn reveal_folder(path: String) -> Result<(), String> {
+    let path = std::path::PathBuf::from(path);
+    if !path.is_dir() {
+        return Err(format!("{} is not a folder.", path.display()));
+    }
+    sidebar::reveal(&path)
+}
+/// A new chat in `folder` with agent `harness`, as `ht2` starts one from a terminal.
+#[tauri::command(async)]
+fn new_chat(
+    service: State<'_, Arc<Service>>,
+    folder: String,
+    harness: Option<String>,
+) -> Result<Task, String> {
+    let path = std::path::Path::new(&folder);
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| folder.clone());
+    service
+        .create_in_folder(path, &format!("Chat in {name}"), None, harness.as_deref(), None, false)
+        .map(Task::without_history)
 }
 
 #[tauri::command(async)]
@@ -542,13 +664,12 @@ fn main() {
                     Update::Heff(task) => handle.emit("margin://heff", task),
                 };
             })?;
+            app.manage(service.clone());
+            app.manage(UserPalette::default());
             if let Ok(dir) = config_dir(app.handle()) {
                 service.set_config_dir(dir.clone());
                 let _ = config::ensure(&dir, &service.legacy_config_lines().unwrap_or_default());
-                if let Some(loaded) = config::read(&dir).config {
-                    service.apply_config(&loaded);
-                }
-                let service = service.clone();
+                reload(app.handle(), &dir);
                 // Rerun init.lua whenever a file in the folder is added, removed or saved.
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
@@ -558,10 +679,7 @@ fn main() {
                         let current = config::fingerprint(&dir);
                         if current != last {
                             last = current;
-                            let loaded = config::read(&dir);
-                            if let Some(config) = &loaded.config {
-                                service.apply_config(config);
-                            }
+                            let loaded = reload(&handle, &dir);
                             let _ = handle.emit("margin://config", loaded);
                         }
                     }
@@ -584,7 +702,6 @@ fn main() {
                     }
                 }).await;
             });
-            app.manage(service);
             let handle = app.handle().clone();
             let terminals = Terminals::new(move |event| { let _ = handle.emit("margin://terminal", event); });
             let data_dir = app.path().app_data_dir()?;
@@ -592,7 +709,7 @@ fn main() {
             app.manage(terminals);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, load_config, set_task_archived, rename_task, reveal_worktree, open_worktree_terminal, project_icons, pick_project_icon, reset_project_icon, thread_details, list_harnesses, list_models, pick_project, create_task, list_project_branches, send_message, steer_message, provide_secrets, set_task_model, capture_diff, interrupt, approve, refresh_task, list_files, list_branches, compare_branch, add_inline_terminal, save_terminal_transcript, open_terminal, write_terminal, resize_terminal, terminal_state, remove_clean_worktrees, close_terminal, take_cli_requests, report_layout, app_actions_done, heff_state, send_heff, clear_heff, browser::browser_open, browser::browser_place, browser::browser_navigate, browser::browser_history, browser::browser_focus, browser::browser_close, browser::open_external, update::check_for_update, update::install_update])
+        .invoke_handler(tauri::generate_handler![get_state, load_config, reload_config, palette_commands, palette_run, complete_path, config_themes, set_config_theme, set_config_value, reveal_folder, new_chat, set_task_archived, rename_task, reveal_worktree, open_worktree_terminal, project_icons, pick_project_icon, reset_project_icon, thread_details, list_harnesses, list_models, pick_project, create_task, list_project_branches, send_message, steer_message, provide_secrets, set_task_model, capture_diff, interrupt, approve, refresh_task, list_files, list_branches, compare_branch, add_inline_terminal, save_terminal_transcript, open_terminal, write_terminal, resize_terminal, terminal_state, remove_clean_worktrees, close_terminal, take_cli_requests, report_layout, app_actions_done, heff_state, send_heff, clear_heff, browser::browser_open, browser::browser_place, browser::browser_navigate, browser::browser_history, browser::browser_focus, browser::browser_close, browser::open_external, update::check_for_update, update::install_update])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let service = window.state::<Arc<Service>>();

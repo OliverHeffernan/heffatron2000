@@ -15,6 +15,10 @@
 --   heffatron.heff = { agent = "claude", model = "name" }  Heff's own agent and model
 --   heffatron.notifications = "bottom-right" corner for notifications (or top-left, ...)
 --   heffatron.config_dir                     this folder
+--   heffatron.palette.add({ title, description, run | children })
+--                                            a command palette command
+--   heffatron.app.split({ edge = "right" })  inside run: change the window, like
+--                                            app actions (see CONFIG.md)
 --   require("themes.dark") / dofile("x.lua") load other files from this folder
 --
 -- Unknown names and invalid values are errors reported with their file and line;
@@ -31,7 +35,7 @@
 --   split_left split_down split_up split_right previous_tab next_tab chat_down
 --   chat_up chat_half_down chat_half_up chat_top chat_bottom chat_search
 --   chat_search_backward chat_next_match chat_previous_match prompt_send
---   terminal_back
+--   terminal_back command_palette
 -- Keys: modifiers ctrl, shift, alt, meta (cmd) joined with +, then a letter,
 --   digit, symbol, space, enter, escape, tab, up, down, left or right. Separate
 --   keys with spaces for a sequence, such as "g g".
@@ -47,3 +51,10 @@ require("themes.dark")
 
 -- heffatron.sidebar = "right"
 -- heffatron.font_scale = 1.2
+
+-- Command palette (cmd+shift+p). Your own commands:
+-- heffatron.palette.add({ title = "Projects", children = {
+--   { title = "heffatron", run = function()
+--     heffatron.app.split({ edge = "right", open = { terminal = { cwd = "~/code" } } })
+--   end },
+-- } })

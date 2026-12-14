@@ -214,9 +214,11 @@ async fn heff_is_one_conversation_kept_apart_from_the_threads_and_across_restart
         assert_eq!(ids, vec![thread.id.clone()]);
         // Its saves go to the window as Heff's own update, never as a thread's.
         heff_acts(&service, json!([{"action": "focus", "pane": "active"}])).await;
-        let sent = sent.lock().unwrap();
-        assert!(sent.iter().any(|(kind, body)| *kind == "heff" && body["id"] == HEFF_ID));
-        assert!(!sent.iter().any(|(kind, body)| *kind == "task" && body["id"] == HEFF_ID));
+        {
+            let sent = sent.lock().unwrap();
+            assert!(sent.iter().any(|(kind, body)| *kind == "heff" && body["id"] == HEFF_ID));
+            assert!(!sent.iter().any(|(kind, body)| *kind == "task" && body["id"] == HEFF_ID));
+        }
         service.shutdown().await;
     }
     // A restart keeps the conversation and its agent session.
@@ -334,9 +336,9 @@ fn last_turn_context(root: &Path) -> Value {
         .unwrap()
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
-        .filter(|request| request["method"] == "turn/start")
-        .filter(|request| request.to_string().contains("You are Heff"))
-        .last()
+        .rfind(|request| {
+            request["method"] == "turn/start" && request.to_string().contains("You are Heff")
+        })
         .unwrap()["params"]["input"][0]["text"]
         .as_str()
         .unwrap()

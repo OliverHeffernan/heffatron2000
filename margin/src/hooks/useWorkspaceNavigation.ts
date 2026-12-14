@@ -25,7 +25,7 @@ export function useWorkspaceNavigation(options: WorkspaceNavigation) {
   useEffect(() => {
     if (!shortcuts || !enabled || mode !== "workspaces") return;
     const keydown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || document.querySelector("dialog[open]")) {
+      if (event.defaultPrevented || event.isComposing || document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) {
         return;
       }
       const target = event.target instanceof Element ? event.target : null;

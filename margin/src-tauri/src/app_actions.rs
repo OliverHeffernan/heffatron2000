@@ -283,6 +283,32 @@ pub fn check(
     task: &Task,
     tasks: &[Task],
 ) -> (Vec<Numbered>, Vec<(usize, String)>) {
+    // Heff has no project: its relative paths start from the home folder.
+    let root = match crate::paths::home().filter(|_| task.is_heff()) {
+        Some(home) => home,
+        None => PathBuf::from(&task.worktree_path),
+    };
+    check_with(actions, &root, tasks, Some(task))
+}
+
+/// Like [`check`], for actions whose folders and files are relative to `root`, such as
+/// the palette's commands, relative to the workspace on screen.
+pub fn check_in(
+    actions: Vec<AppAction>,
+    root: &Path,
+    tasks: &[Task],
+) -> (Vec<Numbered>, Vec<(usize, String)>) {
+    check_with(actions, root, tasks, None)
+}
+
+/// `task` is the thread whose turn asked, if a thread did; Heff's rules depend on it.
+fn check_with(
+    actions: Vec<AppAction>,
+    root: &Path,
+    tasks: &[Task],
+    task: Option<&Task>,
+) -> (Vec<Numbered>, Vec<(usize, String)>) {
+    let heff = task.is_some_and(Task::is_heff);
     let mut accepted = Vec::new();
     let mut rejected = Vec::new();
     let mut labels: HashSet<String> = HashSet::new();
@@ -314,7 +340,7 @@ pub fn check(
                 ));
             }
             heff_rules(&action, task, &terminal_labels)?;
-            resolve(action, task, tasks, &thread_labels)
+            resolve(action, root, tasks, &thread_labels, heff)
         })();
         match result {
             Ok(action) => {
@@ -340,23 +366,24 @@ pub fn check(
 /// the terminals it opened itself, never in the user's own.
 fn heff_rules(
     action: &AppAction,
-    task: &Task,
+    task: Option<&Task>,
     terminal_labels: &HashSet<String>,
 ) -> Result<(), String> {
+    let heff = task.filter(|task| task.is_heff());
     match action {
-        AppAction::ClearHeffContext {} if !task.is_heff() => {
+        AppAction::ClearHeffContext {} if heff.is_none() => {
             Err("only Heff can clear its own context.".into())
         }
-        AppAction::NewThread { .. } if !task.is_heff() => {
+        AppAction::NewThread { .. } if heff.is_none() => {
             Err("only Heff can make threads with new_thread; use a sub-threads block.".into())
         }
-        AppAction::Type { run: true, .. } if !task.is_heff() => Err(
+        AppAction::Type { run: true, .. } if heff.is_none() => Err(
             "only Heff can run commands; type leaves the command for the user to run.".into(),
         ),
-        AppAction::Type { tab, .. } if task.is_heff() => {
+        AppAction::Type { tab, .. } if heff.is_some() => {
             let owned = match tab.strip_prefix('@') {
                 Some(label) => terminal_labels.contains(label),
-                None => task.owned_terminals.iter().any(|id| id == tab),
+                None => heff.is_some_and(|heff| heff.owned_terminals.iter().any(|id| id == tab)),
             };
             if owned {
                 Ok(())
@@ -387,33 +414,14 @@ fn check_reference(reference: &str, labels: &HashSet<String>) -> Result<(), Stri
     }
 }
 
-/// The folder relative paths start from: the thread's working directory, or for Heff,
-/// which has no project, the user's home folder.
-fn base(task: &Task) -> PathBuf {
-    if task.is_heff() {
-        if let Some(home) = home() {
-            return home;
-        }
-    }
-    PathBuf::from(&task.worktree_path)
-}
-
-fn home() -> Option<PathBuf> {
-    ["HOME", "USERPROFILE"]
-        .iter()
-        .filter_map(std::env::var_os)
-        .map(PathBuf::from)
-        .find(|path| path.is_dir())
-}
-
 fn resolve(
     action: AppAction,
-    task: &Task,
+    root: &Path,
     tasks: &[Task],
     threads: &HashSet<String>,
+    heff: bool,
 ) -> Result<AppAction, String> {
-    let root = &base(task);
-    let resolve_open = |open: Open| resolve_open(open, task, tasks, threads);
+    let resolve_open = |open: Open| resolve_open(open, root, tasks, threads, heff);
     Ok(match action {
         AppAction::NewWorkspace {
             folder,
@@ -556,10 +564,11 @@ fn check_name(name: &str) -> Result<String, String> {
     Ok(name.into())
 }
 
-/// An existing folder, relative to the thread's working directory, as a plain path.
+/// An existing folder, relative to the thread's working directory or under the home
+/// folder for `~/`, as a plain path.
 fn folder_in(root: &Path, folder: Option<&str>) -> Result<String, String> {
     let path = match folder {
-        Some(folder) => root.join(folder),
+        Some(folder) => crate::paths::expand(folder, root),
         None => root.to_path_buf(),
     };
     let full = fs::canonicalize(&path)
@@ -577,11 +586,11 @@ fn plain(path: PathBuf) -> String {
 
 fn resolve_open(
     open: Open,
-    task: &Task,
+    root: &Path,
     tasks: &[Task],
     threads: &HashSet<String>,
+    heff: bool,
 ) -> Result<Open, String> {
-    let root = &base(task);
     Ok(match open {
         Open::Terminal { cwd } => Open::Terminal {
             cwd: Some(folder_in(root, cwd.as_deref())?),
@@ -596,9 +605,9 @@ fn resolve_open(
             if line == Some(0) {
                 return Err("line numbers start at 1.".into());
             }
-            if task.is_heff() {
+            if heff {
                 // Heff opens any file, by its full path, in a terminal in its folder.
-                let full = fs::canonicalize(root.join(&path))
+                let full = fs::canonicalize(crate::paths::expand(&path, root))
                     .ok()
                     .filter(|full| full.is_file())
                     .ok_or_else(|| format!("{path} is not a file."))?;

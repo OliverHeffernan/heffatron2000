@@ -19,6 +19,7 @@ export type ShortcutName =
   | "next_tab"
   | "prompt_send"
   | "terminal_back"
+  | "command_palette"
   | "heff"
   | ChatMotion;
 /** CHAT-mode motions, in the order they are matched. */
@@ -58,6 +59,7 @@ export const defaultShortcuts: ShortcutMap = {
   next_tab: "o",
   prompt_send: "enter",
   terminal_back: "shift+escape",
+  command_palette: "cmd+shift+p",
   heff: "cmd+;",
   chat_down: "j",
   chat_up: "k",
@@ -109,4 +111,33 @@ export function matchesSequence(
   const steps = shortcut.trim().split(/\s+/);
   if (typed >= steps.length || !matchesShortcut(event, steps[typed])) return null;
   return typed + 1 === steps.length ? "done" : "more";
+}
+
+const mac = typeof navigator !== "undefined" && /mac/i.test(navigator.platform);
+const symbols: Record<string, string> = mac
+  ? { ctrl: "⌃", control: "⌃", shift: "⇧", alt: "⌥", meta: "⌘", cmd: "⌘" }
+  : { ctrl: "Ctrl+", control: "Ctrl+", shift: "Shift+", alt: "Alt+", meta: "Win+", cmd: "Win+" };
+const keyNames: Record<string, string> = {
+  space: "Space",
+  enter: "↵",
+  escape: "Esc",
+  esc: "Esc",
+  tab: "⇥",
+  up: "↑",
+  down: "↓",
+  left: "←",
+  right: "→",
+};
+
+/** A shortcut as shown beside a command, such as ⌘⇧P, or G G for a sequence. */
+export function formatShortcut(shortcut: string): string {
+  return shortcut
+    .trim()
+    .split(/\s+/)
+    .map((step) => {
+      const parts = step.toLowerCase().split("+");
+      const key = parts.pop() ?? "";
+      return parts.map((part) => symbols[part] ?? part).join("") + (keyNames[key] ?? key.toUpperCase());
+    })
+    .join(" ");
 }

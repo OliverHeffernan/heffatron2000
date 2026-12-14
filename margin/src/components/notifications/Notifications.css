@@ -31,6 +31,7 @@
   align-items: center;
   gap: 7px;
 }
+.notification.info header svg { color: var(--green); }
 .notification.warning header svg { color: var(--warning); }
 .notification.error header svg { color: var(--red); }
 .notification h3 {
@@ -38,7 +39,11 @@
   margin: 0;
   font-size: 1em;
   font-weight: 600;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
+/* Brief notices, such as the palette's, carry only a title. */
+.notification:not(:has(p, pre, .notification-actions)) h3 { font-weight: 500; }
 .notification-close { margin: -4px -4px -4px 0; }
 .notification p {
   margin: 6px 0 0;
