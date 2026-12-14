@@ -142,7 +142,7 @@ export function WorkspaceView(props: WorkspaceViewProps) {
           document
             .getElementById(`widget-${tabId}`)
             ?.querySelector<HTMLElement>(".composer textarea, .messages, [tabindex]")
-            ?.focus(),
+            ?.focus({ preventScroll: true }),
         ),
       );
     return {
