@@ -10,7 +10,18 @@ import {
 import { MessageSquareOff } from "lucide-react";
 import { api } from "../../lib/api";
 import { working } from "../../lib/format";
-import { findTab, panesOf, replaceTab, terminalTab, type Layout, type WidgetTab } from "../../lib/layout";
+import {
+  addTab,
+  chatTab,
+  findTab,
+  panesOf,
+  replaceTab,
+  selectTab,
+  splitPane,
+  terminalTab,
+  type Layout,
+  type WidgetTab,
+} from "../../lib/layout";
 import type { TabMark, TabStatus } from "../../lib/tabStatus";
 import { rememberShell, shellName } from "../../lib/shellName";
 import { terminalTabs } from "../../lib/terminalTabs";
@@ -19,7 +30,7 @@ import type { Task } from "../../lib/types";
 import type { Workspace } from "../../lib/workspaces";
 import { ArchivedNotice } from "../app/ArchivedNotice";
 import { PaneLayout } from "../panes/PaneLayout";
-import { ChatWidget } from "./ChatWidget";
+import { ChatWidget, type OpenThread } from "./ChatWidget";
 
 const TerminalPane = lazy(() => import("../widgets/TerminalPane"));
 const BrowserPane = lazy(() => import("../widgets/BrowserPane"));
@@ -118,6 +129,43 @@ export function WorkspaceView(props: WorkspaceViewProps) {
       return terminalTab(state?.cwd ?? source.cwd);
     }
     return terminalTab(taskOf(source)?.worktreePath || undefined);
+  }
+
+  /** Places threads beside chat tab `fromTab`: a tab in its pane, a split to its right,
+   *  or a file in Neovim. A thread already open here is shown instead of opened again. */
+  function openThreadFrom(fromTab: string): OpenThread {
+    const focusTab = (tabId: string) =>
+      // After the panes render the tab.
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() =>
+          document
+            .getElementById(`widget-${tabId}`)
+            ?.querySelector<HTMLElement>(".composer textarea, .messages, [tabindex]")
+            ?.focus(),
+        ),
+      );
+    return {
+      place(taskId, where) {
+        const open = panesOf(workspace.layout)
+          .flatMap((pane) => pane.tabs)
+          .find((tab) => tab.widget === "chat" && tab.taskId === taskId);
+        const item = open ?? chatTab(taskId);
+        setLayout((current) => {
+          if (open) return selectTab(current, open.id);
+          const pane = findTab(current, fromTab)?.pane;
+          if (!pane) return addTab(current, item);
+          return where === "split"
+            ? splitPane(current, pane.id, "right", undefined, item)
+            : addTab(current, item, pane.id);
+        });
+        focusTab(item.id);
+      },
+      file(taskId, reference) {
+        const item: WidgetTab = { ...terminalTab(), file: { ...reference }, taskId };
+        setLayout((current) => addTab(current, item, findTab(current, fromTab)?.pane.id));
+        focusTab(item.id);
+      },
+    };
   }
 
   function label(item: WidgetTab) {
@@ -224,6 +272,7 @@ export function WorkspaceView(props: WorkspaceViewProps) {
                   update={update}
                   openReference={openFile}
                   shortcuts={shortcuts}
+                  openThread={openThreadFrom(item.id)}
                 />
               </div>
             );

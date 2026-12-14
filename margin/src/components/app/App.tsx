@@ -36,6 +36,7 @@ import { DemoTools } from "../sidebar/DemoTools";
 import { Sidebar, type SidebarState } from "../sidebar/Sidebar";
 import { UpdateNotice } from "../sidebar/UpdateNotice";
 import { WorkspaceList } from "../sidebar/WorkspaceList";
+import { openSubThreadEvent } from "../workspace/ChatWidget";
 import { WorkspaceView } from "../workspace/WorkspaceView";
 import { ConfigError } from "./ConfigError";
 import { ErrorBanner } from "./ErrorBanner";
@@ -100,8 +101,8 @@ export function App() {
     }
   });
   const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(null);
-  // A sub-thread to reveal in its parent's chat once that chat is showing.
-  const [reveal, setReveal] = useState<string | null>(null);
+  // A sub-thread to open over its top-level thread's chat once that chat is showing.
+  const [reveal, setReveal] = useState<{ root: string; id: string } | null>(null);
   const sidebarRight = config?.sidebar === "right";
 
   useWorkspaceNavigation({
@@ -228,18 +229,10 @@ export function App() {
   useEffect(() => {
     if (!reveal) return;
     setReveal(null);
-    const card = document.querySelector<HTMLDetailsElement>(
-      `.workspace-view:not([hidden]) details[data-thread-id="${CSS.escape(reveal)}"]`,
+    const chat = document.querySelector(
+      `.workspace-view:not([hidden]) [data-chat-task="${CSS.escape(reveal.root)}"]`,
     );
-    if (!card) return;
-    // Open every card on the way, for a sub-thread nested in another sub-thread.
-    let item: HTMLDetailsElement | null = card;
-    while (item) {
-      item.open = true;
-      item = item.parentElement?.closest("details") ?? null;
-    }
-    card.scrollIntoView({ block: "nearest" });
-    card.querySelector("summary")?.focus();
+    chat?.dispatchEvent(new CustomEvent(openSubThreadEvent, { detail: reveal.id }));
   }, [reveal]);
 
   /** Every folder a workspace is in: its own, its terminals' current folders, and its
@@ -351,7 +344,7 @@ export function App() {
       root = parent;
     }
     openChat(root.id, {});
-    setReveal(target.parentId ? target.id : null);
+    setReveal(target.parentId ? { root: root.id, id: target.id } : null);
   }
 
   /** Shows a page in a browser tab: in place of the app terminal `ht2 browse` ran in, else

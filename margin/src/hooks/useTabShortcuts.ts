@@ -30,6 +30,8 @@ export function useTabShortcuts(options: TabShortcuts) {
       event.preventDefault();
       event.stopPropagation();
       if (event.repeat) return;
+      // Not from a modal over a pane, whose pane it would change underneath it.
+      if (event.target instanceof Element && event.target.closest(".pane-modal")) return;
       if (key === "t") {
         void addTerminal(focused);
         return;
