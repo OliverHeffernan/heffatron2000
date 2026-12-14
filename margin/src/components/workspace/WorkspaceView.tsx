@@ -9,7 +9,7 @@ import {
 } from "react";
 import { MessageSquareOff } from "lucide-react";
 import { api } from "../../lib/api";
-import { working } from "../../lib/format";
+import { needsYou, working } from "../../lib/format";
 import {
   addTab,
   chatTab,
@@ -109,7 +109,8 @@ export function WorkspaceView(props: WorkspaceViewProps) {
   function status(item: WidgetTab): TabStatus | undefined {
     if (item.widget === "chat") {
       const task = taskOf(item);
-      if (task && (task.status === "needsApproval" || task.approvals.length)) return "attention";
+      // Errors show as "failed" through marks; a question or an approval needs you.
+      if (task && task.status !== "error" && needsYou(task)) return "attention";
       if (task && working(task)) return "working";
       return marks[item.id];
     }

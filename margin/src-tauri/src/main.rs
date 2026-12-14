@@ -723,7 +723,7 @@ fn main() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let service = window.state::<Arc<Service>>();
-                let active = service.state().map(|s| s.tasks.iter().any(|t| ["running", "needsApproval"].contains(&t.status.as_str()))).unwrap_or(false);
+                let active = service.state().map(|s| s.tasks.iter().any(|t| ["running", "asking", "needsApproval"].contains(&t.status.as_str()))).unwrap_or(false);
                 if active && rfd::MessageDialog::new().set_title("Stop active tasks and quit?").set_description("Quitting stops the agent CLI processes. Local changes and conversations are kept, but active turns are not automatically replayed.").set_buttons(rfd::MessageButtons::YesNo).show() != rfd::MessageDialogResult::Yes { api.prevent_close(); }
             }
         })

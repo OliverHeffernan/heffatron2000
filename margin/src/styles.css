@@ -264,6 +264,7 @@ summary::marker {
   border: 0;
 }
 .warning-text,
+.asking,
 .needsApproval {
   color: var(--warning);
 }
@@ -401,10 +402,10 @@ summary::marker {
   flex-shrink: 0;
 }
 .running .status-dot,
-.asking .status-dot,
 .activity-dot {
   background: var(--accent);
 }
+.asking .status-dot,
 .needsApproval .status-dot {
   background: var(--warning);
 }
@@ -446,6 +447,7 @@ main {
   gap: 7px;
   color: var(--muted);
 }
+.status.asking,
 .status.needsApproval {
   color: var(--warning);
 }

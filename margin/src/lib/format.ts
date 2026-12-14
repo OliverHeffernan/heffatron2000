@@ -3,7 +3,7 @@ import type { Task } from "./types";
 export const statusText: Record<Task["status"], string> = {
   idle: "Ready",
   running: "Working",
-  asking: "Answering question",
+  asking: "Waiting for your answer",
   needsApproval: "Approval needed",
   error: "Needs attention",
   interrupted: "Interrupted",
@@ -23,14 +23,30 @@ export function errorText(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Whether the agent is in the middle of a turn. */
-export function working(task: Task) {
+/** Whether the agent is in the middle of a turn, including one paused on a question to
+ *  the user: its CLI process is alive and the composer cannot start a new turn. Use this
+ *  for controls, not for counting threads as working. */
+export function inTurn(task: Task) {
   return ["running", "asking"].includes(task.status);
 }
 
-/** A turn is in progress, including one paused on a permission request. */
+/** A turn is in progress, including one paused on a question or a permission request. */
 export function interruptible(task: Task) {
-  return working(task) || task.status === "needsApproval";
+  return inTurn(task) || task.status === "needsApproval";
+}
+
+/** Whether the thread is working on its own, as status dots, badges and "N working" counts
+ *  show it. A thread waiting on the user, such as one that asked a question, is not. */
+export function working(task: Task) {
+  return task.status === "running" && !task.approvals.length;
+}
+
+/** Whether the thread is waiting on the user: it asked a question, wants an approval or
+ *  failed. Status dots, badges and "N need you" counts show these as needing you. */
+export function needsYou(task: Task) {
+  return (
+    ["asking", "needsApproval", "error"].includes(task.status) || task.approvals.length > 0
+  );
 }
 
 /** A short age for a timestamp, such as "now", "5m", "3h", "2d", "4w" or "1y". */

@@ -5,7 +5,7 @@ import { useStickToBottom } from "../../hooks/useStickToBottom";
 import { OpenSubThread } from "../../lib/allTasks";
 import { api } from "../../lib/api";
 import type { FileReference } from "../../lib/fileReferences";
-import { errorText, interruptible, working } from "../../lib/format";
+import { errorText, inTurn, interruptible } from "../../lib/format";
 import { useHarnessName } from "../../lib/harnesses";
 import type { ShortcutMap } from "../../lib/shortcuts";
 import { openSecretRequests } from "../../lib/secrets";
@@ -49,8 +49,8 @@ export function ChatWidget(props: ChatWidgetProps) {
   const attachments = useAttachments();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const secrets = task.archived || working(task) ? [] : openSecretRequests(task);
-  const busy = task.archived || working(task) || pending || task.approvals.length > 0;
+  const secrets = task.archived || inTurn(task) ? [] : openSecretRequests(task);
+  const busy = task.archived || inTurn(task) || pending || task.approvals.length > 0;
   /** While the agent works on a message, a new one steers that turn instead of waiting. */
   const steering = task.status === "running";
   /** /term opens a shell at once, even while the agent works or waits on an approval. */
@@ -140,7 +140,7 @@ export function ChatWidget(props: ChatWidgetProps) {
       >
         <div className="thread-info-layer">
           <div className="workspace-scroll" ref={follow.ref}>
-            {working(task) && (
+            {inTurn(task) && (
               <WorkspaceHeader task={task} agent={agent} />
             )}
             {(error || task.error) && (

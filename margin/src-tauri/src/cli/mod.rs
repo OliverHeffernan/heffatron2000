@@ -595,7 +595,7 @@ fn status_label(status: &str) -> &str {
     match status {
         "idle" => "Ready",
         "running" => "Working",
-        "asking" => "Answering question",
+        "asking" => "Waiting for your answer",
         "needsApproval" => "Approval needed",
         "error" => "Needs attention",
         "interrupted" => "Interrupted",

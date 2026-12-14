@@ -6,6 +6,7 @@
 .sub-thread-title { min-width: 0; overflow: hidden; color: var(--fg); text-overflow: ellipsis; white-space: nowrap; }
 .sub-thread-status { display: inline-flex; flex: none; align-items: center; gap: 4px; margin-left: auto; color: var(--faint); font-size: calc(12px * var(--font-scale)); }
 .sub-thread-status.idle { color: var(--green); }
+.sub-thread-status.asking,
 .sub-thread-status.needsApproval { color: var(--warning); }
 .sub-thread-status.error { color: var(--red); }
 .sub-thread-stop { width: 22px; height: 22px; min-height: 0; padding: 0; }
