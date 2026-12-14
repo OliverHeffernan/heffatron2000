@@ -1,7 +1,7 @@
 use margin_core::{
     app_actions::{self, AppAction, Edge, Open},
     config::{self, Session, Setting, UserCommand},
-    paths,
+    paths, terminal,
 };
 use serde_json::{json, Value};
 use std::{fs, path::Path};
@@ -120,9 +120,9 @@ fn palette_actions_are_checked_relative_to_the_workspace_and_home() {
         } => cwd.clone().unwrap(),
         other => panic!("{other:?}"),
     };
+    // The plain form, without the `\\?\` prefix fs::canonicalize adds on Windows.
     let canonical = |path: &Path| {
-        fs::canonicalize(path)
-            .unwrap()
+        terminal::plain_path(&fs::canonicalize(path).unwrap())
             .to_string_lossy()
             .into_owned()
     };
@@ -262,10 +262,12 @@ fn completion_lists_matching_folders_hides_dotfiles_and_expands_home() {
     let all = paths::complete_with("", &base, Some(&home), false);
     assert_eq!(names(&all), ["cobalt", "Code", "decoy", "Music"]);
     assert_eq!(all.prefix, "");
-    assert_eq!(
-        all.target.unwrap().path,
-        fs::canonicalize(&base).unwrap().to_string_lossy()
-    );
+    let canonical = |path: &Path| {
+        terminal::plain_path(&fs::canonicalize(path).unwrap())
+            .to_string_lossy()
+            .into_owned()
+    };
+    assert_eq!(all.target.unwrap().path, canonical(&base));
 
     // Names starting with the segment first, then names containing it, ignoring case.
     let co = paths::complete_with("co", &base, Some(&home), false);
@@ -296,12 +298,7 @@ fn completion_lists_matching_folders_hides_dotfiles_and_expands_home() {
     let target = paths::complete_with("~/projects/app", &base, Some(&home), false)
         .target
         .unwrap();
-    assert_eq!(
-        target.path,
-        fs::canonicalize(home.join("projects/app"))
-            .unwrap()
-            .to_string_lossy()
-    );
+    assert_eq!(target.path, canonical(&home.join("projects/app")));
 
     let absolute = format!("{}/Mu", base.display());
     assert_eq!(
@@ -417,4 +414,32 @@ fn switching_theme_and_settings_edits_only_their_lines_in_init_lua() {
         Setting::parse("font_scale", Some(&Value::Null)).unwrap(),
         Setting::FontScale(None)
     );
+}
+
+#[test]
+fn switching_theme_keeps_crlf_line_endings_in_init_lua() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    config::ensure(dir, "").unwrap();
+    fs::write(dir.join("themes/ocean.lua"), "heffatron.scheme = 'dark'").unwrap();
+    let crlf = "-- mine\r\nrequire(\"themes.dark\") -- theme\r\n-- heffatron.sidebar = \"right\"\r\nheffatron.font_scale = 1.2\r\n";
+    fs::write(dir.join("init.lua"), crlf).unwrap();
+    assert_eq!(config::themes(dir).active.as_deref(), Some("dark"));
+
+    config::set_theme(dir, "ocean").unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.join("init.lua")).unwrap(),
+        crlf.replace("themes.dark", "themes.ocean")
+    );
+    assert_eq!(config::themes(dir).active.as_deref(), Some("ocean"));
+
+    config::set(dir, &Setting::Sidebar("right".into())).unwrap();
+    config::set(dir, &Setting::FontScale(Some(1.5))).unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.join("init.lua")).unwrap(),
+        "-- mine\r\nrequire(\"themes.ocean\") -- theme\r\nheffatron.sidebar = \"right\"\r\nheffatron.font_scale = 1.5\r\n"
+    );
+    let loaded = config::load(dir).unwrap();
+    assert_eq!(loaded.sidebar, "right");
+    assert_eq!(loaded.font_scale, 1.5);
 }
