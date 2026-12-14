@@ -62,7 +62,8 @@ fn load_config(app: AppHandle) -> Result<config::Loaded, String> {
 #[tauri::command(async)]
 fn reload_config(app: AppHandle) -> Result<(), String> {
     let loaded = reload(&app, &config_dir(&app)?);
-    app.emit("margin://config", loaded).map_err(|e| e.to_string())
+    app.emit("margin://config", loaded)
+        .map_err(|e| e.to_string())
 }
 
 /// The palette commands init.lua added: the top level, or the children of `parent`.
@@ -110,7 +111,11 @@ fn palette_run(
 
 /// What a partly typed path could become, for the palette's folder and file pickers.
 #[tauri::command(async)]
-fn complete_path(input: String, base: Option<String>, files: bool) -> margin_core::paths::Completion {
+fn complete_path(
+    input: String,
+    base: Option<String>,
+    files: bool,
+) -> margin_core::paths::Completion {
     let home = margin_core::paths::home().unwrap_or_default();
     let base = base
         .filter(|base| !base.is_empty())
@@ -159,7 +164,14 @@ fn new_chat(
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| folder.clone());
     service
-        .create_in_folder(path, &format!("Chat in {name}"), None, harness.as_deref(), None, false)
+        .create_in_folder(
+            path,
+            &format!("Chat in {name}"),
+            None,
+            harness.as_deref(),
+            None,
+            false,
+        )
         .map(Task::without_history)
 }
 
@@ -244,9 +256,15 @@ async fn thread_details(
 /// The Git state and pull request of a thread's working directory, for its chat's info
 /// panel. `refresh_pr` looks the pull request up again instead of reusing the last minute's.
 #[tauri::command]
-async fn thread_info(path: String, refresh_pr: Option<bool>) -> Result<margin_core::thread_info::ThreadInfo, String> {
+async fn thread_info(
+    path: String,
+    refresh_pr: Option<bool>,
+) -> Result<margin_core::thread_info::ThreadInfo, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        margin_core::thread_info::thread_info(std::path::Path::new(&path), refresh_pr.unwrap_or(false))
+        margin_core::thread_info::thread_info(
+            std::path::Path::new(&path),
+            refresh_pr.unwrap_or(false),
+        )
     })
     .await
     .map_err(|e| e.to_string())

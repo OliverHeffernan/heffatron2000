@@ -8,7 +8,9 @@ use std::{fs, path::Path};
 
 fn session(dir: &Path, init: &str) -> Session {
     fs::write(dir.join("init.lua"), init).unwrap();
-    config::load_session(dir).map(|(_, session)| session).unwrap()
+    config::load_session(dir)
+        .map(|(_, session)| session)
+        .unwrap()
 }
 
 fn load_error(dir: &Path, init: &str) -> String {
@@ -17,7 +19,10 @@ fn load_error(dir: &Path, init: &str) -> String {
 }
 
 fn titles(commands: &[UserCommand]) -> Vec<&str> {
-    commands.iter().map(|command| command.title.as_str()).collect()
+    commands
+        .iter()
+        .map(|command| command.title.as_str())
+        .collect()
 }
 
 #[test]
@@ -115,7 +120,12 @@ fn palette_actions_are_checked_relative_to_the_workspace_and_home() {
         } => cwd.clone().unwrap(),
         other => panic!("{other:?}"),
     };
-    let canonical = |path: &Path| fs::canonicalize(path).unwrap().to_string_lossy().into_owned();
+    let canonical = |path: &Path| {
+        fs::canonicalize(path)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    };
     assert_eq!(cwd(0), canonical(&workspace.join("src")));
     assert_eq!(cwd(1), canonical(&paths::home().unwrap()));
     assert_eq!(rejected.len(), 1);
@@ -190,15 +200,24 @@ heffatron.palette.add({ title = "Fine", run = function() heffatron.app.close_tab
     };
     assert_eq!(run("Fail").unwrap_err(), "commands/mine.lua:2: no luck");
     let error = run("Bad split").unwrap_err();
-    assert!(error.starts_with("init.lua:2: heffatron.app.split: unknown variant \"middle\""), "{error}");
-    assert!(run("Bad field").unwrap_err().contains("init.lua:3: heffatron.app.focus: unknown field \"colour\""));
+    assert!(
+        error.starts_with("init.lua:2: heffatron.app.split: unknown variant \"middle\""),
+        "{error}"
+    );
+    assert!(run("Bad field")
+        .unwrap_err()
+        .contains("init.lua:3: heffatron.app.focus: unknown field \"colour\""));
     // A command that fails asks for no changes, not the ones before its error.
     assert_eq!(run("Half done").unwrap_err(), "init.lua:6: stopped");
     assert!(run("Forever").unwrap_err().contains("took too long"));
     // Each command gets a fresh budget.
     assert_eq!(run("Fine").unwrap().len(), 1);
-    assert!(list("Broken list").unwrap_err().contains("a palette command needs a title"));
-    assert!(list("Throwing list").unwrap_err().starts_with("init.lua:10: cannot list"));
+    assert!(list("Broken list")
+        .unwrap_err()
+        .contains("a palette command needs a title"));
+    assert!(list("Throwing list")
+        .unwrap_err()
+        .starts_with("init.lua:10: cannot list"));
     assert!(run("Broken list").unwrap_err().contains("nothing to run"));
 }
 
@@ -206,9 +225,15 @@ heffatron.palette.add({ title = "Fine", run = function() heffatron.app.close_tab
 fn a_reload_replaces_the_commands_and_a_failed_one_keeps_none() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path();
-    let first = session(dir, "heffatron.palette.add({ title = 'One', run = function() end })");
+    let first = session(
+        dir,
+        "heffatron.palette.add({ title = 'One', run = function() end })",
+    );
     assert_eq!(titles(&first.commands(None, None).unwrap()), ["One"]);
-    let second = session(dir, "heffatron.palette.add({ title = 'Two', run = function() end })");
+    let second = session(
+        dir,
+        "heffatron.palette.add({ title = 'Two', run = function() end })",
+    );
     assert_eq!(titles(&second.commands(None, None).unwrap()), ["Two"]);
     fs::write(dir.join("init.lua"), "heffatron.palette.add({})").unwrap();
     let (loaded, session) = config::read_session(dir);
@@ -227,26 +252,40 @@ fn completion_lists_matching_folders_hides_dotfiles_and_expands_home() {
     fs::create_dir_all(home.join("projects/app")).unwrap();
     fs::write(base.join("code.txt"), "").unwrap();
     let names = |completion: &paths::Completion| -> Vec<String> {
-        completion.entries.iter().map(|entry| entry.name.clone()).collect()
+        completion
+            .entries
+            .iter()
+            .map(|entry| entry.name.clone())
+            .collect()
     };
 
     let all = paths::complete_with("", &base, Some(&home), false);
     assert_eq!(names(&all), ["cobalt", "Code", "decoy", "Music"]);
     assert_eq!(all.prefix, "");
-    assert_eq!(all.target.unwrap().path, fs::canonicalize(&base).unwrap().to_string_lossy());
+    assert_eq!(
+        all.target.unwrap().path,
+        fs::canonicalize(&base).unwrap().to_string_lossy()
+    );
 
     // Names starting with the segment first, then names containing it, ignoring case.
     let co = paths::complete_with("co", &base, Some(&home), false);
     assert_eq!(names(&co), ["cobalt", "Code", "decoy"]);
     assert!(co.target.is_none());
-    assert_eq!(names(&paths::complete_with(".c", &base, Some(&home), false)), [".config"]);
+    assert_eq!(
+        names(&paths::complete_with(".c", &base, Some(&home), false)),
+        [".config"]
+    );
     // Files only when asked for.
     let files = paths::complete_with("code", &base, Some(&home), true);
     assert_eq!(names(&files), ["Code", "code.txt"]);
     assert!(!files.entries[1].dir);
-    let file = paths::complete_with("code.txt", &base, Some(&home), true).target.unwrap();
+    let file = paths::complete_with("code.txt", &base, Some(&home), true)
+        .target
+        .unwrap();
     assert!(!file.dir);
-    assert!(paths::complete_with("code.txt", &base, Some(&home), false).target.is_none());
+    assert!(paths::complete_with("code.txt", &base, Some(&home), false)
+        .target
+        .is_none());
 
     let tilde = paths::complete_with("~", &base, Some(&home), false);
     assert_eq!(tilde.prefix, "~/");
@@ -254,11 +293,21 @@ fn completion_lists_matching_folders_hides_dotfiles_and_expands_home() {
     let nested = paths::complete_with("~/projects/a", &base, Some(&home), false);
     assert_eq!(nested.prefix, "~/projects/");
     assert_eq!(names(&nested), ["app"]);
-    let target = paths::complete_with("~/projects/app", &base, Some(&home), false).target.unwrap();
-    assert_eq!(target.path, fs::canonicalize(home.join("projects/app")).unwrap().to_string_lossy());
+    let target = paths::complete_with("~/projects/app", &base, Some(&home), false)
+        .target
+        .unwrap();
+    assert_eq!(
+        target.path,
+        fs::canonicalize(home.join("projects/app"))
+            .unwrap()
+            .to_string_lossy()
+    );
 
     let absolute = format!("{}/Mu", base.display());
-    assert_eq!(names(&paths::complete_with(&absolute, &home, Some(&home), false)), ["Music"]);
+    assert_eq!(
+        names(&paths::complete_with(&absolute, &home, Some(&home), false)),
+        ["Music"]
+    );
     let relative = paths::complete_with("Code/../Mu", &base, Some(&home), false);
     assert_eq!(names(&relative), ["Music"]);
     let missing = paths::complete_with("nowhere/x", &base, Some(&home), false);
@@ -279,7 +328,13 @@ fn switching_theme_and_settings_edits_only_their_lines_in_init_lua() {
     let before = fs::read_to_string(dir.join("init.lua")).unwrap();
     config::set_theme(dir, "ocean").unwrap();
     let after = fs::read_to_string(dir.join("init.lua")).unwrap();
-    assert_eq!(after, before.replace("\nrequire(\"themes.dark\")\n", "\nrequire(\"themes.ocean\")\n"));
+    assert_eq!(
+        after,
+        before.replace(
+            "\nrequire(\"themes.dark\")\n",
+            "\nrequire(\"themes.ocean\")\n"
+        )
+    );
     assert_eq!(config::themes(dir).active.as_deref(), Some("ocean"));
     assert!(config::set_theme(dir, "../init").is_err());
 
@@ -292,13 +347,23 @@ fn switching_theme_and_settings_edits_only_their_lines_in_init_lua() {
     // Setting it again replaces that line.
     config::set(dir, &Setting::Sidebar("left".into())).unwrap();
     assert_eq!(config::load(dir).unwrap().sidebar, "left");
-    assert_eq!(fs::read_to_string(dir.join("init.lua")).unwrap().lines().count(), before.lines().count());
+    assert_eq!(
+        fs::read_to_string(dir.join("init.lua"))
+            .unwrap()
+            .lines()
+            .count(),
+        before.lines().count()
+    );
 
     config::set(dir, &Setting::FontScale(Some(1.3000001))).unwrap();
-    assert!(fs::read_to_string(dir.join("init.lua")).unwrap().contains("heffatron.font_scale = 1.3\n"));
+    assert!(fs::read_to_string(dir.join("init.lua"))
+        .unwrap()
+        .contains("heffatron.font_scale = 1.3\n"));
     assert_eq!(config::load(dir).unwrap().font_scale, 1.3);
     config::set(dir, &Setting::FontScale(None)).unwrap();
-    assert!(!fs::read_to_string(dir.join("init.lua")).unwrap().contains("\nheffatron.font_scale = "));
+    assert!(!fs::read_to_string(dir.join("init.lua"))
+        .unwrap()
+        .contains("\nheffatron.font_scale = "));
     assert_eq!(config::load(dir).unwrap().font_scale, 1.1);
 
     // A setting written before the theme would be overridden by it, so it moves after.
@@ -314,16 +379,26 @@ fn switching_theme_and_settings_edits_only_their_lines_in_init_lua() {
     );
     assert_eq!(config::load(dir).unwrap().scheme, "light");
     config::set(dir, &Setting::Scheme("dark".into())).unwrap();
-    assert!(fs::read_to_string(dir.join("init.lua")).unwrap().ends_with("heffatron.scheme = \"dark\"\r\n"));
+    assert!(fs::read_to_string(dir.join("init.lua"))
+        .unwrap()
+        .ends_with("heffatron.scheme = \"dark\"\r\n"));
     // An indented line after the theme keeps its indent and comment.
-    fs::write(dir.join("init.lua"), "require('themes.dark')\n  heffatron.sidebar = 'left' -- mine\n").unwrap();
+    fs::write(
+        dir.join("init.lua"),
+        "require('themes.dark')\n  heffatron.sidebar = 'left' -- mine\n",
+    )
+    .unwrap();
     config::set(dir, &Setting::Sidebar("right".into())).unwrap();
     assert_eq!(
         fs::read_to_string(dir.join("init.lua")).unwrap(),
         "require('themes.dark')\n  heffatron.sidebar = \"right\" -- mine\n"
     );
     // Without a theme line, one goes before the first line of code.
-    fs::write(dir.join("init.lua"), "-- top\nheffatron.colors.bg = '#000000'\n").unwrap();
+    fs::write(
+        dir.join("init.lua"),
+        "-- top\nheffatron.colors.bg = '#000000'\n",
+    )
+    .unwrap();
     config::set_theme(dir, "light").unwrap();
     assert_eq!(
         fs::read_to_string(dir.join("init.lua")).unwrap(),
@@ -338,5 +413,8 @@ fn switching_theme_and_settings_edits_only_their_lines_in_init_lua() {
     ] {
         assert!(Setting::parse(key, Some(&value)).is_err(), "{key}");
     }
-    assert_eq!(Setting::parse("font_scale", Some(&Value::Null)).unwrap(), Setting::FontScale(None));
+    assert_eq!(
+        Setting::parse("font_scale", Some(&Value::Null)).unwrap(),
+        Setting::FontScale(None)
+    );
 }

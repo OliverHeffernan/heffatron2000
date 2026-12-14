@@ -90,7 +90,10 @@ async fn a_turn_ending_on_a_question_waits_for_the_answer_in_a_new_turn() {
 
     // Answering it starts a new turn like a message to an idle thread.
     service
-        .start(&task.id, Action::Code("ANSWERED: use notes.txt".into(), vec![]))
+        .start(
+            &task.id,
+            Action::Code("ANSWERED: use notes.txt".into(), vec![]),
+        )
         .unwrap();
     assert_eq!(service.task(&task.id).unwrap().status, "running");
     let answered = wait_for(&service, &task.id, |task| task.status != "running").await;
@@ -127,5 +130,8 @@ async fn claude_code_ask_user_question_is_declined_and_the_thread_waits_on_the_u
         .find(|record| record["kind"] == "ask")
         .unwrap();
     assert_eq!(decision["behavior"], "deny");
-    assert!(decision["message"].as_str().unwrap().contains("final message"));
+    assert!(decision["message"]
+        .as_str()
+        .unwrap()
+        .contains("final message"));
 }

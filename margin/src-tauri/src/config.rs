@@ -541,7 +541,13 @@ impl Session {
             _ => return Err("That palette command has sub-commands and nothing to run.".into()),
         };
         self.call(layout, true, || run.call::<()>(()))?;
-        Ok(self.window.lock().unwrap().actions.take().unwrap_or_default())
+        Ok(self
+            .window
+            .lock()
+            .unwrap()
+            .actions
+            .take()
+            .unwrap_or_default())
     }
 
     fn spec(&self, id: u64) -> Result<Table, String> {
@@ -770,7 +776,12 @@ fn lua_to_json(value: &LuaValue, depth: usize) -> Result<Value, String> {
                 Value::Object(fields)
             }
         }
-        other => return Err(format!("a {} cannot be sent to the window", other.type_name())),
+        other => {
+            return Err(format!(
+                "a {} cannot be sent to the window",
+                other.type_name()
+            ))
+        }
     })
 }
 
@@ -881,10 +892,12 @@ pub fn themes(dir: &Path) -> Themes {
         })
         .collect();
     names.sort();
-    let active = fs::read_to_string(dir.join("init.lua")).ok().and_then(|text| {
-        text.lines()
-            .find_map(|line| theme_require(line).map(|range| line[range].to_string()))
-    });
+    let active = fs::read_to_string(dir.join("init.lua"))
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .find_map(|line| theme_require(line).map(|range| line[range].to_string()))
+        });
     Themes { names, active }
 }
 
@@ -909,7 +922,10 @@ fn theme_require(line: &str) -> Option<std::ops::Range<usize>> {
         position += 1;
         skip_space(&mut position);
     }
-    let quote = code[position..].chars().next().filter(|c| *c == '"' || *c == '\'')?;
+    let quote = code[position..]
+        .chars()
+        .next()
+        .filter(|c| *c == '"' || *c == '\'')?;
     let start = position + 1;
     let end = start + code[start..].find(quote)?;
     let name = code[start..end].strip_prefix("themes.")?;
@@ -997,7 +1013,10 @@ fn assigns(line: &str, key: &str) -> Option<bool> {
         Some(rest) => (true, rest.strip_prefix(' ').unwrap_or(rest)),
         None => (false, trimmed),
     };
-    let rest = code.strip_prefix("heffatron.")?.strip_prefix(key)?.trim_start();
+    let rest = code
+        .strip_prefix("heffatron.")?
+        .strip_prefix(key)?
+        .trim_start();
     (rest.starts_with('=') && !rest.starts_with("==")).then_some(commented)
 }
 

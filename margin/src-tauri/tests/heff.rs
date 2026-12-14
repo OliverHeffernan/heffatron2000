@@ -45,7 +45,10 @@ fn service(root: &Path) -> (Arc<Service>, Sent) {
         })
         .unwrap();
     // Known models, so turns do not ask the real CLIs for theirs.
-    service.remember_models("codex", vec![model("gpt-fast", true), model("gpt-deep", false)]);
+    service.remember_models(
+        "codex",
+        vec![model("gpt-fast", true), model("gpt-deep", false)],
+    );
     service.remember_models("claude", vec![model("opus", true), model("shared", false)]);
     (service, sent)
 }
@@ -129,26 +132,22 @@ fn config_sets_heffs_agent_and_the_notification_corner_and_reports_mistakes() {
     assert_eq!(defaults.notifications, "bottom-right");
     assert_eq!(defaults.keymap.get("heff"), None);
 
-    let set = run(
-        r#"
+    let set = run(r#"
         heffatron.heff = { agent = "claude", model = "opus" }
         heffatron.notifications = "top-left"
         heffatron.keymap.set("heff", "Cmd+J")
-        "#,
-    )
+        "#)
     .unwrap();
     assert_eq!(set.heff.agent.as_deref(), Some("claude"));
     assert_eq!(set.heff.model.as_deref(), Some("opus"));
     assert_eq!(set.notifications, "top-left");
     assert_eq!(set.keymap["heff"], "cmd+j");
     // Fields can be set one at a time, and read back.
-    let fields = run(
-        r#"
+    let fields = run(r#"
         heffatron.heff.model = "gpt-fast"
         assert(heffatron.heff.model == "gpt-fast")
         assert(heffatron.heff.agent == nil)
-        "#,
-    )
+        "#)
     .unwrap();
     assert_eq!(fields.heff.model.as_deref(), Some("gpt-fast"));
     assert_eq!(fields.heff.agent, None);
@@ -156,13 +155,34 @@ fn config_sets_heffs_agent_and_the_notification_corner_and_reports_mistakes() {
     assert!(run(r#"heffatron.keymap.set("heff", "cmd+;")"#).is_ok());
 
     for (lua, expected) in [
-        (r#"heffatron.heff = "claude""#, "init.lua:1: heffatron.heff must be a table"),
-        (r#"heffatron.heff = { agent = "gemini" }"#, "init.lua:1: heffatron.heff.agent must be an agent ID or nil"),
-        (r#"heffatron.heff = { colour = "red" }"#, "init.lua:1: unknown heffatron.heff field \"colour\""),
-        ("\nheffatron.heff.model = \"\"", "init.lua:2: heffatron.heff.model must be a model name or nil"),
-        (r#"heffatron.heff.effort = "high""#, "init.lua:1: unknown heffatron.heff field \"effort\""),
-        (r#"heffatron.notifications = "middle""#, "init.lua:1: heffatron.notifications must be \"bottom-right\""),
-        (r#"heffatron.keymap.set("heff", "cmd+not a key")"#, "init.lua:1: invalid key"),
+        (
+            r#"heffatron.heff = "claude""#,
+            "init.lua:1: heffatron.heff must be a table",
+        ),
+        (
+            r#"heffatron.heff = { agent = "gemini" }"#,
+            "init.lua:1: heffatron.heff.agent must be an agent ID or nil",
+        ),
+        (
+            r#"heffatron.heff = { colour = "red" }"#,
+            "init.lua:1: unknown heffatron.heff field \"colour\"",
+        ),
+        (
+            "\nheffatron.heff.model = \"\"",
+            "init.lua:2: heffatron.heff.model must be a model name or nil",
+        ),
+        (
+            r#"heffatron.heff.effort = "high""#,
+            "init.lua:1: unknown heffatron.heff field \"effort\"",
+        ),
+        (
+            r#"heffatron.notifications = "middle""#,
+            "init.lua:1: heffatron.notifications must be \"bottom-right\"",
+        ),
+        (
+            r#"heffatron.keymap.set("heff", "cmd+not a key")"#,
+            "init.lua:1: invalid key",
+        ),
     ] {
         let error = run(lua).unwrap_err();
         assert!(error.starts_with(expected), "{lua}: {error}");
@@ -186,12 +206,16 @@ fn heffs_agent_falls_back_to_the_defaults_for_new_threads() {
         ("claude".into(), Some("opus".into()))
     );
     assert_eq!(
-        apply(r#"heffatron.agent = "claude"; heffatron.model = "opus"; heffatron.heff = { model = "shared" }"#),
+        apply(
+            r#"heffatron.agent = "claude"; heffatron.model = "opus"; heffatron.heff = { model = "shared" }"#
+        ),
         ("claude".into(), Some("shared".into()))
     );
     // The default model belongs to the default agent, not to another one Heff uses.
     assert_eq!(
-        apply(r#"heffatron.agent = "claude"; heffatron.model = "opus"; heffatron.heff.agent = "codex""#),
+        apply(
+            r#"heffatron.agent = "claude"; heffatron.model = "opus"; heffatron.heff.agent = "codex""#
+        ),
         ("codex".into(), None)
     );
     assert_eq!(
@@ -210,21 +234,34 @@ async fn heff_is_one_conversation_kept_apart_from_the_threads_and_across_restart
         assert_eq!(heff.id, HEFF_ID);
         assert_eq!(service.heff().unwrap().created_at, heff.created_at);
         // Never listed with the threads, so no thread list, sidebar or agent context shows it.
-        let ids: Vec<String> = service.state().unwrap().tasks.into_iter().map(|t| t.id).collect();
+        let ids: Vec<String> = service
+            .state()
+            .unwrap()
+            .tasks
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
         assert_eq!(ids, vec![thread.id.clone()]);
         // Its saves go to the window as Heff's own update, never as a thread's.
         heff_acts(&service, json!([{"action": "focus", "pane": "active"}])).await;
         {
             let sent = sent.lock().unwrap();
-            assert!(sent.iter().any(|(kind, body)| *kind == "heff" && body["id"] == HEFF_ID));
-            assert!(!sent.iter().any(|(kind, body)| *kind == "task" && body["id"] == HEFF_ID));
+            assert!(sent
+                .iter()
+                .any(|(kind, body)| *kind == "heff" && body["id"] == HEFF_ID));
+            assert!(!sent
+                .iter()
+                .any(|(kind, body)| *kind == "task" && body["id"] == HEFF_ID));
         }
         service.shutdown().await;
     }
     // A restart keeps the conversation and its agent session.
     let (service, _) = service(root.path());
     let heff = service.heff().unwrap();
-    assert!(heff.messages.iter().any(|m| m.role == "user" && m.text.starts_with("APP_ACTIONS")));
+    assert!(heff
+        .messages
+        .iter()
+        .any(|m| m.role == "user" && m.text.starts_with("APP_ACTIONS")));
     assert!(heff.thread_id.is_some());
     assert_eq!(service.state().unwrap().tasks.len(), 1);
 }
@@ -256,13 +293,18 @@ fn heff_types_and_runs_commands_only_in_terminals_it_opened() {
     );
     let refused: Vec<usize> = rejected.iter().map(|(index, _)| *index).collect();
     assert_eq!(refused, vec![1, 2, 6, 10]);
-    assert!(rejected[0].1.contains("Heff can only type into terminals it opened itself"));
+    assert!(rejected[0]
+        .1
+        .contains("Heff can only type into terminals it opened itself"));
     let ran: Vec<(&str, bool)> = accepted
         .iter()
         .filter(|a| a["action"] == "type")
         .map(|a| (a["tab"].as_str().unwrap(), a["run"] == true))
         .collect();
-    assert_eq!(ran, vec![("mine", true), ("@fresh", true), ("@space", true)]);
+    assert_eq!(
+        ran,
+        vec![("mine", true), ("@fresh", true), ("@space", true)]
+    );
     // Typed text still loses its newlines: Enter is pressed only by run.
     assert_eq!(accepted[2]["text"], "cargo test");
     assert!(accepted.iter().any(|a| a["action"] == "clear_heff_context"));
@@ -280,9 +322,15 @@ fn heff_types_and_runs_commands_only_in_terminals_it_opened() {
     );
     assert_eq!(accepted.len(), 1);
     let errors: Vec<&str> = rejected.iter().map(|(_, e)| e.as_str()).collect();
-    assert!(errors[0].contains("only Heff can run commands"), "{errors:?}");
+    assert!(
+        errors[0].contains("only Heff can run commands"),
+        "{errors:?}"
+    );
     assert!(errors[1].contains("only Heff can clear"), "{errors:?}");
-    assert!(errors[2].contains("only Heff can make threads"), "{errors:?}");
+    assert!(
+        errors[2].contains("only Heff can make threads"),
+        "{errors:?}"
+    );
 }
 
 #[tokio::test]
@@ -303,21 +351,33 @@ async fn heffs_terminals_are_remembered_from_the_window_and_forgotten_when_close
         .app_actions_done(
             batch["id"].as_str().unwrap(),
             vec![
-                ActionResult { index: 0, ok: true, summary: "Opened terminal tab tab-1".into(), terminal: Some("tab-1".into()) },
-                ActionResult { index: 1, ok: true, summary: "Ran make".into(), terminal: None },
+                ActionResult {
+                    index: 0,
+                    ok: true,
+                    summary: "Opened terminal tab tab-1".into(),
+                    terminal: Some("tab-1".into()),
+                },
+                ActionResult {
+                    index: 1,
+                    ok: true,
+                    summary: "Ran make".into(),
+                    terminal: None,
+                },
             ],
         )
         .unwrap();
     assert_eq!(service.heff().unwrap().owned_terminals, vec!["tab-1"]);
     // The next turn may type into it by ID, and is told which terminals are its own.
-    let heff = heff_acts(&service, json!([{"action": "type", "tab": "tab-1", "text": "ls", "run": true}])).await;
+    let heff = heff_acts(
+        &service,
+        json!([{"action": "type", "tab": "tab-1", "text": "ls", "run": true}]),
+    )
+    .await;
     assert!(!notes(&heff).contains("not applied"), "{}", notes(&heff));
     let turn = last_turn_context(root.path());
     assert_eq!(turn["app"]["heffTerminals"], json!(["tab-1"]));
 
-    let layout = |tabs: Value| {
-        json!({"active": "w1", "workspaces": [{"id": "w1", "panes": [{"id": "p1", "tabs": tabs}]}]})
-    };
+    let layout = |tabs: Value| json!({"active": "w1", "workspaces": [{"id": "w1", "panes": [{"id": "p1", "tabs": tabs}]}]});
     service
         .set_layout(layout(json!([{"id": "tab-1", "kind": "terminal"}])))
         .unwrap();
@@ -325,7 +385,11 @@ async fn heffs_terminals_are_remembered_from_the_window_and_forgotten_when_close
     // Closed, it is forgotten; a new tab given the same ID would not be Heff's.
     service.set_layout(layout(json!([]))).unwrap();
     assert!(service.heff().unwrap().owned_terminals.is_empty());
-    let heff = heff_acts(&service, json!([{"action": "type", "tab": "tab-1", "text": "ls"}])).await;
+    let heff = heff_acts(
+        &service,
+        json!([{"action": "type", "tab": "tab-1", "text": "ls"}]),
+    )
+    .await;
     assert!(notes(&heff).contains("Heff can only type into terminals it opened itself"));
     service.shutdown().await;
 }
@@ -357,35 +421,77 @@ fn last_turn_context(root: &Path) -> Value {
 #[test]
 fn new_threads_get_the_agent_and_model_asked_for_or_the_defaults() {
     let catalog: BTreeMap<String, Vec<String>> = [
-        ("codex".to_string(), vec!["gpt-fast".to_string(), "shared".to_string()]),
-        ("claude".to_string(), vec!["opus".to_string(), "shared".to_string()]),
+        (
+            "codex".to_string(),
+            vec!["gpt-fast".to_string(), "shared".to_string()],
+        ),
+        (
+            "claude".to_string(),
+            vec!["opus".to_string(), "shared".to_string()],
+        ),
     ]
     .into();
-    let choose = |agent: Option<&str>, model: Option<&str>, default: &str, default_model: Option<&str>| {
-        app_actions::choose_agent(agent, model, &catalog, default, default_model)
-    };
+    let choose =
+        |agent: Option<&str>, model: Option<&str>, default: &str, default_model: Option<&str>| {
+            app_actions::choose_agent(agent, model, &catalog, default, default_model)
+        };
     let pair = |agent: &str, model: Option<&str>| Ok((agent.to_string(), model.map(String::from)));
     // Nothing asked for: the defaults for new threads.
-    assert_eq!(choose(None, None, "claude", Some("opus")), pair("claude", Some("opus")));
+    assert_eq!(
+        choose(None, None, "claude", Some("opus")),
+        pair("claude", Some("opus"))
+    );
     assert_eq!(choose(None, None, "codex", None), pair("codex", None));
     // A model alone picks the agent that offers it, in its own spelling.
-    assert_eq!(choose(None, Some("OPUS"), "codex", None), pair("claude", Some("opus")));
-    assert_eq!(choose(None, Some("gpt-fast"), "claude", Some("opus")), pair("codex", Some("gpt-fast")));
+    assert_eq!(
+        choose(None, Some("OPUS"), "codex", None),
+        pair("claude", Some("opus"))
+    );
+    assert_eq!(
+        choose(None, Some("gpt-fast"), "claude", Some("opus")),
+        pair("codex", Some("gpt-fast"))
+    );
     // Offered by both: the default agent if it is one of them, else Heff must say.
-    assert_eq!(choose(None, Some("shared"), "claude", None), pair("claude", Some("shared")));
+    assert_eq!(
+        choose(None, Some("shared"), "claude", None),
+        pair("claude", Some("shared"))
+    );
     let catalog_without_default: BTreeMap<String, Vec<String>> = catalog.clone();
-    let ambiguous = app_actions::choose_agent(None, Some("shared"), &catalog_without_default, "other", None);
+    let ambiguous = app_actions::choose_agent(
+        None,
+        Some("shared"),
+        &catalog_without_default,
+        "other",
+        None,
+    );
     assert!(ambiguous.unwrap_err().contains("name the agent too"));
     // An agent alone gets the default model only if it is the default agent.
-    assert_eq!(choose(Some("claude"), None, "claude", Some("opus")), pair("claude", Some("opus")));
-    assert_eq!(choose(Some("codex"), None, "claude", Some("opus")), pair("codex", None));
-    assert_eq!(choose(Some("codex"), Some("gpt-fast"), "claude", None), pair("codex", Some("gpt-fast")));
+    assert_eq!(
+        choose(Some("claude"), None, "claude", Some("opus")),
+        pair("claude", Some("opus"))
+    );
+    assert_eq!(
+        choose(Some("codex"), None, "claude", Some("opus")),
+        pair("codex", None)
+    );
+    assert_eq!(
+        choose(Some("codex"), Some("gpt-fast"), "claude", None),
+        pair("codex", Some("gpt-fast"))
+    );
     // Combinations that do not fit are refused, never replaced.
     let wrong = choose(Some("codex"), Some("opus"), "codex", None).unwrap_err();
-    assert!(wrong.contains("codex does not offer the model \"opus\"") && wrong.contains("gpt-fast"), "{wrong}");
+    assert!(
+        wrong.contains("codex does not offer the model \"opus\"") && wrong.contains("gpt-fast"),
+        "{wrong}"
+    );
     let unknown = choose(None, Some("gpt-9"), "codex", None).unwrap_err();
-    assert!(unknown.contains("no agent offers the model \"gpt-9\"") && unknown.contains("claude: opus"), "{unknown}");
-    assert!(choose(Some("gemini"), None, "codex", None).unwrap_err().contains("there is no agent \"gemini\""));
+    assert!(
+        unknown.contains("no agent offers the model \"gpt-9\"") && unknown.contains("claude: opus"),
+        "{unknown}"
+    );
+    assert!(choose(Some("gemini"), None, "codex", None)
+        .unwrap_err()
+        .contains("there is no agent \"gemini\""));
     // An agent whose models are not known yet is taken at its word.
     let partial: BTreeMap<String, Vec<String>> = [("claude".to_string(), vec![])].into();
     assert_eq!(
@@ -412,35 +518,76 @@ async fn heff_makes_real_threads_places_them_and_gives_them_their_task() {
     )
     .await;
     let threads = service.state().unwrap().tasks;
-    assert_eq!(threads.len(), 2, "{:?}", threads.iter().map(|t| &t.title).collect::<Vec<_>>());
+    assert_eq!(
+        threads.len(),
+        2,
+        "{:?}",
+        threads.iter().map(|t| &t.title).collect::<Vec<_>>()
+    );
     let docs = threads.iter().find(|t| t.title == "Docs").unwrap();
     let second = threads.iter().find(|t| t.title == "Second task").unwrap();
     // Top-level threads, like the user's own: the model picked its agent; defaults otherwise.
-    assert_eq!((docs.harness.as_str(), docs.model.as_deref()), ("codex", Some("gpt-deep")));
-    assert_eq!((second.harness.as_str(), second.model.as_deref()), ("codex", None));
+    assert_eq!(
+        (docs.harness.as_str(), docs.model.as_deref()),
+        ("codex", Some("gpt-deep"))
+    );
+    assert_eq!(
+        (second.harness.as_str(), second.model.as_deref()),
+        ("codex", None)
+    );
     assert!(docs.parent_id.is_none() && second.parent_id.is_none());
-    assert_eq!(Path::new(&docs.worktree_path), fs::canonicalize(&folder).unwrap());
+    assert_eq!(
+        Path::new(&docs.worktree_path),
+        fs::canonicalize(&folder).unwrap()
+    );
     // The bad combination and the label nothing made are refused, with readable errors.
     let noted = notes(&heff);
-    assert!(noted.contains("Action 4: new_thread: codex does not offer the model \"opus\""), "{noted}");
-    assert!(noted.contains("Action 5: there is no open thread @nowhere"), "{noted}");
-    assert!(noted.contains(&format!("Made thread {} \"Docs\" on codex with gpt-deep", docs.id)), "{noted}");
+    assert!(
+        noted.contains("Action 4: new_thread: codex does not offer the model \"opus\""),
+        "{noted}"
+    );
+    assert!(
+        noted.contains("Action 5: there is no open thread @nowhere"),
+        "{noted}"
+    );
+    assert!(
+        noted.contains(&format!(
+            "Made thread {} \"Docs\" on codex with gpt-deep",
+            docs.id
+        )),
+        "{noted}"
+    );
 
     // The window places the labelled thread where asked and opens the other in a tab.
     let batch = batches(&sent).pop().unwrap();
     let actions = batch["actions"].as_array().unwrap();
     assert_eq!(actions.len(), 2, "{actions:?}");
-    assert_eq!((actions[0]["action"].clone(), actions[0]["open"].clone()), (json!("split"), json!({"chat": docs.id})));
-    assert_eq!((actions[1]["action"].clone(), actions[1]["open"].clone()), (json!("open_tab"), json!({"chat": second.id})));
+    assert_eq!(
+        (actions[0]["action"].clone(), actions[0]["open"].clone()),
+        (json!("split"), json!({"chat": docs.id}))
+    );
+    assert_eq!(
+        (actions[1]["action"].clone(), actions[1]["open"].clone()),
+        (json!("open_tab"), json!({"chat": second.id}))
+    );
     assert_eq!(actions[1]["focus"], false);
 
     // Each starts on its task, as a message from Heff that it can answer.
-    let docs = wait_for(&service, &docs.id, |t| idle(t) && t.messages.iter().any(|m| m.role == "assistant")).await;
+    let docs = wait_for(&service, &docs.id, |t| {
+        idle(t) && t.messages.iter().any(|m| m.role == "assistant")
+    })
+    .await;
     let task = docs.messages.iter().find(|m| m.role == "thread").unwrap();
-    assert_eq!((task.from.as_deref(), task.text.as_str()), (Some(HEFF_ID), "Write the docs"));
+    assert_eq!(
+        (task.from.as_deref(), task.text.as_str()),
+        (Some(HEFF_ID), "Write the docs")
+    );
     // Heff's own agent and model are unchanged by the ones it chose.
     let heff = service.heff().unwrap();
-    assert_eq!((heff.harness.as_str(), heff.model.as_deref()), ("codex", None));
+    assert_eq!(
+        (heff.harness.as_str(), heff.model.as_deref()),
+        ("codex", None)
+    );
 
     // Heff is told it is Heff, and which agents and models it can choose from.
     let turn = last_turn_context(root.path());
@@ -471,7 +618,12 @@ async fn clearing_heff_forgets_its_conversation_session_and_terminals() {
     service
         .app_actions_done(
             batch["id"].as_str().unwrap(),
-            vec![ActionResult { index: 0, ok: true, summary: "Opened".into(), terminal: Some("t1".into()) }],
+            vec![ActionResult {
+                index: 0,
+                ok: true,
+                summary: "Opened".into(),
+                terminal: Some("t1".into()),
+            }],
         )
         .unwrap();
     let before = service.heff().unwrap();
@@ -518,9 +670,19 @@ async fn heffs_approval_requests_reach_the_window_as_heffs_own_updates() {
         .find(|(kind, _)| *kind == "heff")
         .map(|(_, body)| body.clone())
         .unwrap();
-    assert_eq!(asked["approvals"][0]["id"], waiting.approvals[0].id.as_str());
-    assert!(asked["approvals"][0]["command"].as_str().unwrap().contains("python"));
-    assert!(!sent.lock().unwrap().iter().any(|(kind, body)| *kind == "task" && body["id"] == HEFF_ID));
+    assert_eq!(
+        asked["approvals"][0]["id"],
+        waiting.approvals[0].id.as_str()
+    );
+    assert!(asked["approvals"][0]["command"]
+        .as_str()
+        .unwrap()
+        .contains("python"));
+    assert!(!sent
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(kind, body)| *kind == "task" && body["id"] == HEFF_ID));
     // Answered like any thread's, by Heff's ID.
     service
         .approve(HEFF_ID, &waiting.approvals[0].id, "decline")
