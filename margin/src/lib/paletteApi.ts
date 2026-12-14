@@ -1,0 +1,55 @@
+import { invoke } from "@tauri-apps/api/core";
+import { desktop } from "./api";
+import type { AppAction } from "./appActions";
+import type { Task } from "./types";
+
+/** A command init.lua added with heffatron.palette.add. IDs last until the palette's top
+ *  level is listed again. */
+export interface UserCommand {
+  id: number;
+  title: string;
+  description: string | null;
+  hasChildren: boolean;
+}
+export interface PathEntry {
+  name: string;
+  dir: boolean;
+}
+/** What a partly typed path could become: the typed text to keep when completing an entry
+ *  (`prefix + name + "/"`), the folder listed, its matching entries, and what the whole
+ *  input names if it exists. */
+export interface PathCompletion {
+  prefix: string;
+  dir: string | null;
+  entries: PathEntry[];
+  target: { path: string; dir: boolean } | null;
+  error: string | null;
+}
+export interface Themes {
+  names: string[];
+  active: string | null;
+}
+
+const unavailable = () => Promise.reject(new Error("This needs the desktop app."));
+
+export const paletteApi = {
+  commands: (parent: number | null, layout: unknown) =>
+    desktop
+      ? invoke<UserCommand[]>("palette_commands", { parent, layout })
+      : Promise.resolve([] as UserCommand[]),
+  run: (id: number, layout: unknown, folder: string | undefined) =>
+    desktop ? invoke<AppAction[]>("palette_run", { id, layout, folder }) : unavailable(),
+  completePath: (input: string, base: string | undefined, files: boolean) =>
+    desktop
+      ? invoke<PathCompletion>("complete_path", { input, base, files })
+      : Promise.resolve<PathCompletion>({ prefix: "", dir: null, entries: [], target: null, error: null }),
+  themes: () => (desktop ? invoke<Themes>("config_themes") : Promise.resolve<Themes>({ names: [], active: null })),
+  setTheme: (name: string) => (desktop ? invoke<void>("set_config_theme", { name }) : unavailable()),
+  /** Edits init.lua's line for a setting; a null value removes it. */
+  setValue: (key: "scheme" | "sidebar" | "font_scale", value: string | number | null) =>
+    desktop ? invoke<void>("set_config_value", { key, value }) : unavailable(),
+  reloadConfig: () => (desktop ? invoke<void>("reload_config") : unavailable()),
+  revealFolder: (path: string) => (desktop ? invoke<void>("reveal_folder", { path }) : unavailable()),
+  newChat: (folder: string, harness: string) =>
+    desktop ? invoke<Task>("new_chat", { folder, harness }) : unavailable(),
+};

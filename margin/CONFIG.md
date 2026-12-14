@@ -27,11 +27,67 @@ heffatron.keymap.set("terminal_back", "ctrl+g")  -- remap an action
 | `heffatron.sidebar = "left" \| "right"` | Sidebar side. |
 | `heffatron.font_scale = 1.1` | Multiplies every font size, from `0.5` to `2`. Default `1.1`. |
 | `heffatron.config_dir` | This folder. |
+| `heffatron.palette.add(spec)` | Adds a command to the command palette. See below. |
+| `heffatron.app.<action>{...}` | Changes the window from a palette command. See below. |
 | `require("themes.dark")`, `dofile("x.lua")` | Load other files from this folder. |
 
 Each run starts from the defaults, so deleting a line removes its setting. Unknown names and invalid values are errors shown with their file and line; the last working config stays active until you fix them. The Lua is sandboxed: only `string`, `table`, `math` and `utf8` are available, files load only from this folder, and a run that loops too long is stopped.
 
 Agents can read and edit this folder, so you can ask one to make a theme, switch to it, or remap a key.
+
+## Command palette
+
+`command_palette` (default `cmd+shift+p`, in every mode) opens a searchable list of commands: workspaces, tabs and panes, threads, config, view and folder commands, and any added below. Type to fuzzy-search; recently used commands come first. `ctrl+j` / `ctrl+k` (or the arrows) move through every list, Enter runs or opens a nested list, Backspace in an empty field goes back up a level, and Escape closes it.
+
+**Open terminal at…** takes a path: `~/…`, an absolute path, or one relative to the focused tab's folder. Matching folders are listed as you type (dotfiles only when the name you type starts with `.`); Tab completes the highlighted one. Enter opens a terminal there in a new tab, `cmd+enter` in a split to the right, `cmd+shift+enter` in a split below, and `alt+enter` in a new workspace. **New workspace…** and **Open file…** use the same picker.
+
+Config commands that change a setting (theme, scheme, sidebar side, font size) edit only that line of `init.lua`; switching theme changes the name in its `require("themes.…")` line.
+
+### Your own commands
+
+```lua
+heffatron.palette.add({
+  title = "Projects",
+  children = {
+    { title = "heffatron", run = function()
+      heffatron.app.split({ edge = "right", open = { terminal = { cwd = "~/code" } } })
+    end },
+  },
+})
+
+-- Children can be a function, run each time that level opens.
+heffatron.palette.add({
+  title = "Focus pane",
+  description = "any pane in the workspace on screen",
+  children = function()
+    local state, list = heffatron.app.state(), {}
+    for _, space in ipairs(state.workspaces) do
+      if space.id == state.active then
+        for _, pane in ipairs(space.panes) do
+          list[#list + 1] = { title = pane.id, run = function() heffatron.app.focus({ pane = pane.id }) end }
+        end
+      end
+    end
+    return list
+  end,
+})
+```
+
+A spec is `{ title = "…", description = "…", run = function }` or, instead of `run`, `children` (a list of specs, or a function returning one). Mistakes in a spec are config errors with their file and line. Commands are replaced with the new set each time the config reloads; an error in a command, or in a children function, is shown when you run or open it.
+
+`heffatron.app` mirrors the app actions agents use, with the same fields; it only works while a command runs (or a children function lists):
+
+| | |
+|---|---|
+| `new_workspace{ folder, name, open, focus, as }` | `open` is `{ terminal = { cwd = "…" } }`, `{ chat = "thread ID" }`, `{ browser = "https://…" }` or `{ file = { path = "…", line = 1 } }` |
+| `select_workspace{ workspace }`, `rename_workspace{ workspace, name }`, `close_workspace{ workspace }` | |
+| `open_tab{ workspace or pane, open, focus, as }` | |
+| `split{ pane or tab, edge = "left"/"right"/"top"/"bottom", open, focus, as }` | |
+| `move_tab{ tab, pane, before }`, `swap_panes{ pane, with }`, `focus{ tab or pane }`, `resize{ pane, ratio }`, `close_tab{ tab }` | |
+| `type{ tab, text }` | Types into a shell's prompt without pressing Enter. |
+| `state()` | The window: `active`, `focusedPane` and `workspaces`, each with `id`, `name`, `folder` and `panes` (`id`, `area`, `tabs`). |
+
+Workspaces, panes and tabs are named by ID (from `state()`), `"active"` for what is on screen, or `"@label"` for something an earlier call in the same command made with `as = "label"`. Folders and files are relative to the workspace on screen; `~/` is your home folder. Changes apply in order after the function returns; one that fails is shown and skipped.
 
 ## Navigation modes
 
@@ -50,4 +106,5 @@ Modes nest WORKSPACES > PANES > widget (CHAT, TERMINAL) > PROMPT. `enter` moves 
 | `chat_search`, `chat_search_backward` | `/`, `?` | CHAT: search forward or backward (SEARCH mode). Enter jumps to the match, Escape cancels; capitals make it case-sensitive |
 | `chat_next_match`, `chat_previous_match` | `n`, `shift+n` | CHAT: repeat the last search in the same or opposite direction |
 | `prompt_send` | `enter` | PROMPT |
+| `command_palette` | `cmd+shift+p` | All modes: open or close the command palette |
 | `enter`, `back`, `terminal_back` | `enter`, `escape`, `shift+escape` | All modes |

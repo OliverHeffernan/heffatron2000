@@ -300,6 +300,11 @@ export function movePane(root: Layout, sourceId: string, targetId: string): Layo
   }
   return root ? swap(root) : null;
 }
+/** Every split shares its space equally. */
+export function equalize(root: Layout): Layout {
+  if (!root || "tabs" in root) return root;
+  return { ...root, ratio: 0.5, first: equalize(root.first)!, second: equalize(root.second)! };
+}
 /** Gives a pane `ratio` of the split it is directly in. */
 export function setRatio(root: Layout, paneId: string, ratio: number): Layout {
   if (!root || "tabs" in root) return root;
