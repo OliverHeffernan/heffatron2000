@@ -241,6 +241,16 @@ async fn thread_details(
         .await
         .map_err(|e| e.to_string())
 }
+/// The Git state and pull request of a thread's working directory, for its chat's info
+/// panel. `refresh_pr` looks the pull request up again instead of reusing the last minute's.
+#[tauri::command]
+async fn thread_info(path: String, refresh_pr: Option<bool>) -> Result<margin_core::thread_info::ThreadInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        margin_core::thread_info::thread_info(std::path::Path::new(&path), refresh_pr.unwrap_or(false))
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
 #[tauri::command]
 fn list_harnesses(service: State<'_, Arc<Service>>) -> Vec<HarnessInfo> {
     service.harnesses()
@@ -709,7 +719,7 @@ fn main() {
             app.manage(terminals);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, load_config, reload_config, palette_commands, palette_run, complete_path, config_themes, set_config_theme, set_config_value, reveal_folder, new_chat, set_task_archived, rename_task, reveal_worktree, open_worktree_terminal, project_icons, pick_project_icon, reset_project_icon, thread_details, list_harnesses, list_models, pick_project, create_task, list_project_branches, send_message, steer_message, provide_secrets, set_task_model, capture_diff, interrupt, approve, refresh_task, list_files, list_branches, compare_branch, add_inline_terminal, save_terminal_transcript, open_terminal, write_terminal, resize_terminal, terminal_state, remove_clean_worktrees, close_terminal, take_cli_requests, report_layout, app_actions_done, heff_state, send_heff, clear_heff, browser::browser_open, browser::browser_place, browser::browser_navigate, browser::browser_history, browser::browser_focus, browser::browser_close, browser::open_external, update::check_for_update, update::install_update])
+        .invoke_handler(tauri::generate_handler![get_state, load_config, reload_config, palette_commands, palette_run, complete_path, config_themes, set_config_theme, set_config_value, reveal_folder, new_chat, set_task_archived, rename_task, reveal_worktree, open_worktree_terminal, project_icons, pick_project_icon, reset_project_icon, thread_details, thread_info, list_harnesses, list_models, pick_project, create_task, list_project_branches, send_message, steer_message, provide_secrets, set_task_model, capture_diff, interrupt, approve, refresh_task, list_files, list_branches, compare_branch, add_inline_terminal, save_terminal_transcript, open_terminal, write_terminal, resize_terminal, terminal_state, remove_clean_worktrees, close_terminal, take_cli_requests, report_layout, app_actions_done, heff_state, send_heff, clear_heff, browser::browser_open, browser::browser_place, browser::browser_navigate, browser::browser_history, browser::browser_focus, browser::browser_close, browser::open_external, update::check_for_update, update::install_update])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let service = window.state::<Arc<Service>>();
