@@ -130,6 +130,7 @@ fn config_sets_heffs_agent_and_the_notification_corner_and_reports_mistakes() {
     let defaults = run("").unwrap();
     assert_eq!(defaults.heff, config::HeffConfig::default());
     assert_eq!(defaults.notifications, "bottom-right");
+    assert!(!defaults.auto_approve);
     assert_eq!(defaults.keymap.get("heff"), None);
 
     let set = run(r#"
@@ -174,6 +175,10 @@ fn config_sets_heffs_agent_and_the_notification_corner_and_reports_mistakes() {
         (
             r#"heffatron.heff.effort = "high""#,
             "init.lua:1: unknown heffatron.heff field \"effort\"",
+        ),
+        (
+            r#"heffatron.auto_approve = "yes""#,
+            "init.lua:1: heffatron.auto_approve must be true or false",
         ),
         (
             r#"heffatron.notifications = "middle""#,

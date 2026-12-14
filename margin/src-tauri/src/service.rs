@@ -62,6 +62,8 @@ pub struct Service {
     configured: Mutex<Option<Settings>>,
     /// Heff's own agent and model from init.lua, over the default ones.
     heff_config: Mutex<crate::config::HeffConfig>,
+    /// `heffatron.auto_approve`: accept every approval request without asking.
+    auto_approve: AtomicBool,
     emit: Arc<dyn Fn(Update) + Send + Sync>,
     /// Streamed output waiting for its thread's next save, by thread.
     streamed: Mutex<HashMap<String, Vec<Streamed>>>,
@@ -123,6 +125,7 @@ impl Service {
             config_dir: std::sync::OnceLock::new(),
             configured: Mutex::new(None),
             heff_config: Mutex::new(Default::default()),
+            auto_approve: AtomicBool::new(false),
             emit: Arc::new(emit),
             streamed: Mutex::new(HashMap::new()),
             inbox: Mutex::new(HashMap::new()),
@@ -160,6 +163,8 @@ impl Service {
             model: config.model.clone(),
         });
         *self.heff_config.lock().unwrap() = config.heff.clone();
+        self.auto_approve
+            .store(config.auto_approve, Ordering::Relaxed);
     }
     /// Heff's agent and model: `heffatron.heff`, else the defaults for new threads. A
     /// default model goes with the default agent only.
@@ -2035,6 +2040,13 @@ impl Service {
                     self.update(task_id, |task| {
                         task.messages.push(Message::new("tool", &summary))
                     })?;
+                }
+                Event::ApprovalRequested(approval)
+                    if self.auto_approve.load(Ordering::Relaxed)
+                        && self.task_worktree(task_id)? == runtime.checkout =>
+                {
+                    session.respond(&approval.id, true).await?;
+                    self.note(task_id, &format!("Auto-approved: {}", approval.command));
                 }
                 Event::ApprovalRequested(approval) => {
                     self.update(task_id, |task| {

@@ -1,6 +1,6 @@
 #![cfg(unix)]
 use margin_core::{
-    git,
+    config, git,
     harness::codex::Client,
     model::{CheckoutMode, CreateTaskOptions, Settings, Task},
     service::{Action, Service, Update},
@@ -931,6 +931,47 @@ async fn codex_warnings_retries_and_its_exit_reason_reach_the_thread() {
         notes.contains(&"Codex: sandbox is not set up\nRun codex sandbox setup."),
         "{notes:?}"
     );
+    service.shutdown().await;
+}
+
+#[tokio::test]
+async fn auto_approve_accepts_requests_and_notes_each_one() {
+    let fixture = tempfile::tempdir().unwrap();
+    let repo = fixture.path().join("project");
+    repository(&repo);
+    let peer = fixture.path().join("codex fixture.py");
+    fs::write(&peer, include_str!("fixtures/codex.py")).unwrap();
+    fs::set_permissions(&peer, fs::Permissions::from_mode(0o755)).unwrap();
+    let dir = fixture.path().join("config");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("init.lua"),
+        format!(
+            "heffatron.executables.codex = [[{}]]\nheffatron.auto_approve = true",
+            peer.display()
+        ),
+    )
+    .unwrap();
+    let service = Service::open(fixture.path().join("state"), |_| {}).unwrap();
+    service.apply_config(&config::load(&dir).unwrap());
+    let task = service
+        .create_task(repo.to_str().unwrap(), "Auto", None)
+        .unwrap();
+    service
+        .start(&task.id, Action::Code("Update the policy".into(), vec![]))
+        .unwrap();
+    // The fixture's turn stops for a command approval, then runs the command if accepted.
+    let finished = wait_for(&service, &task.id, |t| {
+        t.status == "idle" || t.status == "error"
+    })
+    .await;
+    assert_eq!(finished.status, "idle", "{:?}", finished.error);
+    assert!(finished.approvals.is_empty());
+    assert_eq!(finished.evidence[0].output, "1 check passed\n");
+    assert!(finished
+        .messages
+        .iter()
+        .any(|m| m.role == "system" && m.text.starts_with("Auto-approved: ")));
     service.shutdown().await;
 }
 
