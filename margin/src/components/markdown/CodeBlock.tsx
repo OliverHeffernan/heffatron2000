@@ -1,10 +1,11 @@
 import { Children, isValidElement, useContext, type ReactNode } from "react";
+import { SentMessages } from "../messages/SentMessageCard";
 import { HtmlArtifact } from "./HtmlArtifact";
 import { MarkdownContext } from "./context";
 
 type CodeChild = { className?: string; children?: ReactNode };
 
-/** A fenced code block. In assistant replies, two languages are special. */
+/** A fenced code block. In assistant replies, some languages are special. */
 export function CodeBlock({ children }: { children?: ReactNode }) {
   const { artifacts } = useContext(MarkdownContext);
   const child = Children.toArray(children)[0];
@@ -12,6 +13,11 @@ export function CodeBlock({ children }: { children?: ReactNode }) {
   if (artifacts && language === "language-html-artifact") {
     const code = isValidElement<CodeChild>(child) ? child.props.children : "";
     return <HtmlArtifact html={String(code ?? "")} />;
+  }
+  // Sent to other threads when the turn ends; each message is shown as a card.
+  if (artifacts && language === "language-send-message") {
+    const code = isValidElement<CodeChild>(child) ? child.props.children : "";
+    return <SentMessages code={String(code ?? "")} fallback={<pre>{children}</pre>} />;
   }
   // The app starts these; each one is shown as its own sub-thread row instead.
   if (artifacts && language === "language-sub-threads") return null;

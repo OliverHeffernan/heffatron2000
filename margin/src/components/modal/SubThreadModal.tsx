@@ -20,15 +20,16 @@ interface SubThreadModalProps {
   onClose: () => void;
 }
 
-/** A sub-thread's live conversation and composer, in a modal over its parent's chat. */
+/** A thread's live conversation and composer, in a modal over the chat that opened it:
+ *  one of its sub-threads, or a thread one of its replies messaged. */
 export function SubThreadModal({ taskId, update, shortcuts, show, openThread, onClose }: SubThreadModalProps) {
   const task = useContext(AllTasks).find((item) => item.id === taskId);
   const agent = useHarnessName(task?.harness);
   if (!task) {
     return (
-      <PaneModal title="Sub-thread unavailable" onClose={onClose}>
+      <PaneModal title="Thread unavailable" onClose={onClose}>
         <div className="empty">
-          <p>This sub-thread is no longer in your history.</p>
+          <p>This thread is no longer in your history.</p>
         </div>
       </PaneModal>
     );

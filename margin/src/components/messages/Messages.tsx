@@ -50,7 +50,7 @@ export function Messages(props: MessagesProps) {
           case "user":
             return <UserMessage key={first.id} message={first} {...links} />;
           case "assistant":
-            return <AssistantMessage key={first.id} message={first} {...links} />;
+            return <AssistantMessage key={first.id} message={first} taskId={taskId} {...links} />;
           case "system":
             return <SystemMessage key={first.id} message={first} {...links} />;
           case "thread":
