@@ -154,7 +154,9 @@ export function usePaneKeys(options: PaneKeys) {
         const host = pane?.activeTab ? document.getElementById(`widget-${pane.activeTab}`) : null;
         if (!host) return;
         stop(event);
-        (host.querySelector<HTMLElement>(".messages, .xterm textarea") ?? host).focus();
+        // Without preventScroll the browser scrolls the tall message log to its top.
+        const target = host.querySelector<HTMLElement>(".messages, .xterm textarea") ?? host;
+        target.focus({ preventScroll: true });
       } else if (match(event, "back")) {
         stop(event);
         focusWorkspace();
@@ -190,7 +192,8 @@ export function usePaneKeys(options: PaneKeys) {
       const up = mode === "terminal" ? match(event, "terminal_back") : match(event, "back");
       if (mode === "prompt" && up) {
         stop(event);
-        host?.querySelector<HTMLElement>(".messages")?.focus();
+        // Focusing the log must not scroll it: the reader stays where they were.
+        host?.querySelector<HTMLElement>(".messages")?.focus({ preventScroll: true });
       } else if (mode === "prompt" && match(event, "prompt_send")) {
         const composer = target?.closest<HTMLFormElement>(".composer");
         if (!composer) return;
