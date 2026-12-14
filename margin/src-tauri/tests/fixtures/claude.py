@@ -26,7 +26,7 @@ def send(message):
 
 def record(kind, **fields):
     with log.open("a") as file:
-        file.write(json.dumps({"kind": kind, "cwd": os.getcwd(), "args": args, **fields}) + "\n")
+        file.write(json.dumps({"kind": kind, "cwd": os.getcwd(), "args": args, "backgroundTasksDisabled": os.environ.get("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"), **fields}) + "\n")
 
 
 def assistant(content, message_id=None):

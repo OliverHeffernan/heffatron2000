@@ -207,6 +207,9 @@ impl Process {
             .arg("-p")
             .args(STREAM_ARGS)
             .args(args)
+            // heffatron2000 closes the CLI when its turn ends, which kills background
+            // commands and agents; without them, agents finish within the turn.
+            .env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1")
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
