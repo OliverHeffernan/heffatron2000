@@ -51,7 +51,10 @@ fn clean_default_branch_has_a_branch_and_no_delta() {
     assert_eq!(info.branch.as_deref(), Some("main"));
     assert!(!info.detached);
     assert_eq!(info.base.as_deref(), Some("main"));
-    assert_eq!((info.ahead, info.files_changed, info.added, info.removed), (0, 0, 0, 0));
+    assert_eq!(
+        (info.ahead, info.files_changed, info.added, info.removed),
+        (0, 0, 0, 0)
+    );
     assert_eq!(info.untracked, 0);
 }
 
@@ -89,7 +92,13 @@ fn work_in_a_linked_worktree_compares_with_the_main_branch() {
     let worktree = dir.path().join("wt");
     run(
         &repo,
-        &["worktree", "add", "-b", "margin/task-2", worktree.to_str().unwrap()],
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "margin/task-2",
+            worktree.to_str().unwrap(),
+        ],
     );
     commit(&worktree, "b.txt", "x\n");
     commit(&repo, "main-only.txt", "m\n");
@@ -111,7 +120,10 @@ fn base_prefers_origin_head_then_main_then_master() {
 
     let master = dir.path().join("master");
     repository(&master, "master");
-    assert_eq!(thread_info::default_base(&master).as_deref(), Some("master"));
+    assert_eq!(
+        thread_info::default_base(&master).as_deref(),
+        Some("master")
+    );
 
     let other = dir.path().join("other");
     repository(&other, "trunk");
@@ -131,7 +143,12 @@ fn base_prefers_origin_head_then_main_then_master() {
     let clone = dir.path().join("clone");
     run(
         dir.path(),
-        &["clone", "-q", upstream.to_str().unwrap(), clone.to_str().unwrap()],
+        &[
+            "clone",
+            "-q",
+            upstream.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
     );
     run(&clone, &["branch", "main", "origin/main"]);
     assert_eq!(
@@ -221,7 +238,10 @@ echo '{{"number":123,"url":"https://github.com/o/r/pull/123","state":"OPEN","isD
     assert_eq!(info.branch.as_deref(), Some("feature"));
     assert!(!log.exists());
 
-    run(&repo, &["remote", "add", "origin", "https://example.invalid/o/r.git"]);
+    run(
+        &repo,
+        &["remote", "add", "origin", "https://example.invalid/o/r.git"],
+    );
     let expected = PrInfo {
         number: 123,
         url: "https://github.com/o/r/pull/123".into(),

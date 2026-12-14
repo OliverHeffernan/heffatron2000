@@ -111,10 +111,21 @@ pub fn parse_numstat(text: &str) -> (u32, u64, u64) {
 /// The repository's default branch to compare work with: origin/HEAD's target, then
 /// main, then master (local branches first, then their origin copies).
 pub fn default_base(root: &Path) -> Option<String> {
-    if let Some(target) = git(root, &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]) {
+    if let Some(target) = git(
+        root,
+        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+    ) {
         if let Some(name) = target.strip_prefix("refs/remotes/") {
-            if git(root, &["rev-parse", "--verify", "--quiet", &format!("{target}^{{commit}}")])
-                .is_some()
+            if git(
+                root,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("{target}^{{commit}}"),
+                ],
+            )
+            .is_some()
             {
                 return Some(name.to_string());
             }
@@ -126,8 +137,16 @@ pub fn default_base(root: &Path) -> Option<String> {
         ("refs/remotes/origin/main", "origin/main"),
         ("refs/remotes/origin/master", "origin/master"),
     ] {
-        if git(root, &["rev-parse", "--verify", "--quiet", &format!("{reference}^{{commit}}")])
-            .is_some()
+        if git(
+            root,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{reference}^{{commit}}"),
+            ],
+        )
+        .is_some()
         {
             return Some(name.to_string());
         }
@@ -158,11 +177,19 @@ pub fn git_info(path: &Path) -> ThreadInfo {
     info.branch = Some(branch);
     info.detached = detached;
 
-    if let Some(status) = git(&root, &["status", "--porcelain=v1", "--untracked-files=all"]) {
+    if let Some(status) = git(
+        &root,
+        &["status", "--porcelain=v1", "--untracked-files=all"],
+    ) {
         info.untracked = status.lines().filter(|line| line.starts_with("??")).count() as u32;
     }
     // A branch with no commits yet has no base; its tracked files count against the empty tree.
-    if git(&root, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).is_none() {
+    if git(
+        &root,
+        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+    )
+    .is_none()
+    {
         if let Some(numstat) = git(&root, &["hash-object", "-t", "tree", "--stdin"])
             .and_then(|empty| git(&root, &["diff", "--numstat", &empty, "--"]))
         {
@@ -176,9 +203,12 @@ pub fn git_info(path: &Path) -> ThreadInfo {
         .and_then(|base| git(&root, &["merge-base", base, "HEAD"]));
     if let Some(merge_base) = &merge_base {
         info.base = base;
-        info.ahead = git(&root, &["rev-list", "--count", &format!("{merge_base}..HEAD")])
-            .and_then(|count| count.trim().parse().ok())
-            .unwrap_or(0);
+        info.ahead = git(
+            &root,
+            &["rev-list", "--count", &format!("{merge_base}..HEAD")],
+        )
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap_or(0);
     }
     // The working tree against the merge-base covers commits and uncommitted changes.
     let from = merge_base.as_deref().unwrap_or("HEAD");
@@ -226,8 +256,9 @@ pub fn pull_request(root: &Path, branch: &str, gh: &Path) -> Option<PrInfo> {
 }
 
 /// Pull request lookups by repository root and branch, with when they ran.
-static PR_CACHE: Mutex<Option<HashMap<(PathBuf, String), (Instant, Option<PrInfo>)>>> =
-    Mutex::new(None);
+type PrCache = HashMap<(PathBuf, String), (Instant, Option<PrInfo>)>;
+
+static PR_CACHE: Mutex<Option<PrCache>> = Mutex::new(None);
 
 /// `pull_request`, reusing a lookup younger than a minute unless `refresh` is set.
 pub fn cached_pull_request(root: &Path, branch: &str, gh: &Path, refresh: bool) -> Option<PrInfo> {

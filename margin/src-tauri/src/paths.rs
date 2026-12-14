@@ -122,7 +122,9 @@ pub fn complete_with(input: &str, base: &Path, home: Option<&Path>, files: bool)
         } else {
             continue;
         };
-        let Ok(kind) = entry.file_type() else { continue };
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
         // Follow symlinks, so a link to a folder completes like one.
         let dir = kind.is_dir() || (kind.is_symlink() && entry.path().is_dir());
         if dir || files {

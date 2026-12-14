@@ -167,9 +167,11 @@ impl Service {
         let settings = self.settings()?;
         let heff = self.heff_config.lock().unwrap().clone();
         let agent = heff.agent.unwrap_or_else(|| settings.harness.clone());
-        let model = heff
-            .model
-            .or_else(|| (agent == settings.harness).then_some(settings.model).flatten());
+        let model = heff.model.or_else(|| {
+            (agent == settings.harness)
+                .then_some(settings.model)
+                .flatten()
+        });
         Ok((harness::get(&agent)?.info().id, model))
     }
     /// Heff's conversation, made the first time it is asked for.
@@ -178,7 +180,16 @@ impl Service {
             return Ok(task);
         }
         let (agent, model) = self.heff_agent()?;
-        self.create("", "Heff", model, None, Some(&agent), None, None, Some(HEFF_ID))
+        self.create(
+            "",
+            "Heff",
+            model,
+            None,
+            Some(&agent),
+            None,
+            None,
+            Some(HEFF_ID),
+        )
     }
     /// Sends the user's message to Heff, on the agent and model the config now names.
     /// Changing Heff's agent starts a new session, as one agent cannot resume another's.
@@ -1405,7 +1416,10 @@ impl Service {
             );
         }
         if !made.is_empty() {
-            let lines: Vec<String> = made.iter().map(|r| format!("- Done: {}", r.summary)).collect();
+            let lines: Vec<String> = made
+                .iter()
+                .map(|r| format!("- Done: {}", r.summary))
+                .collect();
             self.note(&task.id, &format!("App actions:\n{}", lines.join("\n")));
         }
         self.app_results
@@ -1478,7 +1492,10 @@ impl Service {
                 },
             )
             .map_err(|error| {
-                format!("made thread {} but its task was not sent: {error}", thread.id)
+                format!(
+                    "made thread {} but its task was not sent: {error}",
+                    thread.id
+                )
             })?;
         }
         Ok(thread)
@@ -1552,7 +1569,11 @@ impl Service {
             .filter_map(|t| t["id"].as_str())
             .collect();
         if let Ok(heff) = self.task(HEFF_ID) {
-            if heff.owned_terminals.iter().any(|id| !open.contains(id.as_str())) {
+            if heff
+                .owned_terminals
+                .iter()
+                .any(|id| !open.contains(id.as_str()))
+            {
                 self.update(HEFF_ID, |task| {
                     task.owned_terminals.retain(|id| open.contains(id.as_str()))
                 })?;

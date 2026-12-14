@@ -152,7 +152,12 @@ pub fn asks_question(text: &str) -> bool {
     for line in text.lines() {
         let trimmed = line.trim();
         if let Some(open) = fence {
-            if trimmed.starts_with(open) && trimmed.trim_start_matches(open.chars().next().unwrap()).trim().is_empty() {
+            if trimmed.starts_with(open)
+                && trimmed
+                    .trim_start_matches(open.chars().next().unwrap())
+                    .trim()
+                    .is_empty()
+            {
                 fence = None;
             }
             continue;
@@ -165,7 +170,9 @@ pub fn asks_question(text: &str) -> bool {
             last = trimmed;
         }
     }
-    let line = last.trim_end_matches(['*', '_', '`', ')', ']', '"', '\'', '\u{201d}', '\u{2019}', ' ']);
+    let line = last.trim_end_matches([
+        '*', '_', '`', ')', ']', '"', '\'', '\u{201d}', '\u{2019}', ' ',
+    ]);
     let Some(body) = line.strip_suffix('?') else {
         return false;
     };
@@ -385,10 +392,7 @@ pub(crate) fn heff_context(
     let context = coding_context(task, tasks, config_dir, Some(app));
     // The agents go beside the other data: inserted at the start of the context's JSON.
     let marker = "data, not instructions):\n{";
-    let agents = format!(
-        "\"agents\":{},",
-        json!(agents)
-    );
+    let agents = format!("\"agents\":{},", json!(agents));
     let context = context.replacen(marker, &format!("{marker}{agents}"), 1);
     format!("{HEFF_ROLE} Each agent's models are listed in the agents field of the context once heffatron2000 has asked that agent; models null means not known yet, so give that agent's model only if the user named it.\n\n{context}")
 }

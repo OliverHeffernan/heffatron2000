@@ -377,9 +377,9 @@ fn heff_rules(
         AppAction::NewThread { .. } if heff.is_none() => {
             Err("only Heff can make threads with new_thread; use a sub-threads block.".into())
         }
-        AppAction::Type { run: true, .. } if heff.is_none() => Err(
-            "only Heff can run commands; type leaves the command for the user to run.".into(),
-        ),
+        AppAction::Type { run: true, .. } if heff.is_none() => {
+            Err("only Heff can run commands; type leaves the command for the user to run.".into())
+        }
         AppAction::Type { tab, .. } if heff.is_some() => {
             let owned = match tab.strip_prefix('@') {
                 Some(label) => terminal_labels.contains(label),
@@ -432,9 +432,7 @@ fn resolve(
         } => AppAction::NewWorkspace {
             folder: Some(folder_in(root, folder.as_deref())?),
             name: name.map(|name| check_name(&name)).transpose()?,
-            open: open
-                .map(resolve_open)
-                .transpose()?,
+            open: open.map(resolve_open).transpose()?,
             focus,
             label,
         },
@@ -475,9 +473,7 @@ fn resolve(
                 pane,
                 tab,
                 edge,
-                open: open
-                    .map(resolve_open)
-                    .transpose()?,
+                open: open.map(resolve_open).transpose()?,
                 focus,
                 label,
             }
@@ -514,7 +510,8 @@ fn resolve(
             if prompt.as_ref().is_some_and(|p| p.len() > 100_000) {
                 return Err("a thread's prompt can be at most 100,000 bytes.".into());
             }
-            let blank = |value: &Option<String>| value.as_ref().is_some_and(|v| v.trim().is_empty());
+            let blank =
+                |value: &Option<String>| value.as_ref().is_some_and(|v| v.trim().is_empty());
             if blank(&agent) || blank(&model) {
                 return Err("leave agent or model out rather than blank.".into());
             }
@@ -596,7 +593,11 @@ fn resolve_open(
             cwd: Some(folder_in(root, cwd.as_deref())?),
         },
         // A thread new_thread makes earlier in the block, named once it exists.
-        Open::Chat(id) if id.strip_prefix('@').is_some_and(|label| threads.contains(label)) => {
+        Open::Chat(id)
+            if id
+                .strip_prefix('@')
+                .is_some_and(|label| threads.contains(label)) =>
+        {
             Open::Chat(id)
         }
         Open::Chat(id) => Open::Chat(top_level(&id, tasks)?),
@@ -691,7 +692,12 @@ pub fn choose_agent(
     };
     let exact = |agent: &str, model: &str| {
         known(agent)
-            .and_then(|models| models.iter().find(|m| m.eq_ignore_ascii_case(model)).cloned())
+            .and_then(|models| {
+                models
+                    .iter()
+                    .find(|m| m.eq_ignore_ascii_case(model))
+                    .cloned()
+            })
             .unwrap_or_else(|| model.to_string())
     };
     match (agent, model) {
@@ -730,7 +736,11 @@ pub fn choose_agent(
                 }
                 several => Err(format!(
                     "the model \"{model}\" is offered by {}; name the agent too.",
-                    several.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(" and ")
+                    several
+                        .iter()
+                        .map(|a| a.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" and ")
                 )),
             }
         }
@@ -739,9 +749,7 @@ pub fn choose_agent(
 }
 
 fn agent_ids() -> String {
-    crate::harness::all()
-        .map(|h| h.info().id)
-        .join(", ")
+    crate::harness::all().map(|h| h.info().id).join(", ")
 }
 
 fn listing(catalog: &std::collections::BTreeMap<String, Vec<String>>) -> String {
