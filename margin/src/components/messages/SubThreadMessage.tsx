@@ -1,12 +1,10 @@
 import { useContext, useState } from "react";
 import { CircleAlert, LoaderCircle, ShieldAlert, Square } from "lucide-react";
-import { AllTasks } from "../../lib/allTasks";
+import { AllTasks, OpenSubThread, SelectThread } from "../../lib/allTasks";
 import { api } from "../../lib/api";
 import { errorText } from "../../lib/format";
 import { useHarnesses } from "../../lib/harnesses";
 import type { Task } from "../../lib/types";
-import { Messages } from "./Messages";
-import { SubThreadApproval } from "./SubThreadApproval";
 import "./SubThreadMessage.css";
 
 const statusText: Record<Task["status"], string> = {
@@ -18,28 +16,42 @@ const statusText: Record<Task["status"], string> = {
   interrupted: "Stopped",
 };
 
-/** A sub-thread the agent started, shown in its parent's chat with its own conversation. */
+/** A sub-thread's status, as its card and its modal show it. */
+export function subThreadStatus(task: Task) {
+  const status = task.approvals.length ? "needsApproval" : task.status;
+  const replied = task.messages.some((message) => message.role === "assistant");
+  const fresh = task.status === "idle" && !replied;
+  return { status, text: fresh ? "Starting" : statusText[status] };
+}
+
+/** The status icon beside a sub-thread's status text. */
+export function SubThreadStatusIcon({ status }: { status: Task["status"] }) {
+  if (status === "running" || status === "asking") return <LoaderCircle className="spin" size={12} />;
+  if (status === "needsApproval") return <ShieldAlert size={12} />;
+  if (status === "error") return <CircleAlert size={12} />;
+  return null;
+}
+
+/** A sub-thread the agent started, shown in its parent's chat as a card that opens its
+ *  conversation in a modal over that chat. */
 export function SubThreadMessage({ id }: { id: string }) {
   const task = useContext(AllTasks).find((item) => item.id === id);
+  const openSubThread = useContext(OpenSubThread);
+  const selectThread = useContext(SelectThread);
   const { harnesses } = useHarnesses();
   const [error, setError] = useState<string | null>(null);
   if (!task) return <div className="sub-thread missing">Sub-thread unavailable</div>;
   const harness = harnesses.find((item) => item.id === task.harness);
   const working = ["running", "asking"].includes(task.status);
-  const status = task.approvals.length ? "needsApproval" : task.status;
-  const replied = task.messages.some((message) => message.role === "assistant");
-  const fresh = task.status === "idle" && !replied;
-  const act = (action: () => Promise<unknown>) => {
-    setError(null);
-    action().catch((failure) => setError(errorText(failure)));
-  };
+  const { status, text } = subThreadStatus(task);
   return (
-    <details
-      className="sub-thread"
-      data-thread-id={task.id}
-      open={task.approvals.length > 0 || undefined}
-    >
-      <summary>
+    <div className="sub-thread" data-thread-id={task.id}>
+      <button
+        type="button"
+        className="sub-thread-open"
+        title="Open sub-thread"
+        onClick={() => (openSubThread ?? selectThread)(task.id)}
+      >
         {/* Trusted markup from the backend's harness list, never from agent output. */}
         <span
           className="sub-thread-icon"
@@ -49,45 +61,29 @@ export function SubThreadMessage({ id }: { id: string }) {
         />
         <span className="sub-thread-title">{task.title}</span>
         <span className={`sub-thread-status ${status}`}>
-          {working && <LoaderCircle className="spin" size={12} />}
-          {status === "needsApproval" && <ShieldAlert size={12} />}
-          {status === "error" && <CircleAlert size={12} />}
-          {fresh ? "Starting" : statusText[status]}
+          <SubThreadStatusIcon status={status} />
+          {text}
         </span>
-        {(working || task.status === "needsApproval") && (
-          <button
-            type="button"
-            className="icon sub-thread-stop"
-            aria-label={`Stop ${task.title}`}
-            title="Stop sub-thread"
-            onClick={(event) => {
-              event.preventDefault();
-              act(() => api.interrupt(task.id));
-            }}
-          >
-            <Square size={11} />
-          </button>
-        )}
-      </summary>
-      <div className="sub-thread-body">
-        {(error || task.error) && (
-          <p className="sub-thread-error" role="alert">
-            {error || task.error}
-          </p>
-        )}
-        {task.approvals.map((approval) => (
-          <SubThreadApproval key={approval.id} taskId={task.id} approval={approval} act={act} />
-        ))}
-        <Messages
-          messages={task.messages.filter(
-            // The checkout-setup notice opens the chat; later system notes, such as an
-            // undelivered message, still show.
-            (message, index) => index > 0 || message.role !== "system",
-          )}
-          label={`Sub-thread: ${task.title}`}
-          taskId={task.id}
-        />
-      </div>
-    </details>
+      </button>
+      {(working || task.status === "needsApproval") && (
+        <button
+          type="button"
+          className="icon sub-thread-stop"
+          aria-label={`Stop ${task.title}`}
+          title="Stop sub-thread"
+          onClick={() => {
+            setError(null);
+            api.interrupt(task.id).catch((failure) => setError(errorText(failure)));
+          }}
+        >
+          <Square size={11} />
+        </button>
+      )}
+      {error && (
+        <p className="sub-thread-error" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
   );
 }

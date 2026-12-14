@@ -25,7 +25,7 @@ function covered() {
   return (
     dragging ||
     !!document.querySelector(
-      'dialog[open], [role="dialog"][aria-modal="true"], .pane-group-dragging, .pane-drop-preview, .tab-drag-ghost',
+      'dialog[open], [role="dialog"][aria-modal="true"]:not(.pane-modal), .pane-group-dragging, .pane-drop-preview, .tab-drag-ghost',
     )
   );
 }

@@ -215,6 +215,8 @@ export function usePaneKeys(options: PaneKeys) {
       if (ignored || !enabled()) return;
       const target = event.target instanceof Element ? event.target : null;
       if (target?.closest('[role="menu"], [role="listbox"], [role="combobox"]')) return;
+      // A modal over a pane keeps its keys, including Escape, from that pane.
+      if (target?.closest(".pane-modal")) return;
       // Enter on a button, link or field keeps its own meaning; tabs and the log descend.
       const control = !!target?.closest(
         'button:not([role="tab"]), a, summary, input, select, textarea',
