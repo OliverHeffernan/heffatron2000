@@ -210,9 +210,11 @@ export function CommandPalette({ open, root, onClose }: CommandPaletteProps) {
     <footer className="palette-footer">
       {level.kind === "list" ? (
         <>
-          <span>
-            <kbd>↵</kbd> {rows[active]?.item.open ? "Open" : "Run"}
-          </span>
+          {(rows[active]?.item.open || rows[active]?.item.run) && (
+            <span>
+              <kbd>↵</kbd> {rows[active]?.item.open ? "Open" : "Run"}
+            </span>
+          )}
           <span>
             <kbd>⌃J</kbd>
             <kbd>⌃K</kbd> Move

@@ -25,17 +25,19 @@ export function fuzzyMatch(query: string, text: string): FuzzyMatch | null {
   let previous = -2;
   for (const char of needle) {
     if (char === " ") continue;
-    // Prefer the next word start holding this character, else its next occurrence.
-    let index = -1;
-    for (let scan = lower.indexOf(char, from); scan >= 0; scan = lower.indexOf(char, scan + 1)) {
-      if (boundary(text, scan)) {
-        index = scan;
-        break;
-      }
-    }
+    // Continue a run if the next character matches, else prefer the next word start
+    // holding this character, else its next occurrence.
     const next = lower.indexOf(char, from);
     if (next < 0) return null;
-    if (index < 0 || (next === previous + 1 && !boundary(text, index))) index = next;
+    let index = next;
+    if (next !== previous + 1) {
+      for (let scan = next; scan >= 0; scan = lower.indexOf(char, scan + 1)) {
+        if (boundary(text, scan)) {
+          index = scan;
+          break;
+        }
+      }
+    }
     score += index === previous + 1 ? 6 : boundary(text, index) ? 8 : 1;
     score -= Math.min(index - from, 10) * 0.2;
     indices.push(index);
