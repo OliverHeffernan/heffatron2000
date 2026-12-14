@@ -18,7 +18,27 @@ interface WorkspaceListProps {
   entering: ReadonlySet<string>;
 }
 
-/** A workspace's terminals and chats, and how many chats are working or need you. */
+/** The workspace's chats plus every sub-thread whose root ancestor is one of them, each
+ *  once. Sub-threads run in their own worktree folders, so they go by ancestry instead. */
+function threadsUnder(chats: Task[], tasks: Task[]) {
+  const byId = new Map(tasks.map((task) => [task.id, task]));
+  const roots = new Set(chats.map((task) => task.id));
+  const found = new Map(chats.map((task) => [task.id, task]));
+  for (const task of tasks) {
+    if (!task.parentId || found.has(task.id)) continue;
+    const seen = new Set<string>();
+    let root: Task | undefined = task;
+    while (root?.parentId && !seen.has(root.id)) {
+      seen.add(root.id);
+      root = byId.get(root.parentId);
+    }
+    if (root && roots.has(root.id)) found.set(task.id, task);
+  }
+  return [...found.values()];
+}
+
+/** A workspace's terminals and chats, how many chats need you, and how many threads,
+ *  sub-threads included, are working. */
 function summary(workspace: Workspace, tasks: Task[]) {
   const tabs = panesOf(workspace.layout).flatMap((pane) => pane.tabs);
   const chats = tabs
@@ -27,7 +47,7 @@ function summary(workspace: Workspace, tasks: Task[]) {
     .filter((task): task is Task => Boolean(task));
   const terminals = tabs.filter((item) => item.widget === "terminal").length;
   const browsers = tabs.filter((item) => item.widget === "browser").length;
-  const busy = chats.filter(working).length;
+  const busy = threadsUnder(chats, tasks).filter(working).length;
   const attention = chats.filter(
     (task) => task.status === "needsApproval" || task.status === "error" || task.approvals.length,
   ).length;
