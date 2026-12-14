@@ -690,6 +690,39 @@ main {
   padding: 2px;
   border: 0;
 }
+.message-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 0;
+}
+.message-image {
+  display: block;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: none;
+  overflow: hidden;
+  cursor: zoom-in;
+}
+.message-image img {
+  display: block;
+  max-width: min(320px, 100%);
+  max-height: 240px;
+  object-fit: contain;
+}
+.message-image.expanded {
+  cursor: zoom-out;
+}
+.message-image.expanded img {
+  max-width: 100%;
+  max-height: none;
+}
+.message-image.placeholder {
+  width: 120px;
+  height: 80px;
+  background: var(--hover);
+}
 .composer-attachment-error {
   margin: 6px 0 0;
   color: var(--red);
