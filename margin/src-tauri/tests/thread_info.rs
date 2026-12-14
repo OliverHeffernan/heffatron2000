@@ -1,6 +1,6 @@
 use margin_core::{
     git,
-    thread_info::{self, PrInfo, ThreadInfo},
+    thread_info::{self, ThreadInfo},
 };
 use std::{fs, path::Path};
 
@@ -242,7 +242,7 @@ echo '{{"number":123,"url":"https://github.com/o/r/pull/123","state":"OPEN","isD
         &repo,
         &["remote", "add", "origin", "https://example.invalid/o/r.git"],
     );
-    let expected = PrInfo {
+    let expected = thread_info::PrInfo {
         number: 123,
         url: "https://github.com/o/r/pull/123".into(),
         state: "draft".into(),
