@@ -45,9 +45,10 @@ impl Store {
         ).map_err(|e| e.to_string())?;
         // Never replay a possibly side-effecting turn after a crash or app quit.
         // "reviewing" is the status older versions gave threads writing a change brief.
+        // "asking" threads finished their turn with a question, so they keep waiting.
         let heff = store.task(crate::model::HEFF_ID).ok();
         for mut task in store.state()?.tasks.into_iter().chain(heff) {
-            if ["running", "reviewing", "asking", "needsApproval"].contains(&task.status.as_str()) {
+            if ["running", "reviewing", "needsApproval"].contains(&task.status.as_str()) {
                 task.status = "interrupted".into();
                 task.approvals.clear();
                 task.error = Some("The app closed while this task was active. Inspect its working folder before continuing; no request was replayed.".into());

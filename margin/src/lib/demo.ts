@@ -390,7 +390,7 @@ function checkoutAvailable(path: string) {
       (task) =>
         task.worktreePath === path &&
         (pending.has(task.id) ||
-          ["running", "asking", "needsApproval"].includes(task.status) ||
+          ["running", "needsApproval"].includes(task.status) ||
           task.approvals.length),
     )
   ) {
@@ -570,7 +570,7 @@ export const demoApi: MarginApi = {
     if (
       archived &&
       (pending.has(taskId) ||
-        ["running", "asking", "needsApproval"].includes(task.status) ||
+        ["running", "needsApproval"].includes(task.status) ||
         task.approvals.length)
     ) {
       throw new Error("Stop or finish this thread and resolve approvals before archiving it.");

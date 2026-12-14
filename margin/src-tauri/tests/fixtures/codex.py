@@ -70,6 +70,10 @@ def run(params, turn, cancelled):
         answer = send_messages([{"to": sender(prompt), "text": "Use notes.txt"}])
     elif coding and "PING_PONG" in prompt:
         answer = send_messages([{"to": sender(prompt) or prompt.split()[-1], "text": "PING_PONG"}])
+    elif coding and "ASK_QUESTION" in prompt:
+        answer = "I looked at both options.\n\n```text\nnot a question\n```\n\nWhich file should I edit?"
+    elif coding and "ANSWERED" in prompt:
+        answer = "Thanks, I will edit that one."
     elif coding and "QUICK" in prompt:
         name = prompt.split()[-1]
         Path(name).write_text("done\n")

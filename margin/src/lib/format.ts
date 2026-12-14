@@ -23,14 +23,14 @@ export function errorText(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Whether the agent is in the middle of a turn, including one paused on a question to
- *  the user: its CLI process is alive and the composer cannot start a new turn. Use this
- *  for controls, not for counting threads as working. */
+/** Whether the agent is in the middle of a turn that new messages steer. An "asking"
+ *  thread has finished its turn with a question, so a message answers it in a new turn.
+ *  Use this for controls, not for counting threads as working. */
 export function inTurn(task: Task) {
-  return ["running", "asking"].includes(task.status);
+  return task.status === "running";
 }
 
-/** A turn is in progress, including one paused on a question or a permission request. */
+/** A turn is in progress, including one paused on a permission request. */
 export function interruptible(task: Task) {
   return inTurn(task) || task.status === "needsApproval";
 }

@@ -10,7 +10,7 @@ import "./SubThreadMessage.css";
 const statusText: Record<Task["status"], string> = {
   idle: "Done",
   running: "Working",
-  asking: "Needs your answer",
+  asking: "Asked a question",
   needsApproval: "Needs approval",
   error: "Failed",
   interrupted: "Stopped",

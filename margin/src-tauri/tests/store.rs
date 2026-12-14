@@ -136,3 +136,24 @@ fn threads_saved_by_older_versions_load_and_move_their_history_out() {
     assert_eq!(reloaded.snapshots, task.snapshots);
     assert_eq!(reloaded.evidence, task.evidence);
 }
+
+#[test]
+fn startup_interrupts_active_turns_but_keeps_threads_waiting_on_an_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("state");
+    let path = data.join("margin.sqlite3");
+    let mut asking = thread(&data);
+    let mut running = thread(&data);
+    {
+        let store = Store::open(&path).unwrap();
+        asking.status = "asking".into();
+        running.status = "running".into();
+        store.save(&asking).unwrap();
+        store.save(&running).unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    let asking = store.task(&asking.id).unwrap();
+    assert_eq!(asking.status, "asking");
+    assert!(asking.error.is_none());
+    assert_eq!(store.task(&running.id).unwrap().status, "interrupted");
+}

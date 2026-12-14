@@ -100,7 +100,7 @@ export function WorkspaceView(props: WorkspaceViewProps) {
       if (!task) continue;
       const before = previous.current.get(task.id);
       previous.current.set(task.id, task.status);
-      if (!before || !["running", "asking", "needsApproval"].includes(before)) continue;
+      if (!before || !["running", "needsApproval"].includes(before)) continue;
       if (task.status === "idle") mark(item.id, "done");
       if (task.status === "error") mark(item.id, "failed");
     }

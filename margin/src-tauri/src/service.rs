@@ -88,6 +88,8 @@ struct Runtime {
     hops: AtomicU32,
     /// Whether this turn messaged the thread's parent, which then replaces its result report.
     messaged_parent: AtomicBool,
+    /// Whether the agent called its harness's ask-the-user tool during this turn.
+    asked: AtomicBool,
 }
 pub enum Action {
     /// A chat message and the files attached to it.
@@ -407,7 +409,7 @@ impl Service {
             let mut task = store.task(task_id)?;
             if archived
                 && (active.contains_key(task_id)
-                    || ["running", "asking", "needsApproval"].contains(&task.status.as_str())
+                    || ["running", "needsApproval"].contains(&task.status.as_str())
                     || !task.approvals.is_empty())
             {
                 return Err(
@@ -944,6 +946,7 @@ impl Service {
                     _ => 0,
                 }),
                 messaged_parent: AtomicBool::new(false),
+                asked: AtomicBool::new(false),
             });
             active.insert(task_id.into(), runtime.clone());
             runtime
@@ -987,11 +990,16 @@ impl Service {
                     } else {
                         "Stopped. Partial changes remain in the local worktree; capture a diff to inspect them."
                     }.into());
-                } else if let Err(error) = result {
-                    task.status = "error".into();
-                    task.error = Some(error);
                 } else {
-                    task.status = "idle".into();
+                    match result {
+                        Err(error) => {
+                            task.status = "error".into();
+                            task.error = Some(error);
+                        }
+                        // The turn is over, but it ended on a question for the user.
+                        Ok(true) => task.status = "asking".into(),
+                        Ok(false) => task.status = "idle".into(),
+                    }
                 }
             });
             service.active.lock().unwrap().remove(&task_id);
@@ -1171,7 +1179,7 @@ impl Service {
         action: Action,
         attachments: Vec<Attachment>,
         runtime: &Runtime,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let task = self.task(task_id)?;
         let (message, input) = match action {
             Action::Code(text, _) => (
@@ -1230,8 +1238,9 @@ impl Service {
             .run_turn(task_id, runtime, session.as_ref(), &parts)
             .await?;
         if runtime.cancelled.load(Ordering::Relaxed) {
-            return Ok(());
+            return Ok(false);
         }
+        let asking = runtime.asked.load(Ordering::Relaxed) || prompts::asks_question(&answer);
         let hops = runtime.hops.load(Ordering::Relaxed);
         if let Some(requests) = prompts::sub_thread_requests(&answer) {
             if task.is_heff() {
@@ -1251,13 +1260,14 @@ impl Service {
             self.apply_app_actions(&task, requests, hops);
         }
         if task.is_heff() {
-            return Ok(());
+            return Ok(asking);
         }
         // A sub-thread's work is inspected by its parent, not with a saved diff of its own.
         if task.repo_path.is_empty() || task.parent_id.is_some() {
-            return Ok(());
+            return Ok(asking);
         }
-        self.save_snapshot(task_id)
+        self.save_snapshot(task_id)?;
+        Ok(asking)
     }
     /// Checks the app actions a turn asked for and sends the accepted ones to the window.
     /// Only a top-level thread's turn that the user started may change the window.
@@ -2026,6 +2036,7 @@ impl Service {
                     })?;
                     self.flush(task_id);
                 }
+                Event::AskedUser => runtime.asked.store(true, Ordering::Relaxed),
                 Event::Unsupported(request) => {
                     self.update(task_id, |task| task.messages.push(Message::new("system", &format!("Unsupported {name} request {request} was refused. Continue in {name} directly if this task requires it."))))?;
                 }

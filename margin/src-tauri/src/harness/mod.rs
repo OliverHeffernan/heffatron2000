@@ -83,6 +83,9 @@ pub enum Event {
     ApprovalResolved(String),
     /// A request the app refused because it cannot handle it.
     Unsupported(String),
+    /// The agent called the harness's ask-the-user tool, which the app answers by
+    /// telling it to ask in its final message; the turn then ends waiting on the user.
+    AskedUser,
     TurnEnded(TurnEnd),
 }
 

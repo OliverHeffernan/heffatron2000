@@ -16,7 +16,9 @@ use std::{
 };
 
 const IDENTIFIER: &str = "dev.heffatron2000.desktop";
-const ACTIVE: [&str; 3] = ["running", "asking", "needsApproval"];
+/// A turn is in progress. A thread that is "asking" has finished its turn with a
+/// question for the user, so waiting on it ends.
+const ACTIVE: [&str; 2] = ["running", "needsApproval"];
 
 const HELP: &str = "ht2 — heffatron2000 from the terminal
 
@@ -687,6 +689,10 @@ fn wait(task_id: &str) -> Result<i32, String> {
             return Ok(match task.status.as_str() {
                 "idle" => {
                     println!("{} Ready · {}", short(&task.id), task.title);
+                    0
+                }
+                "asking" => {
+                    println!("{} {} · {}", short(&task.id), status_label("asking"), task.title);
                     0
                 }
                 status => {
