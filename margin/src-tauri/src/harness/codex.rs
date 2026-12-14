@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin},
     sync::{mpsc, oneshot, Mutex},
 };
@@ -83,55 +83,43 @@ impl Client {
         let stdin = child.stdin.take().ok_or("Codex stdin unavailable")?;
         let stdout = child.stdout.take().ok_or("Codex stdout unavailable")?;
         let stderr = child.stderr.take().ok_or("Codex stderr unavailable")?;
+        let errors = process::StderrTail::new(stderr);
         let pending = Arc::new(Mutex::new(HashMap::<u64, Reply>::new()));
         let (tx, rx) = mpsc::channel(256);
         let replies = pending.clone();
         tokio::spawn(async move {
-            let mut reader = BufReader::new(stdout);
-            loop {
-                let mut line = String::new();
-                match reader.read_line(&mut line).await {
-                    Ok(0) => break,
-                    Ok(_) => match serde_json::from_str::<Value>(&line) {
-                        Ok(message) => {
-                            if message.get("method").is_none() {
-                                if let Some(id) = message["id"].as_u64() {
-                                    if let Some(reply) = replies.lock().await.remove(&id) {
-                                        let result = if message.get("error").is_some() {
-                                            Err(format!(
-                                                "Codex: {}",
-                                                message["error"]["message"]
-                                                    .as_str()
-                                                    .unwrap_or("request failed")
-                                            ))
-                                        } else {
-                                            Ok(message["result"].clone())
-                                        };
-                                        let _ = reply.send(result);
-                                    }
-                                }
-                            } else if tx.send(message).await.is_err() {
-                                break;
-                            }
-                        }
-                        Err(_) => {
-                            let _ = tx.send(json!({"method":"margin/protocolError","params":{"message":"Codex returned malformed JSON. The session was stopped; no request was replayed."}})).await;
-                            break;
-                        }
-                    },
-                    Err(_) => break,
+            let mut lines = BufReader::new(stdout).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                // Skip anything that is not a protocol message, such as a stray warning.
+                let Ok(message) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                if message.get("method").is_some() {
+                    if tx.send(message).await.is_err() {
+                        break;
+                    }
+                } else if let Some(id) = message["id"].as_u64() {
+                    if let Some(reply) = replies.lock().await.remove(&id) {
+                        let _ = reply.send(if message.get("error").is_some() {
+                            Err(format!(
+                                "Codex: {}",
+                                message["error"]["message"]
+                                    .as_str()
+                                    .unwrap_or("request failed")
+                            ))
+                        } else {
+                            Ok(message["result"].clone())
+                        });
+                    }
                 }
             }
+            let reason = errors.exit_reason("Codex").await;
             for (_, sender) in replies.lock().await.drain() {
-                let _ = sender.send(Err("Codex disconnected. The request may have run; inspect the task before continuing.".into()));
+                let _ = sender.send(Err(reason.clone()));
             }
-            let _ = tx.send(json!({"method":"margin/disconnected"})).await;
-        });
-        tokio::spawn(async move {
-            // Drain stderr to avoid pipe deadlock; credentials/config output is not persisted.
-            let mut reader = stderr;
-            let mut bytes = [0; 4096];
-            while matches!(reader.read(&mut bytes).await, Ok(n) if n > 0) {}
+            let _ = tx
+                .send(json!({"method":"margin/disconnected","params":{"message":reason}}))
+                .await;
         });
         let client = Arc::new(Self {
             stdin: Mutex::new(stdin),
@@ -342,75 +330,17 @@ struct EffortOption {
     reasoning_effort: String,
 }
 
-/// The permission profile every thread runs under. Codex's sandbox enforces it for
-/// every command, so only a command the user approves to run outside the sandbox escapes it.
-const PROFILE: &str = "heffatron2000";
-/// Env files the sandbox keeps unreadable and unwritable anywhere under a root.
-const ENV_FILES: [&str; 3] = ["**/.env", "**/.env.*", "**/*.env"];
-/// Package registries commands may download from without asking, through Codex's
-/// network proxy. Every other host is refused, including Git remotes, so pushing
-/// and other network access still ask.
-const REGISTRIES: [&str; 14] = [
-    "registry.npmjs.org",
-    "registry.yarnpkg.com",
-    "pypi.org",
-    "files.pythonhosted.org",
-    "crates.io",
-    "index.crates.io",
-    "static.crates.io",
-    "proxy.golang.org",
-    "sum.golang.org",
-    "rubygems.org",
-    "repo.maven.apache.org",
-    "codeload.github.com",
-    "objects.githubusercontent.com",
-    "raw.githubusercontent.com",
-];
-
-/// Codex config that selects [`PROFILE`]: the `:workspace` profile plus the extra
-/// writable folders and the checkout's Git folder, downloads from package registries,
-/// and no access to env files in the checkout or the other folders the session protects.
-fn permissions(config: &SessionConfig) -> Value {
-    let deny: serde_json::Map<String, Value> = ENV_FILES
+/// Codex's own `workspace-write` sandbox, as the Codex CLI uses by default: commands
+/// write the checkout and the extra folders, including its Git folders so commits do
+/// not ask, and anything else, such as network access, asks the user.
+fn sandbox(config: &SessionConfig) -> Value {
+    let roots: Vec<String> = config
+        .writable
         .iter()
-        .map(|glob| (glob.to_string(), json!("deny")))
+        .chain(config.git)
+        .map(|dir| dir.to_string_lossy().into())
         .collect();
-    let mut filesystem = serde_json::Map::new();
-    // Linux and Windows list matching files when each command starts; macOS matches patterns.
-    filesystem.insert("glob_scan_max_depth".into(), json!(8));
-    filesystem.insert(":workspace_roots".into(), Value::Object(deny.clone()));
-    for dir in config.writable {
-        filesystem.insert(dir.to_string_lossy().into(), json!("write"));
-    }
-    for dir in config.protected {
-        filesystem.insert(dir.to_string_lossy().into(), Value::Object(deny.clone()));
-    }
-    // Commits and branches without asking. `:workspace` keeps .git read-only so that
-    // nothing can plant a hook or config that later runs outside the sandbox; those stay so.
-    for git in config.git {
-        // Codex protects a worktree's own Git folder by name, so it needs its own rule.
-        filesystem.insert(git.to_string_lossy().into(), json!("write"));
-        for name in ["hooks", "config"] {
-            // A rule needs an existing path: the Linux sandbox refuses missing ones.
-            let path = git.join(name);
-            if path.exists() {
-                filesystem.insert(path.to_string_lossy().into(), json!("read"));
-            }
-        }
-    }
-    let domains: serde_json::Map<String, Value> = REGISTRIES
-        .iter()
-        .map(|host| (host.to_string(), json!("allow")))
-        .collect();
-    json!({
-        "default_permissions": PROFILE,
-        "features": {"network_proxy": true},
-        "permissions": {PROFILE: {
-            "extends": ":workspace",
-            "filesystem": filesystem,
-            "network": {"enabled": true, "domains": domains},
-        }},
-    })
+    json!({"sandbox_workspace_write": {"writable_roots": roots}})
 }
 
 struct CodexSession {
@@ -439,24 +369,18 @@ impl CodexSession {
             return Err(NOT_SIGNED_IN.into());
         }
         let cwd = cwd.to_string_lossy().to_string();
-        // No "sandbox" here: Codex ignores a permission profile when one is set.
-        let mut params = json!({"cwd":cwd,"approvalPolicy":"on-request","model":config.model,"config":permissions(&config)});
-        let (thread, response) = if let Some(thread) = config.resume {
+        let mut params = json!({"cwd":cwd,"approvalPolicy":"on-request","sandbox":"workspace-write","model":config.model,"config":sandbox(&config)});
+        let thread = if let Some(thread) = config.resume {
             params["threadId"] = thread.into();
-            let response = client.request("thread/resume", params).await?;
-            (thread.to_string(), response)
+            client.request("thread/resume", params).await?;
+            thread.to_string()
         } else {
             let response = client.request("thread/start", params).await?;
-            let thread = response["thread"]["id"]
+            response["thread"]["id"]
                 .as_str()
                 .ok_or("Codex did not return a thread ID")?
-                .to_string();
-            (thread, response)
+                .to_string()
         };
-        // Fail closed: without the profile, env files would be readable.
-        if response["activePermissionProfile"]["id"] != PROFILE {
-            return Err("Codex did not apply heffatron2000's sandbox profile, which keeps .env files unreadable, so the turn was not started. Check that no managed Codex requirements restrict permission profiles.".into());
-        }
         Ok(Self {
             client,
             thread,
@@ -509,7 +433,7 @@ impl Session for CodexSession {
                 return event;
             }
         }
-        Event::TurnEnded(TurnEnd::Disconnected)
+        Event::TurnEnded(TurnEnd::Disconnected("Codex exited.".into()))
     }
     async fn interrupt(&self) -> Result<(), String> {
         let turn = self.turn.lock().await.clone();
@@ -551,8 +475,9 @@ impl CodexSession {
     async fn translate(&self, event: &Value, turn: &str) -> Option<Event> {
         let method = event["method"].as_str().unwrap_or_default();
         let p = &event["params"];
-        if method == "margin/disconnected" || method == "margin/protocolError" {
-            return Some(Event::TurnEnded(TurnEnd::Disconnected));
+        if method == "margin/disconnected" {
+            let reason = p["message"].as_str().unwrap_or("Codex exited.");
+            return Some(Event::TurnEnded(TurnEnd::Disconnected(reason.into())));
         }
         // Requests are answered whatever thread or turn they come from: Codex waits for
         // every answer. This app-server belongs to this session alone, so its other threads
@@ -619,7 +544,7 @@ impl CodexSession {
             let refused = self.client.send(json!({"id":request_id,"error":{"code":-32601,"message":"heffatron2000 does not support this request in this context"}})).await;
             return Some(match refused {
                 Ok(()) => Event::Unsupported(method.into()),
-                Err(_) => Event::TurnEnded(TurnEnd::Disconnected),
+                Err(error) => Event::TurnEnded(TurnEnd::Disconnected(error)),
             });
         }
         if method == "serverRequest/resolved" {
@@ -680,12 +605,40 @@ impl CodexSession {
                     _ => None,
                 }
             }
-            "error" if !p["willRetry"].as_bool().unwrap_or(false) => {
-                Some(Event::TurnEnded(TurnEnd::Failed(format!(
-                    "Codex: {}",
-                    p["error"]["message"].as_str().unwrap_or("turn failed")
-                ))))
+            "error" => {
+                let message = p["error"]["message"].as_str().unwrap_or("turn failed");
+                Some(if p["willRetry"].as_bool().unwrap_or(false) {
+                    Event::Notice(format!("Codex: {message} Retrying."))
+                } else {
+                    Event::TurnEnded(TurnEnd::Failed(format!("Codex: {message}")))
+                })
             }
+            // Codex does not finish a turn its thread failed under.
+            "thread/status/changed" if p["status"]["type"] == "systemError" => {
+                *self.turn.lock().await = None;
+                Some(Event::TurnEnded(TurnEnd::Failed(
+                    "Codex stopped this thread after an internal error.".into(),
+                )))
+            }
+            "warning" | "guardianWarning" => Some(notice(&p["message"], &Value::Null)),
+            "configWarning" | "deprecationNotice" => Some(notice(&p["summary"], &p["details"])),
+            "mcpServer/startupStatus/updated" if p["status"] == "failed" => {
+                Some(Event::Notice(format!(
+                    "Codex could not start MCP server {}: {}",
+                    display(&p["name"]),
+                    p["error"].as_str().unwrap_or("unknown error")
+                )))
+            }
+            "windows/worldWritableWarning" => Some(Event::Notice(format!(
+                "Codex's Windows sandbox cannot protect folders anyone can write to, such as {}.",
+                p["samplePaths"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))),
             "turn/completed" if p["turn"]["id"].as_str() == Some(turn) => {
                 *self.turn.lock().await = None;
                 Some(Event::TurnEnded(match p["turn"]["status"].as_str() {
@@ -702,6 +655,15 @@ impl CodexSession {
             _ => None,
         }
     }
+}
+
+/// A Codex warning as a note: its message, then any details.
+fn notice(message: &Value, details: &Value) -> Event {
+    let message = message.as_str().unwrap_or("warning");
+    Event::Notice(match details.as_str().filter(|d| !d.trim().is_empty()) {
+        Some(details) => format!("Codex: {message}\n{details}"),
+        None => format!("Codex: {message}"),
+    })
 }
 
 fn input_json(input: &[Input]) -> Vec<Value> {

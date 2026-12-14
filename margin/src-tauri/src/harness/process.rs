@@ -1,6 +1,10 @@
 //! Locating and launching CLI processes so they can be stopped as a group.
-use std::{ffi::OsString, path::PathBuf};
-use tokio::process::Command;
+use std::{
+    ffi::OsString,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+use tokio::{io::AsyncReadExt, process::Command};
 
 /// GUI applications on macOS do not inherit a login shell's PATH.
 fn search_path() -> Option<OsString> {
@@ -67,6 +71,45 @@ pub fn command(path: &str, npm_entry: &str) -> Result<Command, String> {
     #[cfg(windows)]
     command.creation_flags(0x08000000);
     Ok(command)
+}
+
+/// A CLI's stderr, drained so it cannot block on a full pipe, keeping the last 2,000
+/// characters to explain why the CLI stopped.
+pub struct StderrTail {
+    text: Arc<Mutex<String>>,
+    drained: tokio::task::JoinHandle<()>,
+}
+
+impl StderrTail {
+    pub fn new(mut stderr: tokio::process::ChildStderr) -> Self {
+        let text = Arc::new(Mutex::new(String::new()));
+        let tail = text.clone();
+        let drained = tokio::spawn(async move {
+            let mut bytes = [0; 4096];
+            while let Ok(n @ 1..) = stderr.read(&mut bytes).await {
+                let mut tail = tail.lock().unwrap();
+                tail.push_str(&String::from_utf8_lossy(&bytes[..n]));
+                let excess = tail.len().saturating_sub(2000);
+                let cut = (excess..=tail.len())
+                    .find(|i| tail.is_char_boundary(*i))
+                    .unwrap_or(0);
+                tail.drain(..cut);
+            }
+        });
+        Self { text, drained }
+    }
+
+    /// Why the CLI's output ended: "<name> exited", with the end of its stderr when it
+    /// wrote any. Waits briefly for the rest of stderr, which can arrive after stdout closes.
+    pub async fn exit_reason(self, name: &str) -> String {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), self.drained).await;
+        let stderr = self.text.lock().unwrap().trim().to_string();
+        if stderr.is_empty() {
+            format!("{name} exited.")
+        } else {
+            format!("{name} exited: {stderr}")
+        }
+    }
 }
 
 /// Stops the process and everything it started.

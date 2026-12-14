@@ -385,24 +385,3 @@ async fn secrets_a_turn_asks_for_reach_the_agent_only_as_private_files() {
     );
     service.shutdown().await;
 }
-
-#[tokio::test]
-async fn a_codex_thread_without_the_env_denying_profile_does_not_start() {
-    let dir = tempfile::tempdir().unwrap();
-    let service = service(dir.path());
-    let task = service.create_task("", "Unprotected", None).unwrap();
-    // The fixture then answers like a Codex whose managed config overrides the profile.
-    fs::write(Path::new(&task.worktree_path).join("IGNORE_PROFILE"), "").unwrap();
-    let done = send(&service, &task.id, "QUICK hello".into()).await;
-    assert_eq!(done.status, "error");
-    assert!(
-        done.error
-            .as_deref()
-            .unwrap()
-            .contains("keeps .env files unreadable"),
-        "{:?}",
-        done.error
-    );
-    assert!(answers(&done).is_empty());
-    service.shutdown().await;
-}

@@ -1160,24 +1160,16 @@ impl Service {
                 }
             }
         }
-        // A worktree leaves untracked .env files behind in the project's own checkout.
-        let protected: Vec<PathBuf> = (!task.repo_path.is_empty())
-            .then(|| fs::canonicalize(&task.repo_path).ok())
-            .flatten()
-            .filter(|project| *project != checkout)
-            .into_iter()
-            .collect();
         // Agents get plain paths, such as C:\dir rather than the \\?\C:\dir that
         // canonicalize gives on Windows: Codex compares its sandbox rules and working
         // folder in the plain form, and Windows shells cannot start in a verbatim folder.
         let plain = |paths: Vec<PathBuf>| paths.iter().map(|p| plain_path(p)).collect::<Vec<_>>();
-        let (writable, protected, git) = (plain(writable), plain(protected), plain(git));
+        let (writable, git) = (plain(writable), plain(git));
         let config = SessionConfig {
             model: task.model.as_deref(),
             effort: task.effort.as_deref(),
             resume,
             writable: &writable,
-            protected: &protected,
             git: &git,
         };
         let session = harness
@@ -1980,7 +1972,7 @@ impl Service {
                             Ok(String::new())
                         }
                         TurnEnd::Failed(error) => Err(error),
-                        TurnEnd::Disconnected => Err(format!("{name} disconnected. The request may have run; inspect the worktree before continuing.")),
+                        TurnEnd::Disconnected(reason) => Err(format!("{reason}\nThe request may have run; inspect the worktree before continuing.")),
                     };
                 }
                 Event::AssistantDelta { item, text } => {
@@ -2060,6 +2052,7 @@ impl Service {
                     self.flush(task_id);
                 }
                 Event::AskedUser => runtime.asked.store(true, Ordering::Relaxed),
+                Event::Notice(text) => self.note(task_id, &text),
                 Event::Unsupported(request) => {
                     self.update(task_id, |task| task.messages.push(Message::new("system", &format!("Unsupported {name} request {request} was refused. Continue in {name} directly if this task requires it."))))?;
                 }

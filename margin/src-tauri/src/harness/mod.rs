@@ -25,9 +25,6 @@ pub struct SessionConfig<'a> {
     pub resume: Option<&'a str>,
     /// Folders outside the checkout that coding turns may also edit, such as the app's config.
     pub writable: &'a [PathBuf],
-    /// Folders outside the checkout whose env files (.env, .env.*, *.env) the agent must
-    /// not read, such as the project a worktree was made from.
-    pub protected: &'a [PathBuf],
     /// The checkout's Git folders, which commits and branches write: its shared one and,
     /// for a worktree, its own one inside it.
     pub git: &'a [PathBuf],
@@ -83,6 +80,9 @@ pub enum Event {
     ApprovalResolved(String),
     /// A request the app refused because it cannot handle it.
     Unsupported(String),
+    /// Something the user should know that does not end the turn, such as a warning
+    /// or an error the CLI is retrying.
+    Notice(String),
     /// The agent called the harness's ask-the-user tool, which the app answers by
     /// telling it to ask in its final message; the turn then ends waiting on the user.
     AskedUser,
@@ -94,7 +94,8 @@ pub enum TurnEnd {
     Completed(String),
     Interrupted,
     Failed(String),
-    Disconnected,
+    /// The CLI stopped or its pipe broke, with the reason, such as the end of its stderr.
+    Disconnected(String),
 }
 
 #[async_trait]

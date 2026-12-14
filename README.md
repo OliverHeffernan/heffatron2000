@@ -32,7 +32,7 @@ Previously called Margin. The source directory and internal protocol names still
 - One conversation and composer per chat, with grouped tool calls, highlighted code, inline HTML artifacts (sandboxed: no scripts or external resources), approvals and cancellation. The diff of each coding turn is saved and available with `ht2 diff`.
 - Sub-threads: an agent can start parallel runs in their own worktrees, shown inside its chat. Each sub-thread's result is sent back to the parent when its turn ends, and threads can message each other. A loop guard stops a chain of messages after 8 hops from your last message, and each thread accepts at most 30 messages from other threads until you message it again.
 - Secrets without the chat: when an agent needs an API key or password, the chat shows a masked form. Each value is saved in its own file under the app's data folder, readable only by you, and the agent gets the file path, never the value.
-- Codex threads cannot read env files: they run under a permission profile that denies reading or writing `.env`, `.env.*` and `*.env` in their checkout and project, enforced by Codex's sandbox. The same profile lets commits write the project's `.git` (not its hooks or config) and lets commands download from common package registries without asking. A command you approve to run outside the sandbox is not restricted, and Claude Code threads are not restricted this way.
+- Codex threads run in Codex's own `workspace-write` sandbox, as the Codex CLI does: commands can write the checkout, the app's config and attachment folders, and the project's `.git` so commits do not ask. Anything else, such as network access, asks for approval. Codex's warnings, retried errors and, when it stops, the end of its error output appear in the thread.
 
 ### Configuration
 
@@ -73,7 +73,7 @@ Running the install command again also updates to the latest release.
 Requirements:
 
 - Node.js 22+, pnpm 10.12.1, Git, and current stable Rust.
-- An agent CLI: **Codex CLI 0.172 or newer** (older versions are rejected; newer ones are accepted, and a session still stops if Codex does not apply heffatron2000's sandbox profile) or **Claude Code**. Sign in through the CLI's own flow, such as `codex login`.
+- An agent CLI: **Codex CLI 0.172 or newer** (older versions are rejected; newer ones are accepted) or **Claude Code**. Sign in through the CLI's own flow, such as `codex login`.
 - Neovim (`nvim`) on PATH to open file references. macOS also checks `/opt/homebrew/bin/nvim` and `/usr/local/bin/nvim`.
 - Windows 10/11: Microsoft C++ Build Tools with "Desktop development with C++", the Windows SDK, and WebView2. Use native Windows Git and agent CLIs, not ones inside WSL.
 - macOS 13+: Xcode Command Line Tools (`xcode-select --install`). The app uses the system WKWebView.
@@ -181,7 +181,7 @@ The frontend has no unit tests by design: check it by typechecking, building and
 
 ## Boundaries and data
 
-- Codex sessions use Codex's workspace-write sandbox with network access off by default, apart from the package registries above; supported command and file-change escalations ask for approval, and unknown capability requests are refused.
+- Codex sessions use Codex's workspace-write sandbox with network access off by default; supported command and file-change escalations ask for approval, and unknown capability requests are refused.
 - "Local" means the CLI processes, worktrees and heffatron2000's database live on your machine. **The agent CLI still sends context to its model provider.** heffatron2000 is not an offline model runtime or an independent security sandbox.
 - Thread history and worktrees live in the app's per-user data folder. They include code excerpts, conversations and tool output and are **not encrypted**; treat that folder like your source code. Workspaces and layouts are kept in the app's local storage.
 - On restart, active turns are marked interrupted and never replayed automatically. Check partial changes before continuing.

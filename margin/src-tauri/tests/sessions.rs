@@ -171,20 +171,13 @@ async fn project_free_threads_keep_private_files_and_resume_chat_without_saved_d
         .iter()
         .find(|r| r["method"] == "turn/start")
         .unwrap();
-    // Every thread runs under heffatron2000's profile, which denies env files in the checkout.
+    // Every thread runs in Codex's own workspace-write sandbox, as the Codex CLI does.
     let thread = requests
         .iter()
         .find(|r| r["method"] == "thread/start")
         .unwrap();
-    let config = &thread["params"]["config"];
-    assert!(thread["params"].get("sandbox").is_none());
-    assert_eq!(config["default_permissions"], "heffatron2000");
-    let profile = &config["permissions"]["heffatron2000"];
-    assert_eq!(profile["extends"], ":workspace");
-    assert_eq!(
-        profile["filesystem"][":workspace_roots"],
-        serde_json::json!({"**/.env": "deny", "**/.env.*": "deny", "**/*.env": "deny"})
-    );
+    assert_eq!(thread["params"]["sandbox"], "workspace-write");
+    assert!(thread["params"]["config"].get("permissions").is_none());
     let context = turn_context(turn);
     assert_eq!(context["projectAttached"], false);
     assert!(!requests
@@ -488,12 +481,14 @@ async fn attachments_are_saved_outside_the_checkout_and_sent_to_the_agent() {
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
         .find(|request| request["method"] == "thread/start")
         .unwrap();
-    let filesystem = &thread["params"]["config"]["permissions"]["heffatron2000"]["filesystem"];
+    let roots = &thread["params"]["config"]["sandbox_workspace_write"]["writable_roots"];
     let readable = data.join("attachments").join(&task.id);
-    assert_eq!(
-        filesystem[readable.to_string_lossy().as_ref()],
-        "write",
-        "{filesystem}"
+    assert!(
+        roots
+            .as_array()
+            .unwrap()
+            .contains(&readable.to_string_lossy().as_ref().into()),
+        "{roots}"
     );
 }
 
@@ -895,6 +890,51 @@ async fn codex_mcp_tool_calls_ask_for_approval_instead_of_being_refused() {
 }
 
 #[tokio::test]
+async fn codex_warnings_retries_and_its_exit_reason_reach_the_thread() {
+    let fixture = tempfile::tempdir().unwrap();
+    let repo = fixture.path().join("project");
+    repository(&repo);
+    let peer = fixture.path().join("codex fixture.py");
+    fs::write(&peer, include_str!("fixtures/codex.py")).unwrap();
+    fs::set_permissions(&peer, fs::Permissions::from_mode(0o755)).unwrap();
+    let service = Service::open(fixture.path().join("state"), |_| {}).unwrap();
+    service
+        .save_settings(&Settings {
+            harness: "codex".into(),
+            executables: [("codex".to_string(), peer.to_string_lossy().into())].into(),
+            model: None,
+        })
+        .unwrap();
+    let task = service
+        .create_task(repo.to_str().unwrap(), "Crash", None)
+        .unwrap();
+    service
+        .start(&task.id, Action::Code("CRASH".into(), vec![]))
+        .unwrap();
+    let failed = wait_for(&service, &task.id, |t| t.status == "error").await;
+    let error = failed.error.unwrap_or_default();
+    assert!(
+        error.starts_with("Codex exited: Error: failed to open daemon process"),
+        "{error}"
+    );
+    let notes: Vec<_> = failed
+        .messages
+        .iter()
+        .filter(|m| m.role == "system")
+        .map(|m| m.text.as_str())
+        .collect();
+    assert!(
+        notes.contains(&"Codex: stream disconnected Retrying."),
+        "{notes:?}"
+    );
+    assert!(
+        notes.contains(&"Codex: sandbox is not set up\nRun codex sandbox setup."),
+        "{notes:?}"
+    );
+    service.shutdown().await;
+}
+
+#[tokio::test]
 async fn codex_sub_agent_approvals_are_shown_instead_of_left_unanswered() {
     let fixture = tempfile::tempdir().unwrap();
     let repo = fixture.path().join("project");
@@ -1054,37 +1094,23 @@ async fn local_sessions_preserve_revisions_approvals_evidence_and_restart_histor
         assert_eq!(ready.status, "idle", "{:?}", ready.error);
     }
     let requests = assert_protocol_model(root, &restored.task(&task.id).unwrap());
-    // Started and resumed sessions also deny env files left in the project's own checkout.
-    let project = fs::canonicalize(&repo).unwrap();
+    // Started and resumed sessions let commits write the project's .git without asking.
+    let git = fs::canonicalize(&repo).unwrap().join(".git");
     let sessions: Vec<_> = requests
         .iter()
         .filter(|r| r["method"] == "thread/start" || r["method"] == "thread/resume")
         .collect();
     assert!(sessions.iter().any(|r| r["method"] == "thread/resume"));
     for request in sessions {
-        let filesystem = &request["params"]["config"]["permissions"]["heffatron2000"]["filesystem"];
-        assert_eq!(
-            filesystem[project.to_string_lossy().as_ref()]["**/.env"],
-            "deny",
-            "{filesystem}"
+        assert_eq!(request["params"]["sandbox"], "workspace-write");
+        let roots = &request["params"]["config"]["sandbox_workspace_write"]["writable_roots"];
+        assert!(
+            roots
+                .as_array()
+                .unwrap()
+                .contains(&git.to_string_lossy().as_ref().into()),
+            "{roots}"
         );
-        // Commits write the project's .git without asking; its hooks and config stay read-only.
-        let git = project.join(".git");
-        assert_eq!(filesystem[git.to_string_lossy().as_ref()], "write");
-        assert_eq!(
-            filesystem[git.join("hooks").to_string_lossy().as_ref()],
-            "read"
-        );
-        assert_eq!(
-            filesystem[git.join("config").to_string_lossy().as_ref()],
-            "read"
-        );
-        let config = &request["params"]["config"];
-        assert_eq!(config["features"]["network_proxy"], true);
-        let network = &config["permissions"]["heffatron2000"]["network"];
-        assert_eq!(network["enabled"], true);
-        assert_eq!(network["domains"]["registry.npmjs.org"], "allow");
-        assert!(network["domains"].get("github.com").is_none());
     }
     let coding: Vec<_> = requests
         .iter()

@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin},
     sync::{mpsc, oneshot, Mutex},
 };
@@ -222,25 +222,11 @@ impl Process {
             .stdout
             .take()
             .ok_or("Claude Code stdout unavailable")?;
-        let mut stderr = child
+        let stderr = child
             .stderr
             .take()
             .ok_or("Claude Code stderr unavailable")?;
-        let errors = Arc::new(std::sync::Mutex::new(String::new()));
-        let tail = errors.clone();
-        tokio::spawn(async move {
-            // Drain to avoid a pipe deadlock; keep only a short tail for error messages.
-            let mut bytes = [0; 4096];
-            while let Ok(n @ 1..) = stderr.read(&mut bytes).await {
-                let mut tail = tail.lock().unwrap();
-                tail.push_str(&String::from_utf8_lossy(&bytes[..n]));
-                let excess = tail.len().saturating_sub(2000);
-                let cut = (excess..=tail.len())
-                    .find(|i| tail.is_char_boundary(*i))
-                    .unwrap_or(0);
-                tail.drain(..cut);
-            }
-        });
+        let errors = process::StderrTail::new(stderr);
         let pending = Arc::new(Mutex::new(HashMap::<String, Reply>::new()));
         let replies = pending.clone();
         let (tx, rx) = mpsc::channel(256);
@@ -268,16 +254,13 @@ impl Process {
                     break;
                 }
             }
-            let stderr = errors.lock().unwrap().trim().to_string();
-            let reason = if stderr.is_empty() {
-                "Claude Code exited.".to_string()
-            } else {
-                format!("Claude Code exited: {stderr}")
-            };
+            let reason = errors.exit_reason("Claude Code").await;
             for (_, reply) in replies.lock().await.drain() {
                 let _ = reply.send(Err(reason.clone()));
             }
-            let _ = tx.send(json!({"type":"margin/disconnected"})).await;
+            let _ = tx
+                .send(json!({"type":"margin/disconnected","message":reason}))
+                .await;
         });
         let process = Self {
             stdin: Mutex::new(stdin),
@@ -451,7 +434,7 @@ impl Session for ClaudeSession {
                 receive.await
             };
             let Some(frame) = frame else {
-                return Event::TurnEnded(TurnEnd::Disconnected);
+                return Event::TurnEnded(TurnEnd::Disconnected("Claude Code exited.".into()));
             };
             self.translate(frame).await;
         }
@@ -499,9 +482,12 @@ impl ClaudeSession {
         let mut turn = self.turn.lock().await;
         let top_level = frame["parent_tool_use_id"].is_null();
         match frame["type"].as_str().unwrap_or_default() {
-            "margin/disconnected" => turn
-                .queue
-                .push_back(Event::TurnEnded(TurnEnd::Disconnected)),
+            "margin/disconnected" => turn.queue.push_back(Event::TurnEnded(TurnEnd::Disconnected(
+                frame["message"]
+                    .as_str()
+                    .unwrap_or("Claude Code exited.")
+                    .into(),
+            ))),
             "stream_event" if top_level => {
                 let event = &frame["event"];
                 let item = format!("{}:{}:{}", self.thread, turn.message, event["index"]);
@@ -629,7 +615,7 @@ impl ClaudeSession {
                             .await
                         {
                             Ok(()) => Event::AskedUser,
-                            Err(_) => Event::TurnEnded(TurnEnd::Disconnected),
+                            Err(error) => Event::TurnEnded(TurnEnd::Disconnected(error)),
                         },
                     );
                 } else if subtype == "can_use_tool" {
@@ -663,7 +649,7 @@ impl ClaudeSession {
                             .await
                         {
                             Ok(()) => Event::Unsupported(subtype.into()),
-                            Err(_) => Event::TurnEnded(TurnEnd::Disconnected),
+                            Err(error) => Event::TurnEnded(TurnEnd::Disconnected(error)),
                         },
                     );
                 }

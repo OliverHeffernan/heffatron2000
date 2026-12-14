@@ -44,7 +44,7 @@ def send_messages(messages):
 def run(params, turn, cancelled):
     thread = params["threadId"]
     prompt = params["input"][-1]["text"]
-    # Coding turns run under the thread's permission profile, not a per-turn sandbox.
+    # Coding turns run in the thread's sandbox, not a per-turn one.
     coding = params.get("sandboxPolicy") is None
     if coding and "SPAWN_SUB_THREADS" in prompt:
         answer = "Starting two.\n\n```sub-threads\n" + json.dumps([
@@ -80,6 +80,12 @@ def run(params, turn, cancelled):
         subprocess.run(["git", "add", name], check=True)
         subprocess.run(["git", "commit", "-qm", f"Add {name}"], check=True)
         answer = f"Wrote and committed {name}."
+    elif coding and prompt == "CRASH":
+        # Warns, retries, then dies, leaving its reason only on stderr.
+        send({"method": "configWarning", "params": {"summary": "sandbox is not set up", "details": "Run codex sandbox setup."}})
+        event("error", thread, turn, error={"message": "stream disconnected"}, willRetry=True)
+        print("Error: failed to open daemon process: Access is denied. (os error 5)", file=sys.stderr, flush=True)
+        os._exit(1)
     elif coding and "MCP_APPROVAL" in prompt:
         # Codex asks before an MCP tool call through an elicitation, not a requestApproval.
         request = str(uuid.uuid4())
@@ -164,10 +170,6 @@ for line in sys.stdin:
         }}
     elif method in ("thread/start", "thread/resume"):
         result = {"thread": {"id": params.get("threadId", str(uuid.uuid4()))}}
-        # Like Codex, report the permission profile the thread's config selected.
-        profile = (params.get("config") or {}).get("default_permissions")
-        if profile and not Path(params["cwd"], "IGNORE_PROFILE").exists():
-            result["activePermissionProfile"] = {"id": profile, "extends": ":workspace"}
     elif method == "turn/start":
         turn = str(uuid.uuid4())
         cancelled = threading.Event()

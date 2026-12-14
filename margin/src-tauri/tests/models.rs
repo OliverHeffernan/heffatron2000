@@ -145,7 +145,7 @@ async fn discovery_errors_close_the_peer_and_never_return_a_partial_catalog() {
             ]}),
             "repeated a pagination cursor",
         ),
-        (json!({"pages": ["disconnect"]}), "Codex disconnected"),
+        (json!({"pages": ["disconnect"]}), "Codex exited"),
     ] {
         let (root, service) = fixture(script);
         let error = service.list_models("codex").await.unwrap_err();
