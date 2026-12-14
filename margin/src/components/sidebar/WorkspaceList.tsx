@@ -37,8 +37,8 @@ function threadsUnder(chats: Task[], tasks: Task[]) {
   return [...found.values()];
 }
 
-/** A workspace's terminals and chats, how many chats need you, and how many threads,
- *  sub-threads included, are working. */
+/** A workspace's terminals and chats, and how many threads, sub-threads included, are
+ *  working or need you. */
 function summary(workspace: Workspace, tasks: Task[]) {
   const tabs = panesOf(workspace.layout).flatMap((pane) => pane.tabs);
   const chats = tabs
@@ -47,8 +47,9 @@ function summary(workspace: Workspace, tasks: Task[]) {
     .filter((task): task is Task => Boolean(task));
   const terminals = tabs.filter((item) => item.widget === "terminal").length;
   const browsers = tabs.filter((item) => item.widget === "browser").length;
-  const busy = threadsUnder(chats, tasks).filter(working).length;
-  const attention = chats.filter(
+  const threads = threadsUnder(chats, tasks);
+  const busy = threads.filter(working).length;
+  const attention = threads.filter(
     (task) => task.status === "needsApproval" || task.status === "error" || task.approvals.length,
   ).length;
   const parts = [
