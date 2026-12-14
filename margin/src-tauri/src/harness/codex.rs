@@ -20,17 +20,22 @@ use tokio::{
 
 type Reply = oneshot::Sender<Result<Value, String>>;
 
-/// The Codex CLI minor versions whose app-server protocol this adapter was checked
-/// against: 0.172 to 0.175 change nothing it sends or reads.
-const TESTED_MINORS: std::ops::RangeInclusive<u32> = 172..=175;
+/// The oldest Codex CLI whose app-server protocol this adapter speaks. Newer releases
+/// are accepted: the session still fails closed when Codex does not apply the sandbox
+/// profile, and requests it does not understand are refused.
+const MINIMUM: (u32, u32) = (0, 172);
 
-/// Whether `codex --version` output is a release in [`TESTED_MINORS`].
+/// Whether `codex --version` output, such as "codex-cli 0.175.0", is [`MINIMUM`] or newer.
 pub fn supported_version(version: &str) -> bool {
-    version
-        .strip_prefix("codex-cli 0.")
-        .and_then(|rest| rest.split_once('.'))
-        .and_then(|(minor, _)| minor.parse().ok())
-        .is_some_and(|minor| TESTED_MINORS.contains(&minor))
+    let mut parts = version
+        .strip_prefix("codex-cli ")
+        .unwrap_or_default()
+        .split('.')
+        .map(|part| part.parse::<u32>().ok());
+    match (parts.next().flatten(), parts.next().flatten()) {
+        (Some(major), Some(minor)) => (major, minor) >= MINIMUM,
+        _ => false,
+    }
 }
 
 pub async fn version(path: &str) -> Result<String, String> {
@@ -48,7 +53,7 @@ pub async fn version(path: &str) -> Result<String, String> {
     }
     let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
     if !supported_version(&version) {
-        return Err(format!("{version} is outside the tested protocol range. This build supports Codex CLI 0.{}.x to 0.{}.x.", TESTED_MINORS.start(), TESTED_MINORS.end()));
+        return Err(format!("{version} is too old. This build needs Codex CLI {}.{} or newer; update it with npm install -g @openai/codex.", MINIMUM.0, MINIMUM.1));
     }
     Ok(version)
 }
@@ -223,7 +228,7 @@ impl Harness for Codex {
             id: "codex".into(),
             name: "Codex".into(),
             default_executable: "codex".into(),
-            setup_hint: "Install Codex CLI 0.172.x to 0.175.x (npm install -g @openai/codex), then run codex login in a terminal.".into(),
+            setup_hint: "Install Codex CLI 0.172 or newer (npm install -g @openai/codex), then run codex login in a terminal.".into(),
             icon: include_str!("../../icons/agents/codex.svg").into(),
         }
     }
