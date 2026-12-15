@@ -1404,10 +1404,10 @@ async fn claude_code_threads_stream_ask_for_commands_resume_and_save_diffs() {
         assistant,
         ["Editing the policy.", "Fixture coding complete."]
     );
-    assert!(done
-        .messages
-        .iter()
-        .any(|m| m.role == "tool" && m.text == "File changes: Edit policy.ts"));
+    // Edits arrive as Codex reports them, with a unified diff, so the chat renders both alike.
+    assert!(done.messages.iter().any(|m| m.role == "tool"
+        && m.text
+            == r#"File changes: [{"diff":"@@ -1,1 +1,2 @@\n export const retries = 2;\n+export const verified = 5;\n","kind":{"type":"update"},"path":"policy.ts"}]"#));
     let evidence = &done.evidence[0];
     assert_eq!(evidence.exit_code, Some(0));
     assert_eq!(evidence.output, "1 check passed\n");

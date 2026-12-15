@@ -148,6 +148,8 @@ export interface Config {
   heff?: { agent: string | null; model: string | null };
   /** The screen corner notifications stack in. */
   notifications?: NotificationCorner;
+  /** How file edits in the chat show their diff. */
+  diff?: "inline" | "side-by-side";
 }
 export type NotificationCorner = "bottom-right" | "bottom-left" | "top-right" | "top-left";
 export interface LoadedConfig {

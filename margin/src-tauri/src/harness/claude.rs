@@ -329,6 +329,7 @@ impl Drop for Process {
 
 enum Tool {
     Command(String),
+    /// A file edit, by the path it edits.
     Edit(String),
     Other,
 }
@@ -591,9 +592,9 @@ impl ClaudeSession {
                                 output: Some(output),
                             });
                         }
-                        Some(Tool::Edit(summary)) if !declined => {
+                        Some(Tool::Edit(path)) if !declined => {
                             turn.queue.push_back(Event::FileChange {
-                                summary: Some(summary),
+                                summary: Some(file_change(&path, &frame["tool_use_result"])),
                             })
                         }
                         _ => {}
@@ -697,6 +698,34 @@ impl ClaudeSession {
     }
 }
 
+/// An edit's result as the file changes Codex reports, `[{path, kind, diff}]` with a
+/// unified diff, so the chat shows both agents' edits the same way. A new file's diff is
+/// its content.
+fn file_change(path: &str, result: &Value) -> String {
+    let hunks = result["structuredPatch"].as_array().into_iter().flatten();
+    let mut diff = String::new();
+    for hunk in hunks {
+        let number = |key: &str| hunk[key].as_u64().unwrap_or(0);
+        diff.push_str(&format!(
+            "@@ -{},{} +{},{} @@\n",
+            number("oldStart"),
+            number("oldLines"),
+            number("newStart"),
+            number("newLines")
+        ));
+        for line in hunk["lines"].as_array().into_iter().flatten() {
+            diff.push_str(line.as_str().unwrap_or_default());
+            diff.push('\n');
+        }
+    }
+    let created = result["type"] == "create";
+    if created && diff.is_empty() {
+        diff = result["content"].as_str().unwrap_or_default().into();
+    }
+    let kind = if created { "add" } else { "update" };
+    json!([{"path": path, "kind": {"type": kind}, "diff": diff}]).to_string()
+}
+
 /// Why heffatron2000 declines Claude Code's AskUserQuestion tool.
 const ASK_IN_CHAT: &str = "heffatron2000 cannot show this question form. Write your questions in your final message as plain text and end your turn now; the user answers in their next message.";
 
@@ -720,10 +749,7 @@ fn tool_started(id: &str, block: &Value, cwd: &str) -> (Tool, Event) {
                 .as_str()
                 .or(input["notebook_path"].as_str())
                 .unwrap_or_default();
-            (
-                Tool::Edit(format!("{name} {path}")),
-                Event::FileChange { summary: None },
-            )
+            (Tool::Edit(path.into()), Event::FileChange { summary: None })
         }
         _ => {
             let detail = [

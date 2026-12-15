@@ -29,6 +29,7 @@ heffatron.keymap.set("terminal_back", "ctrl+g")  -- remap an action
 | `heffatron.heff = { agent = "claude", model = "name" }` | Heff's own agent and model (also settable one field at a time, as `heffatron.heff.model = "name"`). Unset fields fall back to `heffatron.agent` and `heffatron.model`; a default model is used only with the default agent. |
 | `heffatron.notifications = "bottom-right"` | Corner notifications stack in, such as Heff's approval requests: `"bottom-right"` (default), `"bottom-left"`, `"top-right"` or `"top-left"`. |
 | `heffatron.auto_approve = true` | Accepts every approval request from every agent, Heff included, without asking. Default `false`. |
+| `heffatron.diff = "inline" \| "side-by-side"` | How an agent's file edits show their changes in the chat. Default `"inline"`. |
 | `heffatron.config_dir` | This folder. |
 | `heffatron.palette.add(spec)` | Adds a command to the command palette. See below. |
 | `heffatron.app.<action>{...}` | Changes the window from a palette command. See below. |

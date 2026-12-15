@@ -131,6 +131,11 @@ fn config_sets_heffs_agent_and_the_notification_corner_and_reports_mistakes() {
     assert_eq!(defaults.heff, config::HeffConfig::default());
     assert_eq!(defaults.notifications, "bottom-right");
     assert!(!defaults.auto_approve);
+    assert_eq!(defaults.diff, "inline");
+    assert_eq!(
+        run("heffatron.diff = 'side-by-side'").unwrap().diff,
+        "side-by-side"
+    );
     assert_eq!(defaults.keymap.get("heff"), None);
 
     let set = run(r#"
@@ -175,6 +180,10 @@ fn config_sets_heffs_agent_and_the_notification_corner_and_reports_mistakes() {
         (
             r#"heffatron.heff.effort = "high""#,
             "init.lua:1: unknown heffatron.heff field \"effort\"",
+        ),
+        (
+            r#"heffatron.diff = "split""#,
+            "init.lua:1: heffatron.diff must be \"inline\" or \"side-by-side\"",
         ),
         (
             r#"heffatron.auto_approve = "yes""#,

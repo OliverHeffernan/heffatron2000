@@ -52,6 +52,91 @@
   color: var(--faint);
   margin-bottom: 4px;
 }
+/* A file edit: one card per file, its lines coloured by change, inline or side by side. */
+.diff-files {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.diff-file {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--code);
+  overflow: hidden;
+  min-width: 0;
+}
+.diff-file > header {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  color: var(--fg);
+}
+.diff-file > header:last-child { border-bottom: 0; }
+.diff-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+}
+.diff-count { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.diff-count.added { color: var(--green); }
+.diff-count.removed { color: var(--red); }
+.diff-body {
+  max-height: 420px;
+  overflow: auto;
+}
+.diff-table {
+  border-collapse: collapse;
+  min-width: 100%;
+  font-family: var(--mono);
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1.55;
+}
+.diff-table.split {
+  table-layout: fixed;
+  width: 100%;
+}
+.diff-table td { padding: 0 8px; vertical-align: top; }
+.diff-number {
+  width: 1%;
+  text-align: right;
+  color: var(--faint);
+  user-select: none;
+  -webkit-user-select: none;
+  white-space: nowrap;
+}
+.diff-table.split .diff-number-column { width: calc(5ch + 16px); }
+.diff-text {
+  white-space: pre;
+  color: var(--fg);
+}
+.diff-table.split .diff-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff-table.split td:nth-child(3) { border-left: 1px solid var(--border); }
+.diff-marker {
+  display: inline-block;
+  width: 1.5ch;
+  color: var(--faint);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.diff-text.added { background: color-mix(in srgb, var(--green) 14%, transparent); }
+.diff-text.removed { background: color-mix(in srgb, var(--red) 14%, transparent); }
+.diff-text.added .diff-marker { color: var(--green); }
+.diff-text.removed .diff-marker { color: var(--red); }
+.diff-table.inline tr.added .diff-number { background: color-mix(in srgb, var(--green) 9%, transparent); }
+.diff-table.inline tr.removed .diff-number { background: color-mix(in srgb, var(--red) 9%, transparent); }
+.diff-empty { background: color-mix(in srgb, var(--fg) 3%, transparent); }
+.diff-hunk td {
+  padding: 3px 10px;
+  color: var(--faint);
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  white-space: pre;
+}
+
 /* A PowerShell call: its tile, then only the command it runs. */
 .tool-call-shell {
   display: flex;

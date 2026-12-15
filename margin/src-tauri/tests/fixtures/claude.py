@@ -89,7 +89,7 @@ for line in sys.stdin:
         assistant([{"type": "text", "text": "Editing the policy."}, {"type": "tool_use", "id": "edit-1", "name": "Edit", "input": {"file_path": "policy.ts"}}], message_id)
         target = Path("policy.ts")
         target.write_text(target.read_text() + "export const verified = 5;\n")
-        tool_result("edit-1", "Edited policy.ts")
+        tool_result("edit-1", "Edited policy.ts", result={"filePath": "policy.ts", "structuredPatch": [{"oldStart": 1, "oldLines": 1, "newStart": 1, "newLines": 2, "lines": [" export const retries = 2;", "+export const verified = 5;"]}]})
         tool = "bash-" + str(uuid.uuid4())
         assistant([{"type": "tool_use", "id": tool, "name": "Bash", "input": {"command": COMMAND}}])
         waiting = {"tool": tool, "request": str(uuid.uuid4())}
