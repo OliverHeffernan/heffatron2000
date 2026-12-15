@@ -10,9 +10,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     fs,
+    future::Future,
     io::{BufRead, BufReader, Write},
     net::{Ipv4Addr, SocketAddr, TcpStream},
     path::Path,
+    pin::Pin,
     sync::Arc,
     time::Duration,
 };
@@ -63,7 +65,65 @@ pub enum Request {
         folder: String,
         terminal: Option<String>,
     },
+    /// `ht2 browser`: read and drive the app's browser tabs.
+    Browser(BrowserRequest),
 }
+
+/// What `ht2 browser` asks of the app's browser tabs. `tab` is a tab's ID or a prefix of
+/// one; without it, the tab `ht2` last opened or used, or else the only one open.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "action",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum BrowserRequest {
+    List,
+    /// A new browser tab in the workspace for `folder`. The app chooses `tab`, the new
+    /// tab's ID, and makes `address` a web address as `ht2 browse` does.
+    Open {
+        address: String,
+        folder: String,
+        #[serde(default)]
+        tab: Option<String>,
+    },
+    Navigate {
+        tab: Option<String>,
+        address: String,
+    },
+    /// The page's text and its interactive elements, numbered for click and type.
+    Read {
+        tab: Option<String>,
+    },
+    /// `target` is an element's number from the last read, or a CSS selector.
+    Click {
+        tab: Option<String>,
+        target: String,
+    },
+    /// Replaces the element's text with `text`, then presses Enter if `submit`.
+    Type {
+        tab: Option<String>,
+        target: String,
+        text: String,
+        submit: bool,
+    },
+    /// Runs JavaScript in the page and answers with its result.
+    Eval {
+        tab: Option<String>,
+        script: String,
+    },
+    /// The visible page as a base64 PNG.
+    Screenshot {
+        tab: Option<String>,
+    },
+}
+
+/// Carries out browser requests; only the desktop app has browser tabs.
+pub type BrowserHandler = Arc<
+    dyn Fn(BrowserRequest) -> Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>
+        + Send
+        + Sync,
+>;
 
 /// What the window is asked to do after a request is validated.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -81,11 +141,13 @@ pub enum UiRequest {
         terminal: Option<String>,
     },
     /// Show `url` in a browser tab, in place of the app terminal `terminal`, else in the
-    /// workspace for `folder`.
+    /// workspace for `folder`. `tab` is the new tab's ID when the app chose it.
     ShowBrowser {
         url: String,
         folder: String,
         terminal: Option<String>,
+        #[serde(default)]
+        tab: Option<String>,
     },
 }
 
@@ -98,6 +160,7 @@ struct Envelope {
 pub struct Server {
     listener: tokio::net::TcpListener,
     token: String,
+    browser: Option<BrowserHandler>,
 }
 
 impl Server {
@@ -114,18 +177,36 @@ impl Server {
         })
         .map_err(|e| e.to_string())?;
         write_private(&data_dir.join(ENDPOINT), &body)?;
-        Ok(Self { listener, token })
+        Ok(Self {
+            listener,
+            token,
+            browser: None,
+        })
+    }
+
+    /// Answers `ht2 browser` requests with `handler`. Without one, they are refused.
+    pub fn browser<F>(
+        mut self,
+        handler: impl Fn(BrowserRequest) -> F + Send + Sync + 'static,
+    ) -> Self
+    where
+        F: Future<Output = Result<Value, String>> + Send + 'static,
+    {
+        self.browser = Some(Arc::new(move |request| Box::pin(handler(request))));
+        self
     }
 
     /// Answers requests until the app exits. `ui` receives what the window should show.
     pub async fn run(self, service: Arc<Service>, ui: impl Fn(UiRequest) + Send + Sync + 'static) {
         let ui: Arc<dyn Fn(UiRequest) + Send + Sync> = Arc::new(ui);
         let token: Arc<str> = self.token.into();
+        let browser = self.browser;
         loop {
             let Ok((stream, _)) = self.listener.accept().await else {
                 continue;
             };
-            let (service, ui, token) = (service.clone(), ui.clone(), token.clone());
+            let (service, ui, token, browser) =
+                (service.clone(), ui.clone(), token.clone(), browser.clone());
             tokio::spawn(async move {
                 let (read, mut write) = stream.into_split();
                 let mut line = String::new();
@@ -136,7 +217,7 @@ impl Server {
                 }
                 let result = match serde_json::from_str::<Envelope>(&line) {
                     Ok(envelope) if envelope.token == *token => {
-                        handle(service, ui, envelope.request).await
+                        handle(service, ui, browser, envelope.request).await
                     }
                     Ok(_) => Err("This ht2 request was not authorised.".into()),
                     Err(error) => Err(format!("Invalid ht2 request: {error}")),
@@ -154,10 +235,40 @@ impl Server {
 async fn handle(
     service: Arc<Service>,
     ui: Arc<dyn Fn(UiRequest) + Send + Sync>,
+    browser: Option<BrowserHandler>,
     request: Request,
 ) -> Result<Value, String> {
     match request {
         Request::Ping => Ok(json!({ "pid": std::process::id() })),
+        Request::Browser(request) => {
+            let browser = browser.ok_or("Browser tabs need the heffatron2000 desktop app.")?;
+            let request = match request {
+                BrowserRequest::Open {
+                    address, folder, ..
+                } => {
+                    let url = page_address(&address)?;
+                    let folder = workspace_folder(&folder)?;
+                    let tab = id();
+                    ui(UiRequest::ShowBrowser {
+                        url: url.clone(),
+                        folder: folder.clone(),
+                        terminal: None,
+                        tab: Some(tab.clone()),
+                    });
+                    BrowserRequest::Open {
+                        address: url,
+                        folder,
+                        tab: Some(tab),
+                    }
+                }
+                BrowserRequest::Navigate { tab, address } => BrowserRequest::Navigate {
+                    tab,
+                    address: page_address(&address)?,
+                },
+                other => other,
+            };
+            browser(request).await
+        }
         Request::Resume {
             task_id,
             folder,
@@ -193,6 +304,7 @@ async fn handle(
                 url: url.clone(),
                 folder: workspace_folder(&folder)?,
                 terminal,
+                tab: None,
             });
             Ok(json!({ "url": url }))
         }

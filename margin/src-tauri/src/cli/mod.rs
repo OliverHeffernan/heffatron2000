@@ -6,7 +6,8 @@ pub mod install;
 pub mod ipc;
 
 use crate::{config, git, harness, model::Task, store::Store};
-use ipc::Request;
+use base64::Engine;
+use ipc::{BrowserRequest, Request};
 use serde_json::{json, Value};
 use std::{
     io::{IsTerminal, Read},
@@ -31,6 +32,8 @@ Usage:
   ht2 resume [THREAD]     Turn this terminal tab into an existing thread's chat
   ht2 browse [ADDRESS]    Turn this terminal tab into a browser: an address, a domain,
                           localhost:PORT, or words to search for (also ht2 b, ht2 open)
+  ht2 browser COMMAND     Read and drive the app's browser tabs: list, open, navigate,
+                          read, click, type, eval, screenshot (see ht2 browser help)
 
   ht2 ls                  List threads (--archived, --all, --json)
   ht2 status              Threads for this folder's project (--json)
@@ -56,6 +59,118 @@ directly in the folder outside Git):
 
 THREAD is an ID prefix or part of a title. Without one, ht2 uses the thread whose
 worktree contains the current folder, or the newest thread in this project.";
+
+const BROWSER_HELP: &str = "ht2 browser — read and drive heffatron2000's browser tabs
+
+Usage:
+  ht2 browser list [--json]            Open browser tabs: ID, title and address (also ls)
+  ht2 browser open ADDRESS…            Open a new tab in this folder's workspace; prints its ID
+  ht2 browser navigate ADDRESS…        Load an address in the tab (also go)
+  ht2 browser read [--json]            The page's text, then its interactive elements, numbered
+  ht2 browser click TARGET             Click an element
+  ht2 browser type TARGET TEXT…        Replace an element's text (--submit then presses Enter)
+  ht2 browser eval SCRIPT…             Run JavaScript in the page and print its result
+                                       (SCRIPT - reads it from stdin)
+  ht2 browser screenshot [FILE]        Save the visible page as a PNG (default browser-ID.png)
+
+Every command after open takes -t, --tab ID (an ID prefix from list). Without it, ht2
+uses the tab it last opened or used, or else the only open tab.
+
+ADDRESS is what you would type in the address bar: an address, a domain, localhost:PORT,
+or words to search for. Only http and https pages open.
+TARGET is an element's number from the latest read, or a CSS selector.
+SCRIPT is an expression, such as document.title, or statements ending in a return; it
+may use await. Strings print as they are, anything else as JSON.";
+
+/// A parsed `ht2 browser` command: the request for the app, and how to show its answer.
+#[derive(Debug, PartialEq)]
+pub struct BrowserCommand {
+    pub request: BrowserRequest,
+    pub json: bool,
+    /// Where `screenshot` saves its PNG, when FILE was given.
+    pub output: Option<PathBuf>,
+}
+
+/// Parses the arguments after `ht2 browser`, for a request from the folder `cwd`.
+pub fn browser_command(args: &[String], cwd: &Path) -> Result<BrowserCommand, String> {
+    let (action, rest) = args
+        .split_first()
+        .ok_or("Name a browser command. See ht2 browser help.")?;
+    let tab_flag = ("tab", Some('t'), true);
+    let json_flag = ("json", None, false);
+    let spec: &[(&'static str, Option<char>, bool)] = match action.as_str() {
+        "list" | "ls" => &[json_flag],
+        "open" => &[],
+        "read" => &[tab_flag, json_flag],
+        "type" => &[tab_flag, ("submit", None, false)],
+        "navigate" | "go" | "click" | "eval" | "screenshot" => &[tab_flag],
+        other => {
+            return Err(format!(
+                "Unknown browser command {other}. See ht2 browser help."
+            ))
+        }
+    };
+    let args = Args::parse(rest, spec)?;
+    let tab = args.value("tab");
+    let words = args.positional.join(" ");
+    let mut output = None;
+    let needs = |what: &str| format!("{action} needs {what}. See ht2 browser help.");
+    let request = match action.as_str() {
+        "list" | "ls" => {
+            args.single()?
+                .map_or(Ok(()), |_| Err("list takes no arguments."))?;
+            BrowserRequest::List
+        }
+        "open" => BrowserRequest::Open {
+            address: words,
+            folder: cwd.to_string_lossy().into(),
+            tab: None,
+        },
+        "navigate" | "go" => {
+            if words.trim().is_empty() {
+                return Err(needs("an address"));
+            }
+            BrowserRequest::Navigate {
+                tab,
+                address: words,
+            }
+        }
+        "read" => {
+            args.single()?
+                .map_or(Ok(()), |_| Err("read takes no arguments."))?;
+            BrowserRequest::Read { tab }
+        }
+        "click" => BrowserRequest::Click {
+            tab,
+            target: args.single()?.ok_or_else(|| needs("a TARGET"))?.into(),
+        },
+        "type" => match args.positional.as_slice() {
+            [target, text @ ..] if !text.is_empty() => BrowserRequest::Type {
+                tab,
+                target: target.clone(),
+                text: text.join(" "),
+                submit: args.has("submit"),
+            },
+            _ => return Err(needs("a TARGET and TEXT")),
+        },
+        "eval" => {
+            if words.trim().is_empty() {
+                return Err(needs("a SCRIPT"));
+            }
+            BrowserRequest::Eval { tab, script: words }
+        }
+        "screenshot" => {
+            output = args.single()?.map(|file| cwd.join(file));
+            BrowserRequest::Screenshot { tab }
+        }
+        _ => unreachable!(),
+    };
+    Ok(BrowserCommand {
+        request,
+        json: args.has("json"),
+        output,
+    })
+}
 
 /// The arguments when this process was started as the CLI rather than the app.
 pub fn invocation() -> Option<Vec<String>> {
@@ -194,9 +309,9 @@ impl Args {
 fn run(args: Vec<String>) -> Result<i32, String> {
     let (command, rest) = match args.first().map(String::as_str) {
         Some(
-            command @ ("new" | "ls" | "list" | "status" | "resume" | "browse" | "b" | "open" | "cd"
-            | "diff" | "wait" | "archive" | "unarchive" | "config" | "doctor"
-            | "install" | "help" | "version"),
+            command @ ("new" | "ls" | "list" | "status" | "resume" | "browse" | "b" | "open"
+            | "browser" | "cd" | "diff" | "wait" | "archive" | "unarchive" | "config"
+            | "doctor" | "install" | "help" | "version"),
         ) => (command, &args[1..]),
         Some("-h" | "--help") => ("help", &args[1..]),
         Some("-V" | "--version") => ("version", &args[1..]),
@@ -327,6 +442,7 @@ fn run(args: Vec<String>) -> Result<i32, String> {
             }
             Ok(0)
         }
+        "browser" => browser(rest, &cwd),
         "config" => {
             let args = Args::parse(rest, &[("path", None, false)])?;
             let dir = config_dir()?;
@@ -411,6 +527,141 @@ fn new(rest: &[String], cwd: &Path) -> Result<i32, String> {
         return wait(id);
     }
     Ok(0)
+}
+
+fn browser(rest: &[String], cwd: &Path) -> Result<i32, String> {
+    if matches!(
+        rest.first().map(String::as_str),
+        None | Some("help" | "-h" | "--help")
+    ) {
+        println!("{BROWSER_HELP}");
+        return Ok(0);
+    }
+    let mut command = browser_command(rest, cwd)?;
+    if let BrowserRequest::Eval { script, .. } = &mut command.request {
+        if script == "-" {
+            script.clear();
+            std::io::stdin()
+                .read_to_string(script)
+                .map_err(|e| format!("Could not read the script from stdin: {e}"))?;
+        }
+    }
+    let request = Request::Browser(command.request.clone());
+    // Only open starts the app; without it running there are no tabs to act on.
+    let reply = if matches!(command.request, BrowserRequest::Open { .. }) {
+        send(request, true)?
+    } else {
+        ipc::call(&data_dir()?, &request).unwrap_or_else(|| {
+            Err("heffatron2000 is not running, so it has no browser tabs. Start one with ht2 browser open ADDRESS.".into())
+        })?
+    };
+    if command.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&reply).unwrap_or_default()
+        );
+        return Ok(0);
+    }
+    let text = |key: &str| reply[key].as_str().unwrap_or_default().to_owned();
+    let tab = text("tab");
+    match &command.request {
+        BrowserRequest::List => {
+            let tabs = reply.as_array().cloned().unwrap_or_default();
+            if tabs.is_empty() {
+                println!("No browser tabs are open.");
+            }
+            for page in tabs {
+                println!(
+                    "{}{}  {}  {}",
+                    short(page["tab"].as_str().unwrap_or_default()),
+                    if page["current"] == true { "*" } else { " " },
+                    page["title"]
+                        .as_str()
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or("(untitled)"),
+                    page["url"].as_str().unwrap_or_default(),
+                );
+            }
+        }
+        BrowserRequest::Open { .. } => {
+            println!("Opened browser tab {} on {}", short(&tab), text("url"));
+            if let Some(note) = reply["note"].as_str() {
+                println!("{note}");
+            }
+        }
+        BrowserRequest::Navigate { .. } => println!("{} · {}", text("title"), text("url")),
+        BrowserRequest::Read { .. } => print_page(&reply),
+        BrowserRequest::Click { .. } | BrowserRequest::Type { .. } => {
+            println!(
+                "{}
+Now at {} · {}",
+                text("done"),
+                text("title"),
+                text("url")
+            )
+        }
+        BrowserRequest::Eval { .. } => match &reply["value"] {
+            Value::String(value) => println!("{value}"),
+            value => println!(
+                "{}",
+                serde_json::to_string_pretty(value).unwrap_or_default()
+            ),
+        },
+        BrowserRequest::Screenshot { .. } => {
+            let png = base64::engine::general_purpose::STANDARD
+                .decode(text("png"))
+                .map_err(|e| format!("Unreadable screenshot from heffatron2000: {e}"))?;
+            let file = command
+                .output
+                .unwrap_or_else(|| cwd.join(format!("browser-{}.png", short(&tab))));
+            std::fs::write(&file, png)
+                .map_err(|e| format!("Could not write {}: {e}", file.display()))?;
+            println!("{}", file.display());
+        }
+    }
+    Ok(0)
+}
+
+/// What `ht2 browser read` shows: the page's text, then its numbered elements.
+fn print_page(page: &Value) {
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    println!(
+        "{}
+{}
+",
+        text(&page["title"]),
+        text(&page["url"])
+    );
+    println!("{}", text(&page["text"]).trim_end());
+    if page["truncated"] == true {
+        println!("… (the text goes on; read the rest with ht2 browser eval)");
+    }
+    let elements = page["elements"].as_array().cloned().unwrap_or_default();
+    if elements.is_empty() {
+        println!("\nNo interactive elements.");
+        return;
+    }
+    println!("\nInteractive elements (click or type into them by number):");
+    for element in &elements {
+        let mut line = format!("[{}] {}", element["index"], text(&element["kind"]));
+        let label = text(&element["label"]);
+        if !label.is_empty() {
+            line.push_str(&format!(" \"{label}\""));
+        }
+        for key in ["value", "href"] {
+            let extra = text(&element[key]);
+            if !extra.is_empty() {
+                line.push_str(&format!(" {key}={extra}"));
+            }
+        }
+        if element["disabled"] == true {
+            line.push_str(" (disabled)");
+        }
+        println!("{line}");
+    }
+    if page["more"] == true {
+        println!("… (more elements; narrow down with ht2 browser eval)");
+    }
 }
 
 /// The app terminal this process runs in, when it runs in one.

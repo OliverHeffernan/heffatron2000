@@ -1,15 +1,51 @@
 //! Browser tabs: each is a native webview inside the main window, placed over its pane.
 //! The frontend owns where it is and whether it shows; this module only follows orders
 //! and reports the page's address, title and loading back as `margin://browser` events.
-//! Pages are remote origins, so no capability grants them the app's IPC.
+//! Pages are remote origins, so no capability grants them the app's IPC. `ht2 browser`
+//! reads and drives them from here, through scripts whose results come back natively.
 
+use crate::page;
+use base64::Engine;
+use margin_core::cli::ipc::BrowserRequest;
 use serde::Serialize;
+use serde_json::{json, Value};
+use std::{
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 #[cfg(not(target_os = "macos"))]
 use tauri::Rect;
 use tauri::{
     webview::{PageLoadEvent, WebviewBuilder},
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl,
 };
+
+/// An open tab's page as its events last described it.
+struct Page {
+    id: String,
+    url: String,
+    title: String,
+    /// Loads started and finished, so a command can wait for the one it caused.
+    started: u64,
+    finished: u64,
+}
+
+/// Open pages in the order they opened, and the tab `ht2 browser` last opened or used.
+struct Pages {
+    open: Vec<Page>,
+    last: Option<String>,
+}
+
+static PAGES: Mutex<Pages> = Mutex::new(Pages {
+    open: Vec::new(),
+    last: None,
+});
+
+fn with_page(id: &str, change: impl FnOnce(&mut Page)) {
+    if let Some(page) = PAGES.lock().unwrap().open.iter_mut().find(|p| p.id == id) {
+        change(page);
+    }
+}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -182,6 +218,15 @@ pub fn browser_open(
     let (load_id, title_id) = (id.clone(), id.clone());
     let builder = WebviewBuilder::new(label(&id)?, WebviewUrl::External(page(&url)?))
         .on_page_load(move |_, payload| {
+            let started = matches!(payload.event(), PageLoadEvent::Started);
+            with_page(&load_id, |page| {
+                page.url = payload.url().to_string();
+                if started {
+                    page.started += 1;
+                } else {
+                    page.finished += 1;
+                }
+            });
             let _ = loads.emit(
                 "margin://browser",
                 BrowserEvent {
@@ -193,6 +238,7 @@ pub fn browser_open(
             );
         })
         .on_document_title_changed(move |_, title| {
+            with_page(&title_id, |page| page.title = title.clone());
             let _ = titles.emit(
                 "margin://browser",
                 BrowserEvent {
@@ -203,6 +249,17 @@ pub fn browser_open(
                 },
             );
         });
+    {
+        let mut pages = PAGES.lock().unwrap();
+        pages.open.retain(|page| page.id != id);
+        pages.open.push(Page {
+            id: id.clone(),
+            url: url.clone(),
+            title: String::new(),
+            started: 0,
+            finished: 0,
+        });
+    }
     let view = window
         .add_child(
             builder,
@@ -256,6 +313,7 @@ pub fn browser_focus(app: AppHandle, id: String) -> Result<(), String> {
 
 #[tauri::command]
 pub fn browser_close(app: AppHandle, id: String) -> Result<(), String> {
+    PAGES.lock().unwrap().open.retain(|page| page.id != id);
     match webview(&app, &id) {
         Ok(view) => {
             #[cfg(target_os = "macos")]
@@ -285,4 +343,461 @@ pub fn open_external(url: String) -> Result<(), String> {
         .spawn()
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// The answer a native page call gives once, later, on the main thread.
+type Reply<T> = Box<dyn FnOnce(Result<T, String>)>;
+
+/// Starts a native call on the page's own thread and waits, off that thread, for its
+/// answer, which comes back through a channel.
+async fn ask<T: Send + 'static>(
+    view: &tauri::Webview,
+    start: impl FnOnce(tauri::webview::PlatformWebview, Reply<T>) -> Result<(), String> + Send + 'static,
+) -> Result<T, String> {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let send = std::sync::Arc::new(Mutex::new(Some(send)));
+    view.with_webview(move |platform| {
+        let answer = send.clone();
+        let reply: Reply<T> = Box::new(move |result| {
+            if let Some(send) = answer.lock().unwrap().take() {
+                let _ = send.send(result);
+            }
+        });
+        if let Err(error) = start(platform, reply) {
+            if let Some(send) = send.lock().unwrap().take() {
+                let _ = send.send(Err(error));
+            }
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    tokio::time::timeout(Duration::from_secs(10), receive)
+        .await
+        .map_err(|_| "The page did not answer in time.".to_string())?
+        .map_err(|_| "The page closed before it answered.".to_string())?
+}
+
+/// Evaluates `script`, which must end in a string, in the page.
+async fn evaluate(view: &tauri::Webview, script: String) -> Result<String, String> {
+    ask(view, move |platform, reply| {
+        #[cfg(target_os = "macos")]
+        return unsafe { page::evaluate(platform.inner(), &script, reply) };
+        #[cfg(target_os = "windows")]
+        return page::evaluate(&platform.controller(), &script, reply);
+        #[cfg(target_os = "linux")]
+        return page::evaluate(&platform.inner(), &script, reply);
+        #[allow(unreachable_code)]
+        {
+            let _ = (platform, script, reply);
+            Err("Browser tabs cannot run scripts on this platform.".into())
+        }
+    })
+    .await
+}
+
+/// The visible page as PNG.
+async fn snapshot(view: &tauri::Webview) -> Result<Vec<u8>, String> {
+    ask(view, move |platform, reply| {
+        #[cfg(target_os = "macos")]
+        return unsafe { page::snapshot(platform.inner(), reply) };
+        #[cfg(target_os = "windows")]
+        return page::snapshot(&platform.controller(), reply);
+        #[cfg(target_os = "linux")]
+        return page::snapshot(&platform.inner(), reply);
+        #[allow(unreachable_code)]
+        {
+            let _ = (platform, reply);
+            Err("Browser tabs cannot take snapshots on this platform.".into())
+        }
+    })
+    .await
+}
+
+/// A snapshot of tab `id`'s page as a PNG data URL, shown in its place while it is hidden
+/// behind the app's own dialogs.
+#[tauri::command]
+pub async fn browser_snapshot(app: AppHandle, id: String) -> Result<String, String> {
+    let png = snapshot(&webview(&app, &id)?).await?;
+    Ok(format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(png)
+    ))
+}
+
+/// Runs `body`, a function body that may await, in the page and answers with what it
+/// returns. The platforms only hand back a script's immediate value, so the body runs
+/// in the background and its result, as JSON, is collected from the page afterwards.
+/// With `expression`, `body` is tried first as an expression to return.
+async fn run(view: &tauri::Webview, body: &str, expression: bool) -> Result<Value, String> {
+    let key = serde_json::to_string(&margin_core::model::id()).unwrap_or_default();
+    let start = |body: &str| {
+        format!(
+            r#"(() => {{
+  if (!window.__ht2Results) Object.defineProperty(window, "__ht2Results", {{ value: {{}} }});
+  const results = window.__ht2Results;
+  const settle = (ok, value) => {{
+    let text;
+    try {{ text = JSON.stringify({{ ok, value: value === undefined ? null : value }}); }} catch (e) {{}}
+    results[{key}] = text === undefined ? JSON.stringify({{ ok, value: String(value) }}) : text;
+  }};
+  results[{key}] = "";
+  (async () => {{
+{body}
+  }})().then((value) => settle(true, value), (error) => settle(false, String(error)));
+  return "started";
+}})()"#
+        )
+    };
+    let started = if expression {
+        match evaluate(view, start(&format!("return (\n{body}\n);"))).await {
+            Ok(answer) if answer == "started" => Ok(answer),
+            _ => evaluate(view, start(body)).await,
+        }
+    } else {
+        evaluate(view, start(body)).await
+    }
+    .map_err(|e| format!("The script did not run: {e}"))?;
+    if started != "started" {
+        return Err("The script did not run.".into());
+    }
+    let collect = format!(
+        r#"(() => {{
+  const results = window.__ht2Results;
+  if (!results || !({key} in results)) return "gone";
+  const text = results[{key}];
+  if (text) delete results[{key}];
+  return text;
+}})()"#
+    );
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let text = evaluate(view, collect.clone()).await?;
+        if text == "gone" {
+            return Err("The page moved on before the script finished.".into());
+        }
+        if !text.is_empty() {
+            let answer: Value = serde_json::from_str(&text)
+                .map_err(|e| format!("Unreadable script result: {e}"))?;
+            return if answer["ok"] == true {
+                Ok(answer["value"].clone())
+            } else {
+                Err(format!(
+                    "The script failed: {}",
+                    answer["value"].as_str().unwrap_or("unknown error")
+                ))
+            };
+        }
+        if Instant::now() > deadline {
+            return Err("The script did not finish within 30 seconds.".into());
+        }
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+}
+
+/// The page's text and its visible interactive elements, each marked with its number so
+/// click and type can find it again.
+const READ: &str = r#"
+const clip = (text, length) => {
+  const flat = String(text || "").replace(/\s+/g, " ").trim();
+  return flat.length > length ? flat.slice(0, length) + "…" : flat;
+};
+document.querySelectorAll("[data-ht2-index]").forEach((el) => el.removeAttribute("data-ht2-index"));
+const interactive = 'a[href], button, input:not([type="hidden"]), textarea, select, summary, [role="button"], [role="link"], [role="checkbox"], [role="radio"], [role="tab"], [role="menuitem"], [role="option"], [role="switch"], [role="textbox"], [role="combobox"], [contenteditable=""], [contenteditable="true"], [onclick]';
+const shown = (el) => {
+  const box = el.getBoundingClientRect();
+  if (box.width < 1 || box.height < 1) return false;
+  const style = getComputedStyle(el);
+  return style.visibility !== "hidden" && style.display !== "none";
+};
+const elements = [];
+let more = false;
+for (const el of document.querySelectorAll(interactive)) {
+  if (!shown(el)) continue;
+  if (elements.length >= 300) { more = true; break; }
+  const index = elements.length + 1;
+  el.setAttribute("data-ht2-index", String(index));
+  const tag = el.tagName.toLowerCase();
+  const type = (el.getAttribute("type") || "").toLowerCase();
+  const role = el.getAttribute("role");
+  const kind = tag === "input" ? `input ${type || "text"}` : tag === "a" ? "link" : role && tag !== "button" ? role : tag;
+  const label = clip(
+    el.getAttribute("aria-label") ||
+      (el.labels && el.labels[0] && el.labels[0].innerText) ||
+      el.innerText ||
+      el.getAttribute("placeholder") ||
+      el.getAttribute("title") ||
+      el.getAttribute("alt") ||
+      (el.querySelector("img[alt]") || {}).alt ||
+      el.getAttribute("name"),
+    80,
+  );
+  const item = { index, kind, label };
+  if (type === "checkbox" || type === "radio") item.value = el.checked ? "checked" : "unchecked";
+  else if (["input", "textarea", "select"].includes(tag) && type !== "password" && el.value) item.value = clip(el.value, 80);
+  if (tag === "a") item.href = clip(el.href, 160);
+  if (el.disabled) item.disabled = true;
+  elements.push(item);
+}
+const limit = 20000;
+const text = (document.body ? document.body.innerText : "").replace(/\n{3,}/g, "\n\n").trim();
+return { title: document.title, url: location.href, text: text.slice(0, limit), truncated: text.length > limit, elements, more };
+"#;
+
+/// Finds `target`, a number from the last read or a CSS selector, as `el`.
+fn find(target: &str) -> String {
+    let target = serde_json::to_string(target).unwrap_or_default();
+    format!(
+        r#"
+const target = {target};
+const numbered = /^\d+$/.test(target);
+const el = numbered ? document.querySelector(`[data-ht2-index="${{target}}"]`) : document.querySelector(target);
+if (!el) throw new Error(numbered ? `There is no element ${{target}}; the page may have changed, so read it again.` : `Nothing matches ${{target}}.`);
+el.scrollIntoView({{ block: "center", inline: "center" }});
+const name = String(el.getAttribute("aria-label") || el.innerText || el.getAttribute("placeholder") || el.getAttribute("name") || el.tagName.toLowerCase()).replace(/\s+/g, " ").trim().slice(0, 60);
+"#
+    )
+}
+
+const CLICK: &str = r#"
+const box = el.getBoundingClientRect();
+const at = { bubbles: true, cancelable: true, composed: true, view: window, button: 0, clientX: box.left + box.width / 2, clientY: box.top + box.height / 2 };
+el.dispatchEvent(new PointerEvent("pointerdown", at));
+el.dispatchEvent(new MouseEvent("mousedown", at));
+if (el.focus) el.focus();
+el.dispatchEvent(new PointerEvent("pointerup", at));
+el.dispatchEvent(new MouseEvent("mouseup", at));
+el.click();
+return `Clicked "${name}"`;
+"#;
+
+fn type_script(text: &str, submit: bool) -> String {
+    let text = serde_json::to_string(text).unwrap_or_default();
+    format!(
+        r#"
+const text = {text};
+if (el.focus) el.focus();
+if (el.isContentEditable) {{
+  el.textContent = text;
+  el.dispatchEvent(new InputEvent("input", {{ bubbles: true, inputType: "insertText", data: text }}));
+}} else if ("value" in el) {{
+  // Through the element's own setter, so frameworks such as React see the change.
+  const setter = (Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value") || {{}}).set;
+  if (setter) setter.call(el, text); else el.value = text;
+  el.dispatchEvent(new Event("input", {{ bubbles: true }}));
+  el.dispatchEvent(new Event("change", {{ bubbles: true }}));
+}} else {{
+  throw new Error(`"${{name}}" does not take text.`);
+}}
+if ({submit}) {{
+  const key = {{ key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }};
+  const allowed = el.dispatchEvent(new KeyboardEvent("keydown", key));
+  el.dispatchEvent(new KeyboardEvent("keypress", key));
+  el.dispatchEvent(new KeyboardEvent("keyup", key));
+  if (allowed && el.form && el.tagName !== "TEXTAREA") {{
+    if (el.form.requestSubmit) el.form.requestSubmit(); else el.form.submit();
+  }}
+  return `Typed into "${{name}}" and pressed Enter`;
+}}
+return `Typed into "${{name}}"`;
+"#
+    )
+}
+
+/// The tab a command acts on: an ID prefix, else the tab last used, else the only one.
+fn resolve(tab: Option<&str>) -> Result<String, String> {
+    let mut pages = PAGES.lock().unwrap();
+    let id = match tab {
+        Some(prefix) => {
+            let found: Vec<&Page> = pages
+                .open
+                .iter()
+                .filter(|page| page.id.starts_with(prefix))
+                .collect();
+            match found.as_slice() {
+                [page] => page.id.clone(),
+                [] => {
+                    return Err(format!(
+                        "No open browser tab starts with {prefix}. See ht2 browser list."
+                    ))
+                }
+                many => {
+                    return Err(format!(
+                        "{prefix} matches {} browser tabs; give more of the ID.",
+                        many.len()
+                    ))
+                }
+            }
+        }
+        None => {
+            let last = pages
+                .last
+                .clone()
+                .filter(|last| pages.open.iter().any(|page| &page.id == last));
+            match (last, pages.open.as_slice()) {
+                (Some(last), _) => last,
+                (None, [page]) => page.id.clone(),
+                (None, []) => {
+                    return Err(
+                        "No browser tabs are open. Open one with ht2 browser open ADDRESS.".into(),
+                    )
+                }
+                (None, _) => {
+                    return Err(
+                        "Several browser tabs are open. Choose one with --tab ID; see ht2 browser list."
+                            .into(),
+                    )
+                }
+            }
+        }
+    };
+    pages.last = Some(id.clone());
+    Ok(id)
+}
+
+/// Loads (started, finished) of tab `id`, if it is open.
+fn loads(id: &str) -> Option<(u64, u64)> {
+    PAGES
+        .lock()
+        .unwrap()
+        .open
+        .iter()
+        .find(|page| page.id == id)
+        .map(|page| (page.started, page.finished))
+}
+
+/// Waits for a load to start after `before` (within `start`), then for it to finish.
+async fn settle(id: &str, before: u64, start: Duration) {
+    let begun = Instant::now();
+    loop {
+        match loads(id) {
+            Some((started, finished)) if started > before => {
+                if finished >= started || begun.elapsed() > Duration::from_secs(20) {
+                    return;
+                }
+            }
+            Some(_) if begun.elapsed() < start => {}
+            _ => return,
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Where the page is now, from the page itself, else from its events.
+async fn location(view: &tauri::Webview, id: &str) -> Value {
+    if let Ok(here) = run(
+        view,
+        "return { title: document.title, url: location.href };",
+        false,
+    )
+    .await
+    {
+        return json!({ "tab": id, "title": here["title"], "url": here["url"] });
+    }
+    let pages = PAGES.lock().unwrap();
+    let page = pages.open.iter().find(|page| page.id == id);
+    json!({
+        "tab": id,
+        "title": page.map(|page| page.title.clone()),
+        "url": page.map(|page| page.url.clone()),
+    })
+}
+
+/// Answers an `ht2 browser` request. Open's tab has been asked of the window already.
+pub async fn handle(app: AppHandle, request: BrowserRequest) -> Result<Value, String> {
+    match request {
+        BrowserRequest::List => {
+            let pages = PAGES.lock().unwrap();
+            let current = pages
+                .last
+                .clone()
+                .filter(|last| pages.open.iter().any(|page| &page.id == last))
+                .or_else(|| (pages.open.len() == 1).then(|| pages.open[0].id.clone()));
+            Ok(Value::Array(
+                pages
+                    .open
+                    .iter()
+                    .map(|page| {
+                        json!({
+                            "tab": page.id,
+                            "title": page.title,
+                            "url": page.url,
+                            "current": current.as_deref() == Some(page.id.as_str()),
+                        })
+                    })
+                    .collect(),
+            ))
+        }
+        BrowserRequest::Open { address, tab, .. } => {
+            let id = tab.ok_or("The app did not name the new tab.")?;
+            PAGES.lock().unwrap().last = Some(id.clone());
+            // The window opens the page once its tab is on screen.
+            let begun = Instant::now();
+            while loads(&id).is_none() {
+                if begun.elapsed() > Duration::from_secs(10) {
+                    return Ok(json!({
+                        "tab": id,
+                        "url": address,
+                        "note": "The tab is not on screen yet, so its page has not loaded; it loads once the tab shows (close any dialog over it).",
+                    }));
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            settle(&id, 0, Duration::from_secs(5)).await;
+            Ok(location(&webview(&app, &id)?, &id).await)
+        }
+        BrowserRequest::Navigate { tab, address } => {
+            let id = resolve(tab.as_deref())?;
+            let view = webview(&app, &id)?;
+            let before = loads(&id).map_or(0, |(started, _)| started);
+            view.navigate(page(&address)?).map_err(|e| e.to_string())?;
+            settle(&id, before, Duration::from_secs(5)).await;
+            Ok(location(&view, &id).await)
+        }
+        BrowserRequest::Read { tab } => {
+            let id = resolve(tab.as_deref())?;
+            let mut read = run(&webview(&app, &id)?, READ, false).await?;
+            read["tab"] = json!(id);
+            Ok(read)
+        }
+        BrowserRequest::Click { tab, target } => {
+            let id = resolve(tab.as_deref())?;
+            let view = webview(&app, &id)?;
+            let before = loads(&id).map_or(0, |(started, _)| started);
+            let done = run(&view, &format!("{}{CLICK}", find(&target)), false).await?;
+            settle(&id, before, Duration::from_millis(700)).await;
+            let mut answer = location(&view, &id).await;
+            answer["done"] = done;
+            Ok(answer)
+        }
+        BrowserRequest::Type {
+            tab,
+            target,
+            text,
+            submit,
+        } => {
+            let id = resolve(tab.as_deref())?;
+            let view = webview(&app, &id)?;
+            let before = loads(&id).map_or(0, |(started, _)| started);
+            let script = format!("{}{}", find(&target), type_script(&text, submit));
+            let done = run(&view, &script, false).await?;
+            if submit {
+                settle(&id, before, Duration::from_millis(700)).await;
+            }
+            let mut answer = location(&view, &id).await;
+            answer["done"] = done;
+            Ok(answer)
+        }
+        BrowserRequest::Eval { tab, script } => {
+            let id = resolve(tab.as_deref())?;
+            let value = run(&webview(&app, &id)?, &script, true).await?;
+            Ok(json!({ "tab": id, "value": value }))
+        }
+        BrowserRequest::Screenshot { tab } => {
+            let id = resolve(tab.as_deref())?;
+            let png = snapshot(&webview(&app, &id)?).await?;
+            Ok(json!({
+                "tab": id,
+                "png": base64::engine::general_purpose::STANDARD.encode(png),
+            }))
+        }
+    }
 }

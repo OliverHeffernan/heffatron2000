@@ -30,6 +30,13 @@ function covered() {
   );
 }
 
+/** How long a snapshot may hold up hiding the page before it is hidden without one. */
+const SNAPSHOT_WAIT = 150;
+
+/** Resolves after the next two frames, by when what was rendered has been painted. */
+const painted = () =>
+  new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+
 /** A browser tab: an address bar, and a native web page kept exactly over the space below
  *  it, following every split, move, resize and animation, and hidden whenever this tab is. */
 export default function BrowserPane({ tabId, url, navigated, retitle }: BrowserPaneProps) {
@@ -37,6 +44,8 @@ export default function BrowserPane({ tabId, url, navigated, retitle }: BrowserP
   const [address, setAddress] = useState(url);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  /** The page as it looked when a dialog came over it, shown while the page is hidden. */
+  const [frozen, setFrozen] = useState<string | null>(null);
   const report = useRef({ navigated, retitle });
   report.current = { navigated, retitle };
 
@@ -45,29 +54,63 @@ export default function BrowserPane({ tabId, url, navigated, retitle }: BrowserP
     let last = "";
     let opened = false;
     let alive = true;
+    /** While covered: "capturing" keeps the page up until its snapshot is painted. Each
+     *  cover gets a new `generation`, so a late snapshot of an earlier one is dropped. */
+    let freeze: "none" | "capturing" | "ready" = "none";
+    let generation = 0;
+    const capture = () => {
+      const mine = ++generation;
+      freeze = "capturing";
+      const shot = browser.snapshot(tabId).then(async (url) => {
+        const image = new Image();
+        image.src = url;
+        await image.decode();
+        if (mine !== generation) return;
+        setFrozen(url);
+        await painted();
+      });
+      const timeout = new Promise((done) => window.setTimeout(done, SNAPSHOT_WAIT));
+      // Hidden once the snapshot shows, or after a moment without it (as on a platform
+      // that cannot take one), so the dialog is never held up for long.
+      void Promise.race([shot, timeout])
+        .catch(() => {})
+        .then(() => {
+          if (mine === generation && freeze === "capturing") freeze = "ready";
+        });
+    };
     const pending = closing.get(tabId);
     if (pending !== undefined) {
       window.clearTimeout(pending);
       closing.delete(tabId);
     }
-    const measure = (): { place: Place; visible: boolean } => {
+    const measure = (): { place: Place; visible: boolean; cover: boolean } => {
       const el = surface.current!;
       const rect = el.getBoundingClientRect();
-      const visible =
-        el.offsetParent !== null &&
-        !el.closest("[inert]") &&
-        rect.width > 1 &&
-        rect.height > 1 &&
-        !covered();
+      const onScreen =
+        el.offsetParent !== null && !el.closest("[inert]") && rect.width > 1 && rect.height > 1;
+      const cover = onScreen && covered();
       return {
         place: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
-        visible,
+        visible: onScreen && !cover,
+        cover,
       };
     };
     // Checked every frame, so the page keeps up with animations as well as layout changes.
     const tick = () => {
       if (!alive) return;
-      const { place, visible } = measure();
+      const { place, visible, cover } = measure();
+      if (visible && freeze !== "none") {
+        // Uncovered: the snapshot stays until the page is back over it.
+        freeze = "none";
+        generation++;
+        last = "";
+      }
+      // Covered while showing: keep the page up until its snapshot is painted in its place.
+      if (cover && opened && last !== "hidden" && freeze !== "ready") {
+        if (freeze === "none") capture();
+        frame = requestAnimationFrame(tick);
+        return;
+      }
       const key = visible
         ? `${Math.round(place.x)},${Math.round(place.y)},${Math.round(place.width)},${Math.round(place.height)}`
         : "hidden";
@@ -76,6 +119,12 @@ export default function BrowserPane({ tabId, url, navigated, retitle }: BrowserP
         const call = opened
           ? browser.place(tabId, place, visible)
           : browser.open(tabId, url, place).then(() => (opened = true));
+        if (visible) {
+          const shown = generation;
+          void call.then(painted).then(() => {
+            if (shown === generation) setFrozen(null);
+          });
+        }
         call.catch((failure) => setError(String(failure)));
       }
       frame = requestAnimationFrame(tick);
@@ -150,7 +199,9 @@ export default function BrowserPane({ tabId, url, navigated, retitle }: BrowserP
         ref={surface}
         className="browser-surface"
         onPointerDown={() => void browser.focus(tabId).catch(() => {})}
-      />
+      >
+        {frozen && <img className="browser-snapshot" src={frozen} alt="" draggable={false} />}
+      </div>
     </div>
   );
 }

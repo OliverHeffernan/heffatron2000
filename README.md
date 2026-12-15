@@ -99,7 +99,25 @@ ht2 -b origin/main -a claude -m opus "add tests"   # worktree from a branch, age
 pbpaste | ht2                     # first message from piped text
 ht2 resume [THREAD]               # turn this tab into an existing thread's chat
 ht2 ls | status | cd | diff | wait | archive | config | doctor | install
+ht2 browse [ADDRESS]              # turn this tab into a browser tab
 ```
+
+### Driving browser tabs
+
+`ht2 browser` reads and drives the app's browser tabs from a shell, so agents in threads can use the same pages you see. The agents are told about these commands in every turn.
+
+```sh
+ht2 browser list [--json]                # open tabs: ID, title, address (* is the current one)
+ht2 browser open ADDRESS…                # new tab in this folder's workspace; prints its ID
+ht2 browser navigate [-t ID] ADDRESS…    # also go
+ht2 browser read [-t ID] [--json]        # the page's text, then its interactive elements, numbered
+ht2 browser click [-t ID] TARGET         # TARGET: a number from the latest read, or a CSS selector
+ht2 browser type [-t ID] [--submit] TARGET TEXT…   # replace an element's text, then maybe press Enter
+ht2 browser eval [-t ID] SCRIPT…         # run JavaScript in the page and print its result (- reads stdin)
+ht2 browser screenshot [-t ID] [FILE]    # save the visible page as a PNG (default browser-ID.png)
+```
+
+Without `-t`, a command uses the tab `ht2` last opened or used, or the only open tab. Pages open only over http and https and never get the app's own IPC; scripts run through each platform's web view (WKWebView, WebView2, WebKitGTK). A new tab loads once it is on screen, and every command except `open` needs the app to be running already.
 
 Run `ht2 help` for every option. Commands that only read history (`ls`, `status`, `cd`, `diff`, `wait`) open the database read-only and work while the app is closed. Commands that change something ask the running app, starting it if needed, over a localhost port with a random token stored in `cli.json` in the app's data folder, readable only by your user. `--wait` waits for the first turn to finish, outside the app only. `ht2` cannot answer approvals; do that in the chat.
 

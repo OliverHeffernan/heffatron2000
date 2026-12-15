@@ -459,9 +459,13 @@ export function App() {
   }
 
   /** Shows a page in a browser tab: in place of the app terminal `ht2 browse` ran in, else
-   *  in the workspace for `folder` (made if there is none). */
-  function openBrowser(url: string, where: { terminal?: string | null; folder: string }) {
-    const item = browserTab(url);
+   *  in the workspace for `folder` (made if there is none). `tab` is the new tab's ID, when
+   *  `ht2 browser open` chose it. */
+  function openBrowser(
+    url: string,
+    where: { terminal?: string | null; folder: string; tab?: string | null },
+  ) {
+    const item = where.tab ? { ...browserTab(url), id: where.tab } : browserTab(url);
     const tabId = where.terminal ? terminalTabs.tabOf(where.terminal) : undefined;
     const holder = tabId && workspaces.find((space) => findTab(space.layout, tabId));
     if (tabId && holder) {

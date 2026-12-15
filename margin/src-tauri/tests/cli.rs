@@ -1,6 +1,10 @@
 #![cfg(unix)]
 use margin_core::{
-    cli::ipc::{call, Request, Server, UiRequest},
+    cli::{
+        browser_command,
+        ipc::{call, BrowserRequest, Request, Server, UiRequest},
+        BrowserCommand,
+    },
     git,
     model::Settings,
     service::Service,
@@ -8,6 +12,7 @@ use margin_core::{
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
+    path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -194,6 +199,7 @@ async fn ht2_turns_terminals_into_chats_in_their_folder() {
             url: "http://localhost:5173/app".into(),
             folder: canonical_repo.clone(),
             terminal: Some("terminal-3".into()),
+            tab: None,
         }]
     );
     let error = ask(Request::Browse {
@@ -265,4 +271,217 @@ fn browse_addresses() {
     ] {
         assert!(page_address(refused).is_err(), "{refused}");
     }
+}
+
+fn words(line: &str) -> Vec<String> {
+    line.split(' ').map(String::from).collect()
+}
+
+#[test]
+fn ht2_browser_commands_parse_into_requests() {
+    let cwd = Path::new("/work/project");
+    let parse = |line: &str| browser_command(&words(line), cwd);
+    let request = |line: &str| parse(line).unwrap().request;
+    assert_eq!(
+        parse("ls --json").unwrap(),
+        BrowserCommand {
+            request: BrowserRequest::List,
+            json: true,
+            output: None,
+        }
+    );
+    assert_eq!(
+        request("open localhost:5173"),
+        BrowserRequest::Open {
+            address: "localhost:5173".into(),
+            folder: "/work/project".into(),
+            tab: None,
+        }
+    );
+    assert_eq!(
+        request("go -t ab12 rust borrow checker"),
+        BrowserRequest::Navigate {
+            tab: Some("ab12".into()),
+            address: "rust borrow checker".into(),
+        }
+    );
+    assert_eq!(request("read"), BrowserRequest::Read { tab: None });
+    assert_eq!(
+        request("click --tab=ab12 7"),
+        BrowserRequest::Click {
+            tab: Some("ab12".into()),
+            target: "7".into(),
+        }
+    );
+    assert_eq!(
+        request("type #q hello world --submit"),
+        BrowserRequest::Type {
+            tab: None,
+            target: "#q".into(),
+            text: "hello world".into(),
+            submit: true,
+        }
+    );
+    // Words after -- are the script's, even ones that look like options.
+    assert_eq!(
+        request("eval -- document.title --x"),
+        BrowserRequest::Eval {
+            tab: None,
+            script: "document.title --x".into(),
+        }
+    );
+    assert_eq!(
+        parse("screenshot shots/page.png").unwrap(),
+        BrowserCommand {
+            request: BrowserRequest::Screenshot { tab: None },
+            json: false,
+            output: Some("/work/project/shots/page.png".into()),
+        }
+    );
+    for refused in [
+        "",
+        "fly",
+        "navigate",
+        "click",
+        "click 1 2",
+        "type 3",
+        "eval",
+        "read extra",
+        "list --tab x",
+        "screenshot a.png b.png",
+    ] {
+        let args: Vec<String> = if refused.is_empty() {
+            vec![]
+        } else {
+            words(refused)
+        };
+        assert!(browser_command(&args, cwd).is_err(), "{refused}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ht2_browser_requests_reach_the_browser_handler() {
+    let fixture = tempfile::tempdir().unwrap();
+    let data = fixture.path().join("state");
+    let plain = fixture.path().join("notes");
+    fs::create_dir_all(&plain).unwrap();
+    let service = Service::open(data.clone(), |_| {}).unwrap();
+    let ask = |request: Request| {
+        let data = data.clone();
+        tokio::task::spawn_blocking(move || call(&data, &request))
+    };
+
+    // Without a handler, as outside the desktop app, browser requests are refused.
+    let server = Server::bind(&data).await.unwrap();
+    let task = tokio::spawn(server.run(service.clone(), |_| {}));
+    let error = ask(Request::Browser(BrowserRequest::List))
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert!(error.contains("desktop app"), "{error}");
+    task.abort();
+
+    let window: Arc<Mutex<Vec<UiRequest>>> = Arc::default();
+    let handled: Arc<Mutex<Vec<BrowserRequest>>> = Arc::default();
+    let seen = handled.clone();
+    let server = Server::bind(&data).await.unwrap().browser(move |request| {
+        seen.lock().unwrap().push(request.clone());
+        async move { Ok(serde_json::json!({ "handled": format!("{request:?}") })) }
+    });
+    let shown = window.clone();
+    tokio::spawn(server.run(service.clone(), move |request| {
+        shown.lock().unwrap().push(request)
+    }));
+
+    // Open names the new tab, asks the window for it in the folder's workspace, and hands
+    // the handler the page's address and that tab.
+    ask(Request::Browser(BrowserRequest::Open {
+        address: "example.com/docs".into(),
+        folder: plain.to_string_lossy().into(),
+        tab: None,
+    }))
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
+    let canonical_plain = fs::canonicalize(&plain)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let opened = handled.lock().unwrap().remove(0);
+    let BrowserRequest::Open {
+        address,
+        folder,
+        tab: Some(tab),
+    } = opened
+    else {
+        panic!("{opened:?}");
+    };
+    assert_eq!(address, "https://example.com/docs");
+    assert_eq!(folder, canonical_plain);
+    assert!(tab.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
+    assert_eq!(
+        *window.lock().unwrap(),
+        vec![UiRequest::ShowBrowser {
+            url: "https://example.com/docs".into(),
+            folder: canonical_plain,
+            terminal: None,
+            tab: Some(tab),
+        }]
+    );
+
+    // Navigate takes what was typed, like the address bar; other schemes never reach a page.
+    ask(Request::Browser(BrowserRequest::Navigate {
+        tab: Some("ab".into()),
+        address: "localhost:3000".into(),
+    }))
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
+    for address in ["javascript:alert(1)", "file:///etc/passwd"] {
+        let error = ask(Request::Browser(BrowserRequest::Navigate {
+            tab: None,
+            address: address.into(),
+        }))
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+        assert!(error.contains("http and https"), "{error}");
+    }
+    let reply = ask(Request::Browser(BrowserRequest::Eval {
+        tab: None,
+        script: "document.title".into(),
+    }))
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
+    assert!(reply["handled"].as_str().unwrap().contains("Eval"));
+    assert_eq!(
+        *handled.lock().unwrap(),
+        vec![
+            BrowserRequest::Navigate {
+                tab: Some("ab".into()),
+                address: "http://localhost:3000".into(),
+            },
+            BrowserRequest::Eval {
+                tab: None,
+                script: "document.title".into(),
+            },
+        ]
+    );
+    assert_eq!(window.lock().unwrap().len(), 1);
+
+    // The request on the wire: one line, with the browser action beside the command.
+    assert_eq!(
+        serde_json::to_value(Request::Browser(BrowserRequest::Click {
+            tab: None,
+            target: "3".into(),
+        }))
+        .unwrap(),
+        serde_json::json!({ "command": "browser", "action": "click", "tab": null, "target": "3" })
+    );
 }

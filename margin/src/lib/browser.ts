@@ -28,6 +28,8 @@ export const browser = {
     invoke("browser_history", { id, action }),
   focus: (id: string) => invoke("browser_focus", { id }),
   close: (id: string) => invoke("browser_close", { id }),
+  /** The visible page as a PNG data URL. */
+  snapshot: (id: string) => invoke<string>("browser_snapshot", { id }),
   listen: (listener: (event: BrowserEvent) => void) =>
     listen<BrowserEvent>("margin://browser", (event) => listener(event.payload)),
 };

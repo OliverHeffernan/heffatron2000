@@ -153,11 +153,13 @@ export type CliRequest =
       terminal: string | null;
     }
   | {
-      /** `ht2 browse`: a page in place of the terminal it ran in. */
+      /** `ht2 browse`: a page in place of the terminal it ran in. `ht2 browser open` names
+       *  the new tab's ID itself as `tab`, to drive it afterwards. */
       command: "showBrowser";
       url: string;
       folder: string;
       terminal: string | null;
+      tab?: string | null;
     };
 /** Where a terminal runs: a thread's worktree, or a workspace folder. */
 export type TerminalRoot = { taskId: string } | { folder: string };
