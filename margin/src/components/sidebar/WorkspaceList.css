@@ -215,3 +215,49 @@
 @media (prefers-reduced-motion: reduce) {
   .task-row-entering { animation: none; }
 }
+
+/* A hovered workspace's folder and Git state, beside the sidebar. It looks like the
+   thread info panel, floated as a popover above the panes and a peeking sidebar. */
+.workspace-info {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  box-sizing: border-box;
+  width: 248px;
+  max-height: calc(100vh - 12px);
+  overflow: auto;
+  padding: 8px 10px;
+  color: var(--fg);
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
+  backdrop-filter: blur(14px) saturate(1.2);
+  -webkit-backdrop-filter: blur(14px) saturate(1.2);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  box-shadow: var(--popup-shadow);
+  font-size: calc(12px * var(--font-scale));
+  scrollbar-width: thin;
+  visibility: hidden;
+}
+.workspace-info[data-placed] {
+  visibility: visible;
+  animation: workspace-info-in 140ms ease-out;
+}
+/* No room beside the sidebar: it lies over the rows instead, so it is opaque. */
+.workspace-info.inside { background: var(--panel); }
+@keyframes workspace-info-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .workspace-info[data-placed] { animation: none; }
+}
+/* Without the panel's fold button there is nothing to leave room for. */
+.workspace-info .thread-info-row { padding-right: 0; }
+.workspace-info-folder {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: calc(11px * var(--font-scale));
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

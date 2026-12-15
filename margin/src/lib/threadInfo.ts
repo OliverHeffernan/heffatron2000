@@ -1,6 +1,7 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { desktop } from "./api";
+import { demoThreadInfo } from "./demo";
 
 /** A thread folder's Git state and pull request, from the `thread_info` command. */
 export interface ThreadInfo {
@@ -73,8 +74,14 @@ function pump() {
 /** Asks for a folder's info, unless one ran moments ago. `refreshPr` also skips the
  *  backend's minute-long pull request cache, as at the end of a turn. */
 export function request(path: string, refreshPr = false, force = false) {
-  if (!desktop || !path) return;
+  if (!path) return;
   const current = entry(path);
+  if (!desktop) {
+    if (current.info) return;
+    current.info = demoThreadInfo(path);
+    current.listeners.forEach((listener) => listener());
+    return;
+  }
   if (current.inflight) {
     // Only a pull request refresh is worth repeating; the running request covers the rest.
     if (refreshPr) current.again = true;

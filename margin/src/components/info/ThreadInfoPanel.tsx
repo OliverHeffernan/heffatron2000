@@ -24,6 +24,70 @@ const prState: Record<NonNullable<ThreadInfo["pr"]>["state"], string> = {
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
+/** A folder's branch, its changes since the default branch and its pull request, as
+ *  rows of the thread info panel. Nothing outside a Git repository or before the info
+ *  arrives. Also shown for a workspace's folder when its sidebar row is hovered. */
+export function ThreadInfoRows({ info }: { info: ThreadInfo | null }) {
+  const branch = info?.branch ?? null;
+  if (!info || !branch) return null;
+  const notes = [
+    info.ahead ? `${plural(info.ahead, "commit")} ahead` : "",
+    info.untracked ? `${info.untracked} untracked` : "",
+  ].filter(Boolean);
+  const changed = info.filesChanged > 0 || notes.length > 0;
+  const pr = info.pr;
+  return (
+    <>
+      <div className="thread-info-row" title={info.detached ? "Detached HEAD" : branch}>
+        {info.detached ? (
+          <GitCommitHorizontal size={13} aria-hidden="true" />
+        ) : (
+          <GitBranch size={13} aria-hidden="true" />
+        )}
+        <span className="thread-info-branch">{branch}</span>
+        {info.detached && <span className="thread-info-faint">detached</span>}
+      </div>
+      {changed && (
+        <div
+          className="thread-info-row thread-info-delta"
+          title={info.base ? `Compared with ${info.base}, including uncommitted changes` : "Uncommitted changes"}
+        >
+          {info.filesChanged > 0 && (
+            <span>
+              <span className="thread-info-added">+{info.added}</span>{" "}
+              <span className="thread-info-removed">−{info.removed}</span>
+              <span className="thread-info-faint">
+                {" · "}
+                {plural(info.filesChanged, "file")}
+              </span>
+            </span>
+          )}
+          {notes.length > 0 && (
+            <span className="thread-info-faint">{notes.join(" · ")}</span>
+          )}
+        </div>
+      )}
+      {pr && (
+        <div className="thread-info-row">
+          <GitPullRequest size={13} aria-hidden="true" />
+          <a
+            href={pr.url}
+            className="thread-info-pr"
+            title={`Open pull request #${pr.number}`}
+            onClick={(event) => {
+              event.preventDefault();
+              openLink(pr.url, event);
+            }}
+          >
+            #{pr.number}
+          </a>
+          <span className={`thread-info-pr-state ${pr.state}`}>{prState[pr.state]}</span>
+        </div>
+      )}
+    </>
+  );
+}
+
 /** A compact card at the top right of a chat pane with the thread's branch, its changes
  *  since the default branch, its pull request and its sub-threads. Hidden when it has
  *  nothing to show; folded to a chip on request or when the pane is narrow. */
@@ -64,14 +128,6 @@ export function ThreadInfoPanel({ task }: { task: Task }) {
   // Failed sub-threads show as failed in the list, not as waiting.
   const waitingCount = children.filter((item) => item.status !== "error" && needsYou(item)).length;
   const branch = info?.branch ?? null;
-  const notes = info
-    ? [
-        info.ahead ? `${plural(info.ahead, "commit")} ahead` : "",
-        info.untracked ? `${info.untracked} untracked` : "",
-      ].filter(Boolean)
-    : [];
-  const changed = !!branch && !!info && (info.filesChanged > 0 || notes.length > 0);
-  const pr = branch ? info?.pr ?? null : null;
 
   const present = !!branch || children.length > 0;
   const collapsed = folded || (narrow && !opened);
@@ -147,54 +203,7 @@ export function ThreadInfoPanel({ task }: { task: Task }) {
         >
           <ChevronUp size={13} aria-hidden="true" />
         </button>
-        {branch && (
-          <div className="thread-info-row" title={info?.detached ? "Detached HEAD" : branch}>
-            {info?.detached ? (
-              <GitCommitHorizontal size={13} aria-hidden="true" />
-            ) : (
-              <GitBranch size={13} aria-hidden="true" />
-            )}
-            <span className="thread-info-branch">{branch}</span>
-            {info?.detached && <span className="thread-info-faint">detached</span>}
-          </div>
-        )}
-        {info && changed && (
-          <div
-            className="thread-info-row thread-info-delta"
-            title={info.base ? `Compared with ${info.base}, including uncommitted changes` : "Uncommitted changes"}
-          >
-            {info.filesChanged > 0 && (
-              <span>
-                <span className="thread-info-added">+{info.added}</span>{" "}
-                <span className="thread-info-removed">−{info.removed}</span>
-                <span className="thread-info-faint">
-                  {" · "}
-                  {plural(info.filesChanged, "file")}
-                </span>
-              </span>
-            )}
-            {notes.length > 0 && (
-              <span className="thread-info-faint">{notes.join(" · ")}</span>
-            )}
-          </div>
-        )}
-        {pr && (
-          <div className="thread-info-row">
-            <GitPullRequest size={13} aria-hidden="true" />
-            <a
-              href={pr.url}
-              className="thread-info-pr"
-              title={`Open pull request #${pr.number}`}
-              onClick={(event) => {
-                event.preventDefault();
-                openLink(pr.url, event);
-              }}
-            >
-              #{pr.number}
-            </a>
-            <span className={`thread-info-pr-state ${pr.state}`}>{prState[pr.state]}</span>
-          </div>
-        )}
+        <ThreadInfoRows info={info} />
         {children.length > 0 && (
           <div className="thread-info-subs">
             <div className="thread-info-heading">

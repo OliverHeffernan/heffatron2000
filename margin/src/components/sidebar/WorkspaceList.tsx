@@ -3,9 +3,16 @@ import { X } from "lucide-react";
 import { showContextMenu } from "../../lib/contextMenu";
 import { needsYou, working } from "../../lib/format";
 import { panesOf } from "../../lib/layout";
+import { request as requestThreadInfo } from "../../lib/threadInfo";
 import type { Task } from "../../lib/types";
-import { folderName, type Workspace } from "../../lib/workspaces";
+import { folderName, sidebarSections, threadsOf, type Workspace } from "../../lib/workspaces";
+import { WorkspaceInfo } from "./WorkspaceInfo";
 import "./WorkspaceList.css";
+
+/** How long the pointer rests on a row before its folder's info shows. */
+const showDelay = 500;
+/** How long the info stays after the pointer leaves, so it can move onto the card. */
+const hideDelay = 150;
 
 interface WorkspaceListProps {
   workspaces: Workspace[];
@@ -18,25 +25,6 @@ interface WorkspaceListProps {
   entering: ReadonlySet<string>;
 }
 
-/** The workspace's chats plus every sub-thread whose root ancestor is one of them, each
- *  once. Sub-threads run in their own worktree folders, so they go by ancestry instead. */
-function threadsUnder(chats: Task[], tasks: Task[]) {
-  const byId = new Map(tasks.map((task) => [task.id, task]));
-  const roots = new Set(chats.map((task) => task.id));
-  const found = new Map(chats.map((task) => [task.id, task]));
-  for (const task of tasks) {
-    if (!task.parentId || found.has(task.id)) continue;
-    const seen = new Set<string>();
-    let root: Task | undefined = task;
-    while (root?.parentId && !seen.has(root.id)) {
-      seen.add(root.id);
-      root = byId.get(root.parentId);
-    }
-    if (root && roots.has(root.id)) found.set(task.id, task);
-  }
-  return [...found.values()];
-}
-
 /** A workspace's terminals and chats, and how many threads, sub-threads included, are
  *  working or need you. */
 function summary(workspace: Workspace, tasks: Task[]) {
@@ -47,7 +35,7 @@ function summary(workspace: Workspace, tasks: Task[]) {
     .filter((task): task is Task => Boolean(task));
   const terminals = tabs.filter((item) => item.widget === "terminal").length;
   const browsers = tabs.filter((item) => item.widget === "browser").length;
-  const threads = threadsUnder(chats, tasks);
+  const threads = threadsOf(workspace, tasks);
   const busy = threads.filter(working).length;
   const attention = threads.filter(needsYou).length;
   const parts = [
@@ -64,84 +52,154 @@ function summary(workspace: Workspace, tasks: Task[]) {
   return { status, label, detail: attention || busy ? parts.join(" · ") : "" };
 }
 
-/** The sidebar's workspaces. Double-click a name, or right-click it, to rename it. */
+/** The sidebar's workspaces: idle ones as a queue, and working ones in their own section
+ *  at the foot of the sidebar (see `sidebarSections`). Double-click a name,
+ *  or right-click it, to rename it. */
 export function WorkspaceList(props: WorkspaceListProps) {
   const { workspaces, tasks, selected, select, rename, close, entering } = props;
   const [renaming, setRenaming] = useState<string | null>(null);
   const [closing, setClosing] = useState<string | null>(null);
-  return (
-    <div className="task-list-top" role="group" aria-label="Workspaces">
-      {workspaces.map((workspace) => {
-        const { status, label, detail } = summary(workspace, tasks);
-        return (
-          <span
-            key={workspace.id}
-            className={`task-row has-archive-action${entering.has(workspace.id) ? " task-row-entering" : ""}`}
+
+  // The hovered or keyboard focused row whose folder's info shows beside the sidebar.
+  const [info, setInfo] = useState<{ id: string; row: HTMLElement } | null>(null);
+  const timer = useRef(0);
+  const later = (next: typeof info, delay: number) => {
+    window.clearTimeout(timer.current);
+    if (delay) timer.current = window.setTimeout(() => setInfo(next), delay);
+    else setInfo(next);
+  };
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  useEffect(() => {
+    if (!info) return;
+    const hide = () => later(null, 0);
+    window.addEventListener("blur", hide);
+    return () => window.removeEventListener("blur", hide);
+  }, [info]);
+  const shown =
+    info && renaming !== info.id ? workspaces.find((item) => item.id === info.id) : undefined;
+
+  const sections = sidebarSections(workspaces, tasks);
+  const row = (workspace: Workspace) => {
+    const { status, label, detail } = summary(workspace, tasks);
+    return (
+      <span
+        key={workspace.id}
+        className={`task-row has-archive-action${entering.has(workspace.id) ? " task-row-entering" : ""}`}
+        onPointerEnter={(event) => {
+          if (event.pointerType !== "mouse") return;
+          // Asked for now, so it has usually arrived by the time the card shows.
+          requestThreadInfo(workspace.folder);
+          // Moving between rows while one shows switches at once, as tooltips do.
+          later({ id: workspace.id, row: event.currentTarget }, info ? 0 : showDelay);
+        }}
+        onPointerLeave={() => later(null, hideDelay)}
+        onPointerDown={() => later(null, 0)}
+      >
+        {renaming === workspace.id ? (
+          <RenameField
+            name={workspace.name}
+            done={() => setRenaming(null)}
+            rename={(name) => rename(workspace.id, name)}
+          />
+        ) : (
+          <button
+            className="task-card"
+            aria-current={selected === workspace.id ? "page" : undefined}
+            aria-describedby={
+              shown?.id === workspace.id ? `workspace-info-${workspace.id}` : undefined
+            }
+            onClick={() => select(workspace.id)}
+            onDoubleClick={() => setRenaming(workspace.id)}
+            onFocus={(event) => {
+              // Only keyboard focus; a click hides it.
+              if (event.currentTarget.matches(":focus-visible"))
+                later({ id: workspace.id, row: event.currentTarget.parentElement! }, 0);
+            }}
+            onBlur={() => later(null, 0)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") later(null, 0);
+            }}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              later(null, 0);
+              void showContextMenu(
+                [
+                  { text: "Rename…", action: () => setRenaming(workspace.id) },
+                  "separator",
+                  {
+                    text: "Close Workspace",
+                    action: () => close(workspace.id),
+                  },
+                ],
+                event.clientX,
+                event.clientY,
+              );
+            }}
           >
-            {renaming === workspace.id ? (
-              <RenameField
-                name={workspace.name}
-                done={() => setRenaming(null)}
-                rename={(name) => rename(workspace.id, name)}
-              />
-            ) : (
-              <button
-                className="task-card"
-                aria-current={selected === workspace.id ? "page" : undefined}
-                title={workspace.folder}
-                onClick={() => select(workspace.id)}
-                onDoubleClick={() => setRenaming(workspace.id)}
-                onContextMenu={(event) => {
-                  event.preventDefault();
-                  void showContextMenu(
-                    [
-                      { text: "Rename…", action: () => setRenaming(workspace.id) },
-                      "separator",
-                      { text: "Close Workspace", action: () => close(workspace.id) },
-                    ],
-                    event.clientX,
-                    event.clientY,
-                  );
-                }}
-              >
-                <span className="task-card-title">{workspace.name}</span>
-                <span className="task-card-branch">{folderName(workspace.folder)}</span>
-                <span className={`task-card-status ${status}`}>
-                  <span className="status-dot" />
-                  {label}
-                  {detail && <span className="task-card-age">{detail}</span>}
-                </span>
-              </button>
-            )}
-            {renaming !== workspace.id && (
-              <button
-                type="button"
-                className={`task-archive-action${closing === workspace.id ? " confirming" : ""}`}
-                aria-label={
-                  closing === workspace.id
-                    ? `Confirm closing ${workspace.name}`
-                    : `Close workspace: ${workspace.name}`
-                }
-                title={
-                  closing === workspace.id
-                    ? "Click again to close it. Its terminals stop; its chats stay in ht2 ls. A Git worktree it was in with no uncommitted changes is removed."
-                    : "Close workspace"
-                }
-                onClick={() => {
-                  if (closing === workspace.id) {
-                    setClosing(null);
-                    close(workspace.id);
-                  } else setClosing(workspace.id);
-                }}
-                onBlur={() => setClosing((current) => (current === workspace.id ? null : current))}
-              >
-                <X size={14} aria-hidden="true" />
-              </button>
-            )}
-          </span>
-        );
-      })}
-    </div>
+            <span className="task-card-title">{workspace.name}</span>
+            <span className="task-card-branch">{folderName(workspace.folder)}</span>
+            <span className={`task-card-status ${status}`}>
+              <span className="status-dot" />
+              {label}
+              {detail && <span className="task-card-age">{detail}</span>}
+            </span>
+          </button>
+        )}
+        {renaming !== workspace.id && (
+          <button
+            type="button"
+            className={`task-archive-action${closing === workspace.id ? " confirming" : ""}`}
+            aria-label={
+              closing === workspace.id
+                ? `Confirm closing ${workspace.name}`
+                : `Close workspace: ${workspace.name}`
+            }
+            title={
+              closing === workspace.id
+                ? "Click again to close it. Its terminals stop; its chats stay in ht2 ls. A Git worktree it was in with no uncommitted changes is removed."
+                : "Close workspace"
+            }
+            onClick={() => {
+              if (closing === workspace.id) {
+                setClosing(null);
+                close(workspace.id);
+              } else setClosing(workspace.id);
+            }}
+            onBlur={() => setClosing((current) => (current === workspace.id ? null : current))}
+          >
+            <X size={14} aria-hidden="true" />
+          </button>
+        )}
+      </span>
+    );
+  };
+
+  return (
+    <>
+      {shown && info && (
+        <WorkspaceInfo
+          id={`workspace-info-${shown.id}`}
+          folder={shown.folder}
+          busy={summary(shown, tasks).status === "running"}
+          row={info.row}
+          enter={() => window.clearTimeout(timer.current)}
+          leave={() => later(null, hideDelay)}
+        />
+      )}
+      {(["idle", "working"] as const).map((section) =>
+        sections[section].length || section === "idle" ? (
+          <div
+            key={section}
+            className={section === "idle" ? "task-list-top" : "task-list-working"}
+            role="group"
+            aria-label={section === "idle" ? "Workspaces" : "Working workspaces"}
+            onScroll={() => later(null, 0)}
+          >
+            {sections[section].map(row)}
+          </div>
+        ) : null,
+      )}
+    </>
   );
 }
 

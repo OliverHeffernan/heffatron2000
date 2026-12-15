@@ -32,7 +32,7 @@ import {
 import { matchesShortcut } from "../../lib/shortcuts";
 import { terminalTabs } from "../../lib/terminalTabs";
 import type { CliRequest } from "../../lib/types";
-import { workspaceFor } from "../../lib/workspaces";
+import { sidebarOrder, workspaceFor } from "../../lib/workspaces";
 import { useConfig } from "../ConfigProvider";
 import { Heff } from "../heff/Heff";
 import { Notifications } from "../notifications/Notifications";
@@ -117,7 +117,8 @@ export function App() {
     shortcuts,
     enabled: loaded,
     mode: navMode,
-    ids: workspaces.map((item) => item.id),
+    // In the sidebar's order, so next and previous go down and up the list.
+    ids: sidebarOrder(workspaces, state.tasks).map((item) => item.id),
     selected: active,
     select: spaces.select,
   });
@@ -346,7 +347,7 @@ export function App() {
       shortcuts,
       config,
       configDir,
-      workspaces,
+      workspaces: sidebarOrder(workspaces, state.tasks),
       workspace,
       pane,
       tab,

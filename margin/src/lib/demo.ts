@@ -9,6 +9,7 @@ import type {
   Snapshot,
   Task,
 } from "./types";
+import type { ThreadInfo } from "./threadInfo";
 
 // Illustrative harnesses only: the browser demo never queries an installed CLI.
 import codexIcon from "../../src-tauri/icons/agents/codex.svg?raw";
@@ -468,6 +469,18 @@ const illustrativeBranches = [
   { name: "origin/main (illustrative, cached)", ref: "refs/remotes/origin/main" },
 ];
 const illustrativeFiles = ["README.md", "src/http/retry-policy.ts", "src/http/request.ts"];
+/** Illustrative Git state for any folder, in place of the `thread_info` command. */
+export const demoThreadInfo = (path: string): ThreadInfo => ({
+  branch: path.startsWith("/demo/worktrees/") ? `demo/${path.slice(16)}` : "main",
+  detached: false,
+  base: "origin/main",
+  ahead: 2,
+  filesChanged: 3,
+  added: 42,
+  removed: 7,
+  untracked: 1,
+  pr: { number: 128, url: "https://github.com/example/demo/pull/128", state: "open" },
+});
 async function terminalUnavailable(): Promise<never> {
   throw new Error(
     "Native terminals are unavailable in the browser demo. Open the desktop app to run a shell in the task worktree.",
