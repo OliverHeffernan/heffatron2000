@@ -52,6 +52,21 @@
   color: var(--faint);
   margin-bottom: 4px;
 }
+/* A PowerShell call: its tile, then only the command it runs. */
+.tool-call-shell {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  min-width: 0;
+}
+.tool-call-shell > span {
+  padding-top: 10px;
+  line-height: 0;
+}
+.tool-call-shell pre {
+  flex: 1;
+  min-width: 0;
+}
 .tool-call pre {
   margin: 0;
   padding: 8px 10px;

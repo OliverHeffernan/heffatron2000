@@ -3,12 +3,13 @@ import hljs from "highlight.js/lib/core";
 import bash from "highlight.js/lib/languages/bash";
 import diff from "highlight.js/lib/languages/diff";
 import json from "highlight.js/lib/languages/json";
+import powershell from "highlight.js/lib/languages/powershell";
 import typescript from "highlight.js/lib/languages/typescript";
 import python from "highlight.js/lib/languages/python";
 import rust from "highlight.js/lib/languages/rust";
 import xml from "highlight.js/lib/languages/xml";
 
-for (const [name, language] of Object.entries({ bash, diff, json, typescript, python, rust, xml }))
+for (const [name, language] of Object.entries({ bash, diff, json, powershell, typescript, python, rust, xml }))
   hljs.registerLanguage(name, language);
 hljs.registerAliases(["js", "javascript", "jsx", "tsx"], { languageName: "typescript" });
 
