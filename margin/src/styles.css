@@ -806,6 +806,39 @@ main {
   color: var(--muted);
   font-size: calc(11px * var(--font-scale));
   margin: 18px 0;
+  min-width: 0;
+}
+.activity .activity-dot { animation: activity-pulse 1.4s ease-in-out infinite; }
+/* The current step, with a light sweeping across it while the agent works. */
+.activity-doing {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: linear-gradient(
+      90deg,
+      var(--muted) 0%,
+      var(--muted) 40%,
+      var(--fg) 50%,
+      var(--muted) 60%,
+      var(--muted) 100%
+    )
+    0 0 / 250% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: activity-sweep 2.2s linear infinite;
+}
+.activity-time {
+  flex-shrink: 0;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+@keyframes activity-sweep { from { background-position: 100% 0; } to { background-position: -150% 0; } }
+@keyframes activity-pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) {
+  .activity .activity-dot, .activity-doing { animation: none; }
+  .activity-doing { color: var(--muted); background: none; }
 }
 .output {
   background: var(--code);
