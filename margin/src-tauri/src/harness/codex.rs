@@ -372,6 +372,8 @@ impl CodexSession {
         let mut params = json!({"cwd":cwd,"approvalPolicy":"on-request","sandbox":"workspace-write","model":config.model,"config":sandbox(&config)});
         let thread = if let Some(thread) = config.resume {
             params["threadId"] = thread.into();
+            // The app keeps its own history, and Codex deprecates sending the whole of it back.
+            params["excludeTurns"] = true.into();
             client.request("thread/resume", params).await?;
             thread.to_string()
         } else {

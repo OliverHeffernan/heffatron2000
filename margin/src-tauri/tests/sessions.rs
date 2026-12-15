@@ -1146,6 +1146,10 @@ async fn local_sessions_preserve_revisions_approvals_evidence_and_restart_histor
     assert!(sessions.iter().any(|r| r["method"] == "thread/resume"));
     for request in sessions {
         assert_eq!(request["params"]["sandbox"], "workspace-write");
+        // Resuming skips the full history, which Codex reports as deprecated.
+        if request["method"] == "thread/resume" {
+            assert_eq!(request["params"]["excludeTurns"], true);
+        }
         let roots = &request["params"]["config"]["sandbox_workspace_write"]["writable_roots"];
         assert!(
             roots
