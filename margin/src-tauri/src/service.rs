@@ -2046,7 +2046,6 @@ impl Service {
                         && self.task_worktree(task_id)? == runtime.checkout =>
                 {
                     session.respond(&approval.id, true).await?;
-                    self.note(task_id, &format!("Auto-approved: {}", approval.command));
                 }
                 Event::ApprovalRequested(approval) => {
                     self.update(task_id, |task| {

@@ -935,7 +935,7 @@ async fn codex_warnings_retries_and_its_exit_reason_reach_the_thread() {
 }
 
 #[tokio::test]
-async fn auto_approve_accepts_requests_and_notes_each_one() {
+async fn auto_approve_accepts_requests_like_any_other_tool_call() {
     let fixture = tempfile::tempdir().unwrap();
     let repo = fixture.path().join("project");
     repository(&repo);
@@ -968,10 +968,12 @@ async fn auto_approve_accepts_requests_and_notes_each_one() {
     assert_eq!(finished.status, "idle", "{:?}", finished.error);
     assert!(finished.approvals.is_empty());
     assert_eq!(finished.evidence[0].output, "1 check passed\n");
+    // The command shows as an ordinary tool call, with nothing else in the chat.
     assert!(finished
         .messages
         .iter()
-        .any(|m| m.role == "system" && m.text.starts_with("Auto-approved: ")));
+        .all(|m| !m.text.to_lowercase().contains("approv")));
+    assert!(finished.messages.iter().any(|m| m.role == "tool"));
     service.shutdown().await;
 }
 
