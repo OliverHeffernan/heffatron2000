@@ -2,7 +2,7 @@
 
 A terminal multiplexer with a GUI chat inside it. Each workspace is a set of split panes holding terminal tabs; run `ht2` in any of them and that tab becomes a chat with a coding agent, working in that folder. Built with **Tauri 2, Rust, React and TypeScript** for macOS and Windows. No Electron, hosted runners or new agent harness.
 
-heffatron2000 drives the agent CLIs you already have: **Codex through `codex app-server`** and **Claude Code**, over stdio. The CLI owns model access, sign-in, tool execution and its sandbox. heffatron2000 owns workspaces, terminals, threads, worktrees and the interface.
+heffatron2000 drives the agent CLIs you already have: **Codex through `codex app-server`**, **Claude Code** and **Amp**, over stdio. The CLI owns model access, sign-in, tool execution and its sandbox. heffatron2000 owns workspaces, terminals, threads, worktrees and the interface.
 
 Previously called Margin. The source directory and internal protocol names still use `margin`; the app is packaged as **heffatron2000** with identifier `dev.heffatron2000.desktop` (development builds use their own ID, so they never share data with an installed copy).
 
@@ -10,9 +10,9 @@ Previously called Margin. The source directory and internal protocol names still
 
 ### Workspaces and panes
 
-- **Workspaces** are the top level, listed in the sidebar. A new one (`⌘N` / `Ctrl+N`, or the sidebar's button) opens a terminal in your home folder. Workspaces and their layouts persist across restarts, and every workspace you have visited keeps its terminals running in the background.
+- **Workspaces** are the top level, listed in the sidebar. A new one (`⌘N` on macOS, `Ctrl+N` on Windows and Linux, or the sidebar's button) opens a terminal in your home folder. Workspaces and their layouts persist across restarts, and every workspace you have visited keeps its terminals running in the background.
 - **Right-click a workspace** for a native menu to rename or close it; double-clicking its name renames it too. Closing a workspace stops its terminals; its chats stay available through `ht2 ls` and `ht2 resume`. If the workspace was in a **linked Git worktree** (its folder, a terminal's current folder, or a chat's worktree) that has no uncommitted or untracked changes and that no other workspace or running thread is using, that worktree is removed with `git worktree remove`. The branch is kept, and main checkouts are never removed.
-- **Split panes of tabs.** There are two kinds of tab: terminal and chat. `⌘T` / `Ctrl+T` opens a terminal in the same folder as the current tab (a shell's current directory, or a chat's worktree), so aliases and anything else that changes directory carry over. `⌘W` / `Ctrl+W` closes a tab; right-click a tab for a native menu with **Close Tab** and **Close Tabs to the Right**.
+- **Split panes of tabs.** There are two kinds of tab: terminal and chat. `⌘T` (`Ctrl+T` on Windows and Linux) opens a terminal in the same folder as the current tab (a shell's current directory, or a chat's worktree), so aliases and anything else that changes directory carry over. `⌘W` (`Ctrl+W`) closes a tab, and every shortcut can be changed in `keymap.lua` (see [CONFIG.md](margin/CONFIG.md)); right-click a tab for a native menu with **Close Tab** and **Close Tabs to the Right**.
 - **Drag a tab** onto another tab bar to move it, or onto a pane's edge to split it, with a preview of the new half. **Drag empty tab-bar space** to lift the whole tab group, which follows the pointer and swaps places with the pane you drop it on; Escape or dropping elsewhere springs it back. Drag the gaps between panes to resize them. Closing tabs and panes animates, and all motion respects the system's reduced-motion setting.
 - **Tabs name themselves** after the program in front, such as `zsh`, `nvim` or `npm` (scripts run through an interpreter are named after the script), and show its icon on a coloured tile. Brand icons come from [Simple Icons](https://simpleicons.org) (CC0).
 - **Tab status.** A tab shows three dots while working, an amber dot when it needs you, and a red or green dot when something you were not watching failed or finished. Chats take this from their thread. Terminals count as working while a program other than the shell prints output on its own; a bell or a desktop notification (OSC 9 or 777) asks for attention; a finished command is marked failed when the shell reports a non-zero exit code through OSC 133. Marks clear once the tab is on screen.
@@ -30,9 +30,10 @@ Previously called Margin. The source directory and internal protocol names still
 
 - **`ht2` turns a terminal tab into a chat** in that folder; outside the app it opens the chat in the workspace for that folder. In a Git checkout on a branch the chat works in that checkout directly; `--new-worktree` or `-b BRANCH` gives it its own new worktree and branch instead. Outside Git it works directly in the folder. A chat made without a prompt is named after its first message.
 - One conversation and composer per chat, with grouped tool calls, highlighted code, inline HTML artifacts (sandboxed: no scripts or external resources), approvals and cancellation. The diff of each coding turn is saved and available with `ht2 diff`.
-- Sub-threads: an agent can start parallel runs in their own worktrees, shown inside its chat. Each sub-thread's result is sent back to the parent when its turn ends, and threads can message each other. A loop guard stops a chain of messages after 8 hops from your last message, and each thread accepts at most 30 messages from other threads until you message it again.
+- Sub-threads: an agent can start parallel runs, shown inside its chat, that work in its own checkout or, when it asks, in their own worktrees. Any number of chats can work in one checkout at the same time. Each sub-thread's result is sent back to the parent when its turn ends, and threads can message each other. A loop guard stops a chain of messages after 8 hops from your last message, and each thread accepts at most 30 messages from other threads until you message it again.
 - Secrets without the chat: when an agent needs an API key or password, the chat shows a masked form. Each value is saved in its own file under the app's data folder, readable only by you, and the agent gets the file path, never the value.
 - Codex threads run in Codex's own `workspace-write` sandbox, as the Codex CLI does: commands can write the checkout, the app's config and attachment folders, and the project's `.git` so commits do not ask. Anything else, such as network access, asks for approval. Codex's warnings, retried errors and, when it stops, the end of its error output appear in the thread.
+- Amp threads run through `amp -x --stream-json`, which has no approval channel: **Amp runs commands under its own permission rules without asking the app**, outside any sandbox. A thread keeps the model and effort it started with, because Amp sets them only when it creates a thread. When Amp's agent asks a multiple-choice question, the question ends the turn and you answer it in the chat.
 
 ### Configuration
 
@@ -73,7 +74,7 @@ Running the install command again also updates to the latest release.
 Requirements:
 
 - Node.js 22+, pnpm 10.12.1, Git, and current stable Rust.
-- An agent CLI: **Codex CLI 0.172 or newer** (older versions are rejected; newer ones are accepted) or **Claude Code**. Sign in through the CLI's own flow, such as `codex login`.
+- An agent CLI: **Codex CLI 0.172 or newer** (older versions are rejected; newer ones are accepted), **Claude Code** or the **Amp CLI**. Sign in through the CLI's own flow, such as `codex login` or `amp login`.
 - Neovim (`nvim`) on PATH to open file references. macOS also checks `/opt/homebrew/bin/nvim` and `/usr/local/bin/nvim`.
 - Windows 10/11: Microsoft C++ Build Tools with "Desktop development with C++", the Windows SDK, and WebView2. Use native Windows Git and agent CLIs, not ones inside WSL.
 - macOS 13+: Xcode Command Line Tools (`xcode-select --install`). The app uses the system WKWebView.
