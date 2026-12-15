@@ -160,7 +160,9 @@ fn bounds(x: f64, y: f64, width: f64, height: f64) -> Rect {
 }
 
 /// Opens tab `id` on `url` at the given place in the window, or moves it there if open.
-#[tauri::command]
+/// Async so it runs off the window's thread: on Windows, creating a webview from a
+/// synchronous command deadlocks, as WebView2 waits on the message loop it is blocking.
+#[tauri::command(async)]
 pub fn browser_open(
     app: AppHandle,
     id: String,
