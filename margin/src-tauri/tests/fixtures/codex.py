@@ -48,7 +48,7 @@ def run(params, turn, cancelled):
     coding = params.get("sandboxPolicy") is None
     if coding and "SPAWN_SUB_THREADS" in prompt:
         answer = "Starting two.\n\n```sub-threads\n" + json.dumps([
-            {"title": "Write notes A", "prompt": "QUICK write a.txt"},
+            {"title": "Write notes A", "prompt": "QUICK write a.txt", "worktree": True},
             {"title": "Write notes B", "prompt": "QUICK write b.txt", "model": "other-model"},
         ]) + "\n```"
     elif coding and "SPAWN_ONE " in prompt:

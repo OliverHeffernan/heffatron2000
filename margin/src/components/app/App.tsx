@@ -122,7 +122,7 @@ export function App() {
     selected: active,
     select: spaces.select,
   });
-  useNewWorkspaceShortcut(loaded, () => void newWorkspace());
+  useNewWorkspaceShortcut(loaded, shortcuts.new_workspace, () => void newWorkspace());
   useCliRequests(loaded, handleCliRequest);
 
   // Agents change the window with app actions at the end of their turns, and see it

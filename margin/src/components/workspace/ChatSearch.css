@@ -2,7 +2,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  max-width: 820px;
+  max-width: var(--chat-width);
   margin: 0 auto;
   padding: 4px 12px;
   font-family: var(--mono);

@@ -21,7 +21,7 @@ import {
   type PaneRegion,
   type WidgetTab,
 } from "../../lib/layout";
-import { navigationMode, type ShortcutMap } from "../../lib/shortcuts";
+import { defaultShortcuts, navigationMode, type ShortcutMap } from "../../lib/shortcuts";
 import type { TabStatus } from "../../lib/tabStatus";
 import { EmptyWorkspace } from "./EmptyWorkspace";
 import { PaneDivider } from "./PaneDivider";
@@ -182,6 +182,7 @@ export function PaneLayout(props: PaneLayoutProps) {
     active,
     focused,
     enabled,
+    shortcuts: shortcuts ?? defaultShortcuts,
     addTerminal,
     setLayout,
     restoreFocus,

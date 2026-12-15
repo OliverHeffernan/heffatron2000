@@ -1,4 +1,4 @@
-use margin_core::config::{self, COLORS, TERMINAL};
+use margin_core::config::{self, ACTIONS, COLORS, KEYMAP, TERMINAL};
 use std::fs;
 
 #[test]
@@ -37,6 +37,59 @@ fn starter_config_runs_the_dark_theme_and_every_shipped_theme_sets_every_colour(
         fs::read_to_string(dir.join("themes/light.lua")).unwrap(),
         edited_light
     );
+}
+
+#[test]
+fn starter_keymaps_bind_every_action_with_the_platform_modifier_and_spare_existing_configs() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("heffatron2000");
+    let config = config::read(&dir).config.unwrap();
+    assert_eq!(fs::read_to_string(dir.join("keymap.lua")).unwrap(), KEYMAP);
+    assert_eq!(config.keymap.len(), ACTIONS.len());
+    let close = if cfg!(target_os = "macos") {
+        "cmd+w"
+    } else {
+        "ctrl+w"
+    };
+    assert_eq!(config.keymap["close_tab"], close);
+
+    for (file, modifier) in [("mac", "cmd"), ("windows", "ctrl")] {
+        let body = fs::read_to_string(format!("config-templates/keymaps/{file}.lua")).unwrap();
+        fs::write(dir.join("keymap.lua"), body).unwrap();
+        let keymap = config::load(&dir).unwrap().keymap;
+        for action in ACTIONS {
+            assert!(keymap.contains_key(*action), "{file} {action}");
+        }
+        for action in [
+            "command_palette",
+            "heff",
+            "new_workspace",
+            "new_tab",
+            "close_tab",
+            "copy_message",
+            "open_split_right",
+        ] {
+            assert!(
+                keymap[action].starts_with(&format!("{modifier}+")),
+                "{file} {action}"
+            );
+        }
+        // Vim-style keys stay on Ctrl everywhere.
+        assert_eq!(keymap["split_down"], "ctrl+j");
+        assert_eq!(keymap["list_down"], "ctrl+j");
+    }
+
+    // A config made before keymap.lua existed keeps its own init.lua and gets no keymap.
+    let old = root.path().join("old");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(
+        old.join("init.lua"),
+        "heffatron.keymap.set(\"heff\", \"ctrl+j\")",
+    )
+    .unwrap();
+    let config = config::read(&old).config.unwrap();
+    assert!(!old.join("keymap.lua").exists());
+    assert_eq!(config.keymap.len(), 1);
 }
 
 #[test]

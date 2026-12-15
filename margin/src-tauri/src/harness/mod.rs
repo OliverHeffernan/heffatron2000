@@ -10,6 +10,7 @@ use std::{
     sync::Arc,
 };
 
+pub mod amp;
 pub mod claude;
 pub mod codex;
 mod process;
@@ -117,7 +118,8 @@ pub trait Harness: Send + Sync {
 /// One running conversation thread. Turns run one at a time.
 #[async_trait]
 pub trait Session: Send + Sync {
-    /// Persist this to continue the conversation in a later session.
+    /// Persist this to continue the conversation in a later session. Known once the
+    /// first `send` returns; a CLI may name a new thread only when it reads input.
     fn thread_id(&self) -> String;
     /// Starts a turn with the given input parts, in order.
     async fn send(&self, input: &[Input]) -> Result<(), String>;
@@ -130,8 +132,8 @@ pub trait Session: Send + Sync {
     async fn close(&self);
 }
 
-pub fn all() -> [&'static dyn Harness; 2] {
-    [&codex::Codex, &claude::Claude]
+pub fn all() -> [&'static dyn Harness; 3] {
+    [&codex::Codex, &claude::Claude, &amp::Amp]
 }
 
 pub fn get(id: &str) -> Result<&'static dyn Harness, String> {

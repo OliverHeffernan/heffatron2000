@@ -654,12 +654,15 @@ fn main() {
     let builder = builder.menu(|app| {
         use tauri::menu::{Menu, PredefinedMenuItem};
         let menu = Menu::default(app)?;
-        let close_text = PredefinedMenuItem::close_window(app, None)?.text()?;
+        // A new item reports "C&lose Window" but one in the menu reports "Close Window".
+        let close_text = PredefinedMenuItem::close_window(app, None)?
+            .text()?
+            .replace('&', "");
         for item in menu.items()? {
             if let Some(submenu) = item.as_submenu() {
                 for item in submenu.items()? {
                     if let Some(predefined) = item.as_predefined_menuitem() {
-                        if predefined.text()? == close_text {
+                        if predefined.text()?.replace('&', "") == close_text {
                             submenu.remove(predefined)?;
                         }
                     }

@@ -168,7 +168,10 @@ async fn a_sub_thread_question_wakes_its_parent_and_the_answer_starts_its_next_t
     let first: serde_json::Value = protocol
         .lines()
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-        .find(|r| r["method"] == "turn/start" && r["cwd"] == child.worktree_path)
+        .find(|r| {
+            r["method"] == "turn/start"
+                && r["params"]["threadId"] == child_done.thread_id.as_deref().unwrap()
+        })
         .unwrap();
     let context: serde_json::Value = serde_json::from_str(
         first["params"]["input"][0]["text"]

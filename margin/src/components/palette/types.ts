@@ -18,12 +18,12 @@ export interface PaletteItem {
   open?: () => PaletteLevel | Promise<PaletteLevel>;
 }
 
-/** A way to open the chosen path, with the keys that choose it. `mod` is Cmd on macOS
- *  and Ctrl elsewhere. */
+/** A way to open the chosen path, with the keys that choose it: Enter, or the keymap
+ *  action that does. */
 export interface Placement {
   id: string;
   label: string;
-  keys: "enter" | "mod+enter" | "mod+shift+enter" | "alt+enter";
+  keys: "enter" | "open_split_right" | "open_split_down" | "open_new_workspace";
 }
 
 export type PaletteLevel =

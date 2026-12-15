@@ -5,34 +5,35 @@ import {
   type SetStateAction,
 } from "react";
 import { closeWidget, layoutRegions, type Layout } from "../lib/layout";
+import { matchesShortcut, type ShortcutMap } from "../lib/shortcuts";
 import type { FocusTarget } from "./usePaneKeys";
 
 interface TabShortcuts {
   active: boolean;
   focused?: string;
   enabled: () => boolean;
+  shortcuts: ShortcutMap;
   addTerminal: (paneId?: string) => Promise<void>;
   setLayout: Dispatch<SetStateAction<Layout>>;
   restoreFocus: MutableRefObject<FocusTarget | null>;
 }
 
-/** Cmd/Ctrl+T opens a terminal tab and Cmd/Ctrl+W closes the focused tab. */
+/** `new_tab` opens a terminal tab and `close_tab` closes the focused tab. */
 export function useTabShortcuts(options: TabShortcuts) {
-  const { active, focused, enabled } = options;
+  const { active, focused, enabled, shortcuts } = options;
   const { addTerminal, setLayout, restoreFocus } = options;
   useEffect(() => {
     function keydown(event: KeyboardEvent) {
-      const key = event.key.toLowerCase();
-      const command = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey;
-      if (event.defaultPrevented || event.isComposing || !command) return;
-      if (!["w", "t"].includes(key) || !enabled()) return;
+      if (event.defaultPrevented || event.isComposing) return;
+      const open = matchesShortcut(event, shortcuts.new_tab);
+      if (!(open || matchesShortcut(event, shortcuts.close_tab)) || !enabled()) return;
       // Own native new/close-tab commands, including in an empty layout.
       event.preventDefault();
       event.stopPropagation();
       if (event.repeat) return;
       // Not from a modal over a pane, whose pane it would change underneath it.
       if (event.target instanceof Element && event.target.closest(".pane-modal")) return;
-      if (key === "t") {
+      if (open) {
         void addTerminal(focused);
         return;
       }
@@ -43,9 +44,9 @@ export function useTabShortcuts(options: TabShortcuts) {
         return closeWidget(previous, node.id, node.activeTab);
       });
     }
-    // Capture before xterm/editors consume Ctrl+W as a text editing command.
+    // Capture before xterm and editors see the keys.
     document.addEventListener("keydown", keydown, true);
     return () => document.removeEventListener("keydown", keydown, true);
-  }, [active, focused]);
+  }, [active, focused, shortcuts]);
 
 }

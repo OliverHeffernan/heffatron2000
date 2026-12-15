@@ -7,11 +7,12 @@
 --   heffatron.colors.<name> = "#rrggbb"      interface and syntax colours
 --   heffatron.terminal.<name> = "#rrggbb"    terminal palette
 --   heffatron.keymap.set(action, key)        e.g. heffatron.keymap.set("terminal_back", "shift+escape")
---   heffatron.agent = "codex" | "claude"     default agent for new threads
+--   heffatron.agent = "codex" | "claude" | "amp"  default agent for new threads
 --   heffatron.model = "name"                 default model for that agent
 --   heffatron.executables.<agent> = "path"   CLI executable when not on PATH
 --   heffatron.sidebar = "left" | "right"
 --   heffatron.font_scale = 1.1               text size multiplier, 0.5 to 2
+--   heffatron.chat_full_width = true         chat fills its pane instead of 820px
 --   heffatron.heff = { agent = "claude", model = "name" }  Heff's own agent and model
 --   heffatron.notifications = "bottom-right" corner for notifications (or top-left, ...)
 --   heffatron.config_dir                     this folder
@@ -30,18 +31,16 @@
 -- Terminal: background foreground cursor selectionBackground black red green
 --   yellow blue magenta cyan white brightBlack brightRed brightGreen brightYellow
 --   brightBlue brightMagenta brightCyan brightWhite
--- Keymap actions: next_workspace previous_workspace enter back pane_left pane_down
---   pane_up pane_right move_pane_left move_pane_down move_pane_up move_pane_right
---   split_left split_down split_up split_right previous_tab next_tab chat_down
---   chat_up chat_half_down chat_half_up chat_top chat_bottom chat_search
---   chat_search_backward chat_next_match chat_previous_match prompt_send
---   terminal_back command_palette
+-- Keymap actions: every action and its key are listed in keymap.lua.
 -- Keys: modifiers ctrl, shift, alt, meta (cmd) joined with +, then a letter,
 --   digit, symbol, space, enter, escape, tab, up, down, left or right. Separate
 --   keys with spaces for a sequence, such as "g g".
 
 -- Active theme. Other themes are in themes/; copy one to make your own.
 require("themes.dark")
+
+-- Keyboard shortcuts: every action and its key.
+require("keymap")
 
 -- Agents. heffatron.agent and heffatron.model are the defaults for new threads;
 -- leave them unset to use the first agent and the CLI's own default model.

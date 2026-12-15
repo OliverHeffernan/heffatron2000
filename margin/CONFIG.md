@@ -1,6 +1,6 @@
 # Config
 
-heffatron2000 runs `~/.config/heffatron2000/init.lua` (`%USERPROFILE%\.config\heffatron2000\init.lua` on Windows) on startup and again whenever any file in that folder is saved. The first start creates `init.lua` and three themes in `themes/`: `dark.lua`, `light.lua` and `icecold.lua`. Existing files are never overwritten.
+heffatron2000 runs `~/.config/heffatron2000/init.lua` (`%USERPROFILE%\.config\heffatron2000\init.lua` on Windows) on startup and again whenever any file in that folder is saved. The first start creates `init.lua`, `keymap.lua` and three themes in `themes/`: `dark.lua`, `light.lua` and `icecold.lua`. `keymap.lua` sets every keyboard shortcut, with `cmd` on macOS and `ctrl` on Windows and Linux. Existing files are never overwritten, and a config made before `keymap.lua` existed does not get one; its unset shortcuts use the same platform defaults.
 
 There is no settings panel: this folder is the app's whole configuration. When `init.lua` is first created, agent, model and executable paths saved by older versions are appended to it.
 
@@ -21,7 +21,7 @@ heffatron.keymap.set("terminal_back", "ctrl+g")  -- remap an action
 | `heffatron.colors.<name> = "#rrggbb"` | `bg panel code hover fg muted faint border accent green red warning focus input-focus syntax-keyword syntax-string syntax-number syntax-function syntax-comment canvas`. Use `heffatron.colors["input-focus"]` for hyphenated names. |
 | `heffatron.terminal.<name> = "#rrggbb"` | `background foreground cursor selectionBackground black red green yellow blue magenta cyan white brightBlack brightRed brightGreen brightYellow brightBlue brightMagenta brightCyan brightWhite` |
 | `heffatron.keymap.set(action, key)` | Actions below. Keys are modifiers (`ctrl`, `shift`, `alt`, `meta`/`cmd`) joined with `+`, then a letter, digit, symbol (such as `/` or `?`), `space`, `enter`, `escape`, `tab` or an arrow name. Separate keys with spaces for a sequence, such as `"g g"`. |
-| `heffatron.agent = "codex" \| "claude"` | Default agent for new threads. Unset uses Codex. |
+| `heffatron.agent = "codex" \| "claude" \| "amp"` | Default agent for new threads. Unset uses Codex. |
 | `heffatron.model = "name"` | Default model for that agent. Unset uses the CLI's own default. |
 | `heffatron.executables.<agent> = "path"` | The CLI to run when it is not on `PATH`. |
 | `heffatron.sidebar = "left" \| "right"` | Sidebar side. |
@@ -30,6 +30,7 @@ heffatron.keymap.set("terminal_back", "ctrl+g")  -- remap an action
 | `heffatron.notifications = "bottom-right"` | Corner notifications stack in, such as Heff's approval requests: `"bottom-right"` (default), `"bottom-left"`, `"top-right"` or `"top-left"`. |
 | `heffatron.auto_approve = true` | Accepts every approval request from every agent, Heff included, without asking. Default `false`. |
 | `heffatron.diff = "inline" \| "side-by-side"` | How an agent's file edits show their changes in the chat. Default `"inline"`. |
+| `heffatron.chat_full_width = true` | Lets the chat column, its composer and approval requests fill the pane instead of stopping at 820px. Default `false`. |
 | `heffatron.config_dir` | This folder. |
 | `heffatron.palette.add(spec)` | Adds a command to the command palette. See below. |
 | `heffatron.app.<action>{...}` | Changes the window from a palette command. See below. |
@@ -41,9 +42,9 @@ Agents can read and edit this folder, so you can ask one to make a theme, switch
 
 ## Command palette
 
-`command_palette` (default `cmd+shift+p`, in every mode) opens a searchable list of commands: workspaces, tabs and panes, threads, config, view and folder commands, and any added below. Type to fuzzy-search; recently used commands come first. `ctrl+j` / `ctrl+k` (or the arrows) move through every list, Enter runs or opens a nested list, Backspace in an empty field goes back up a level, and Escape closes it.
+`command_palette` (default `cmd+shift+p` on macOS, `ctrl+shift+p` elsewhere, in every mode) opens a searchable list of commands: workspaces, tabs and panes, threads, config, view and folder commands, and any added below. Type to fuzzy-search; recently used commands come first. `list_down` / `list_up` (default `ctrl+j` / `ctrl+k`, or the arrows) move through every list, Enter runs or opens a nested list, Backspace in an empty field goes back up a level, and Escape closes it.
 
-**Open terminal at…** takes a path: `~/…`, an absolute path, or one relative to the focused tab's folder. Matching folders are listed as you type (dotfiles only when the name you type starts with `.`); Tab completes the highlighted one. Enter opens a terminal there in a new tab, `cmd+enter` in a split to the right, `cmd+shift+enter` in a split below, and `alt+enter` in a new workspace. **New workspace…** and **Open file…** use the same picker.
+**Open terminal at…** takes a path: `~/…`, an absolute path, or one relative to the focused tab's folder. Matching folders are listed as you type (dotfiles only when the name you type starts with `.`); Tab completes the highlighted one. Enter opens a terminal there in a new tab, `open_split_right` (`cmd+enter`) in a split to the right, `open_split_down` (`cmd+shift+enter`) in a split below, and `open_new_workspace` (`alt+enter`) in a new workspace. **New workspace…** and **Open file…** use the same picker.
 
 Config commands that change a setting (theme, scheme, sidebar side, font size) edit only that line of `init.lua`; switching theme changes the name in its `require("themes.…")` line.
 
@@ -113,6 +114,13 @@ Modes nest WORKSPACES > PANES > widget (CHAT, TERMINAL) > PROMPT. `enter` moves 
 | `command_palette` | `cmd+shift+p` | All modes: open or close the command palette |
 | `enter`, `back`, `terminal_back` | `enter`, `escape`, `shift+escape` | All modes |
 | `heff` | `cmd+;` | Anywhere in the app, terminals included: open or close Heff |
+| `new_workspace` | `cmd+n` | All modes: new workspace in your home folder |
+| `new_tab`, `close_tab` | `cmd+t`, `cmd+w` | All modes, terminals included: open a terminal tab, close the focused tab |
+| `list_down`, `list_up` | `ctrl+j`, `ctrl+k` | Command palette and path pickers |
+| `open_split_right`, `open_split_down`, `open_new_workspace` | `cmd+enter`, `cmd+shift+enter`, `alt+enter` | Path pickers: where to open the path |
+| `copy_message` | `cmd+c` | A chat message's right-click menu |
+
+Defaults shown with `cmd` are `ctrl` on Windows and Linux.
 
 ## Heff
 

@@ -3,7 +3,8 @@ import { flushSync } from "react-dom";
 import { ChevronRight, Command, CornerDownLeft, LoaderCircle } from "lucide-react";
 import { errorText } from "../../lib/format";
 import { fuzzyMatch } from "../../lib/fuzzy";
-import { formatShortcut } from "../../lib/shortcuts";
+import { formatShortcut, matchesShortcut } from "../../lib/shortcuts";
+import { useConfig } from "../ConfigProvider";
 import { toast } from "../app/Toasts";
 import { PathPicker } from "./PathPicker";
 import { markUsed, recentItems } from "./recent";
@@ -90,6 +91,7 @@ interface CommandPaletteProps {
 /** A searchable list of commands over the window, opened with `command_palette`. Items
  *  can open nested lists, text fields or a path picker in the same box. */
 export function CommandPalette({ open, root, onClose }: CommandPaletteProps) {
+  const { shortcuts } = useConfig();
   const [stack, setStack] = useState<Frame[]>([]);
   const [mounted, setMounted] = useState(false);
   const previousFocus = useRef<HTMLElement | null>(null);
@@ -176,9 +178,8 @@ export function CommandPalette({ open, root, onClose }: CommandPaletteProps) {
 
   function keyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (!frame || event.nativeEvent.isComposing) return;
-    const plainCtrl = event.ctrlKey && !event.metaKey && !event.altKey;
-    const down = event.key === "ArrowDown" || (plainCtrl && event.key.toLowerCase() === "j");
-    const up = event.key === "ArrowUp" || (plainCtrl && event.key.toLowerCase() === "k");
+    const down = event.key === "ArrowDown" || matchesShortcut(event.nativeEvent, shortcuts.list_down);
+    const up = event.key === "ArrowUp" || matchesShortcut(event.nativeEvent, shortcuts.list_up);
     if (frame.level.kind === "list" && (down || up)) {
       event.preventDefault();
       if (rows.length) setFrame({ active: (active + (down ? 1 : -1) + rows.length) % rows.length });
@@ -216,8 +217,8 @@ export function CommandPalette({ open, root, onClose }: CommandPaletteProps) {
             </span>
           )}
           <span>
-            <kbd>⌃J</kbd>
-            <kbd>⌃K</kbd> Move
+            <kbd>{formatShortcut(shortcuts.list_down)}</kbd>
+            <kbd>{formatShortcut(shortcuts.list_up)}</kbd> Move
           </span>
         </>
       ) : (

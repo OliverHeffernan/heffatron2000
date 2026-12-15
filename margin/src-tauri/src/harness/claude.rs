@@ -356,7 +356,8 @@ struct Turn {
 /// How long to wait for the CLI to start a turn for steered messages it has not echoed.
 const STEER_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
-fn content_json(input: &[Input]) -> Result<Vec<Value>, String> {
+/// Input as Anthropic message content blocks, which Amp's stream-json input also reads.
+pub(super) fn content_json(input: &[Input]) -> Result<Vec<Value>, String> {
     let mut content = Vec::new();
     for part in input {
         content.push(match part {

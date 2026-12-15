@@ -150,6 +150,8 @@ export interface Config {
   notifications?: NotificationCorner;
   /** How file edits in the chat show their diff. */
   diff?: "inline" | "side-by-side";
+  /** The chat column fills its pane instead of stopping at 820px. */
+  chatFullWidth?: boolean;
 }
 export type NotificationCorner = "bottom-right" | "bottom-left" | "top-right" | "top-left";
 export interface LoadedConfig {

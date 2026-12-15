@@ -96,6 +96,15 @@ pub const ACTIONS: &[&str] = &[
     "terminal_back",
     "command_palette",
     "heff",
+    "new_workspace",
+    "new_tab",
+    "close_tab",
+    "list_down",
+    "list_up",
+    "open_split_right",
+    "open_split_down",
+    "open_new_workspace",
+    "copy_message",
 ];
 /// Corners notifications can stack in, such as Heff's approval requests.
 pub const CORNERS: &[&str] = &["bottom-right", "bottom-left", "top-right", "top-left"];
@@ -125,6 +134,8 @@ pub struct Config {
     pub auto_approve: bool,
     /// How file edits in the chat show their diff: "inline" or "side-by-side".
     pub diff: String,
+    /// Let the chat column fill its pane instead of capping it at a readable width.
+    pub chat_full_width: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -141,8 +152,9 @@ pub struct Loaded {
     pub error: Option<String>,
 }
 
-const TEMPLATES: [(&str, &str); 4] = [
+const TEMPLATES: [(&str, &str); 5] = [
     ("init.lua", include_str!("../config-templates/init.lua")),
+    ("keymap.lua", KEYMAP),
     (
         "themes/dark.lua",
         include_str!("../config-templates/themes/dark.lua"),
@@ -156,6 +168,12 @@ const TEMPLATES: [(&str, &str); 4] = [
         include_str!("../config-templates/themes/icecold.lua"),
     ),
 ];
+
+/// The starter keymap: Cmd shortcuts on macOS, Ctrl everywhere else.
+#[cfg(target_os = "macos")]
+pub const KEYMAP: &str = include_str!("../config-templates/keymaps/mac.lua");
+#[cfg(not(target_os = "macos"))]
+pub const KEYMAP: &str = include_str!("../config-templates/keymaps/windows.lua");
 
 /// Earlier versions of built-in themes, replaced by the current template only while
 /// the user's copy is still exactly what an older version wrote.
@@ -219,7 +237,7 @@ pub fn read(dir: &Path) -> Loaded {
 
 const PRELUDE: &str = r##"
 local load_file, colors_keys, terminal_keys, actions, valid_key, dir, agents, app_call, app_names = ...
-local state = { scheme = "dark", sidebar = "left", font_scale = 1.1, colors = {}, terminal = {}, keymap = {}, executables = {}, palette = {}, heff = {}, notifications = "bottom-right", auto_approve = false, diff = "inline" }
+local state = { scheme = "dark", sidebar = "left", font_scale = 1.1, colors = {}, terminal = {}, keymap = {}, executables = {}, palette = {}, heff = {}, notifications = "bottom-right", auto_approve = false, diff = "inline", chat_full_width = false }
 local heff_fields = {
   agent = function(v) return v == nil or agents[v], "an agent ID or nil" end,
   model = function(v) return v == nil or (type(v) == "string" and v ~= ""), "a model name or nil" end,
@@ -338,6 +356,7 @@ local scalars = {
   end,
   auto_approve = function(v) return type(v) == "boolean", "true or false" end,
   diff = function(v) return v == "inline" or v == "side-by-side", '"inline" or "side-by-side"' end,
+  chat_full_width = function(v) return type(v) == "boolean", "true or false" end,
 }
 -- Names from before workspaces replaced threads.
 local renamed = { next_thread = "next_workspace", previous_thread = "previous_workspace" }
@@ -695,6 +714,7 @@ fn run(
         notifications: state.get("notifications")?,
         auto_approve: state.get("auto_approve")?,
         diff: state.get("diff")?,
+        chat_full_width: state.get("chat_full_width")?,
     };
     Ok((config, state, check))
 }

@@ -846,14 +846,13 @@ impl Service {
             let reference = &options.as_ref().unwrap().branch_ref;
             let worktree = self.project_checkout(&root, reference, &self.state()?.tasks)?
                 .ok_or("No valid existing checkout is available on this local branch. Choose a new worktree instead.")?;
-            Self::checkout_available(&active, &worktree)?;
             let branch = reference
                 .strip_prefix("refs/heads/")
                 .ok_or("Only local branch checkouts can be reused.")?
                 .to_owned();
             // On a branch with no commits yet, the thread's work is compared with the empty tree.
             let commit = git::resolve_base(&worktree, "HEAD")?;
-            (worktree, branch, commit, "This thread reuses an existing Git checkout on the selected branch. Existing staged, unstaged and untracked files are retained; nothing was switched, reset or cleaned. Other threads sharing this checkout cannot run at the same time. No dependencies or setup scripts were run.")
+            (worktree, branch, commit, "This thread reuses an existing Git checkout on the selected branch. Existing staged, unstaged and untracked files are retained; nothing was switched, reset or cleaned. Other threads sharing this checkout can run at the same time and see each other's edits. No dependencies or setup scripts were run.")
         } else {
             let branch = format!("margin/task-{}", &id[..8]);
             let worktree = self.data_dir.join("worktrees").join(&id);
@@ -907,15 +906,6 @@ impl Service {
         self.emit_task(&mut task);
         Ok(task)
     }
-    fn checkout_available(
-        active: &HashMap<String, Arc<Runtime>>,
-        checkout: &Path,
-    ) -> Result<(), String> {
-        if active.values().any(|runtime| runtime.checkout == checkout) {
-            return Err("Another thread is active in this checkout. Wait or stop it before reusing or starting this thread.".into());
-        }
-        Ok(())
-    }
     pub fn refresh(&self, task_id: &str) -> Result<Task, String> {
         // An archived thread may no longer have a worktree to compare against.
         let task = self.task(task_id)?;
@@ -953,7 +943,6 @@ impl Service {
                 );
             }
             let checkout = self.task_worktree(task_id)?;
-            Self::checkout_available(&active, &checkout)?;
             let runtime = Arc::new(Runtime {
                 checkout,
                 session: tokio::sync::Mutex::new(None),
@@ -1211,9 +1200,6 @@ impl Service {
         let session = self
             .connect(&task, runtime, task.thread_id.as_deref())
             .await?;
-        if task.thread_id.is_none() {
-            self.update(task_id, |task| task.thread_id = Some(session.thread_id()))?;
-        }
         let current = self.task(task_id)?;
         let app = crate::app_actions::context(
             self.layout.lock().unwrap().as_ref(),
@@ -1624,8 +1610,9 @@ impl Service {
         saved.sort_by_key(|result| result.index);
         Ok(())
     }
-    /// Creates and starts the sub-threads a coding turn asked for. Each gets its own
-    /// worktree from the last commit on the parent's branch, or its own scratch folder.
+    /// Creates and starts the sub-threads a coding turn asked for. Each works in the
+    /// parent's checkout or folder, or, when it asks for a worktree, in its own worktree
+    /// from the last commit on the parent's branch or its own scratch folder.
     fn start_sub_threads(
         self: &Arc<Self>,
         parent: &Task,
@@ -1650,8 +1637,15 @@ impl Service {
                 .or_else(|| inherits.then(|| parent.model.clone())?);
             let options = (!parent.repo_path.is_empty()).then(|| CreateTaskOptions {
                 branch_ref: format!("refs/heads/{}", parent.branch),
-                checkout_mode: CheckoutMode::New,
+                // A branch is checked out in one place only, so reusing it finds the parent's checkout.
+                checkout_mode: if request.worktree {
+                    CheckoutMode::New
+                } else {
+                    CheckoutMode::Reuse
+                },
             });
+            let folder = (parent.repo_path.is_empty() && !request.worktree)
+                .then(|| PathBuf::from(&parent.worktree_path));
             let started = self
                 .create(
                     &parent.repo_path,
@@ -1660,7 +1654,7 @@ impl Service {
                     options,
                     Some(harness),
                     Some(parent.id.clone()),
-                    None,
+                    folder,
                     None,
                 )
                 .and_then(|child| {
@@ -1923,16 +1917,10 @@ impl Service {
         if task.archived {
             return Err("Restore this archived thread before capturing a diff.".into());
         }
-        {
-            // A turn that starts during the capture makes git::capture fail rather than mix revisions.
-            let active = self.active.lock().unwrap();
-            if active.contains_key(task_id) {
-                return Err(
-                    "Wait for the running turn to finish, or stop it, before capturing a diff."
-                        .into(),
-                );
-            }
-            Self::checkout_available(&active, &self.task_worktree(task_id)?)?;
+        if self.active.lock().unwrap().contains_key(task_id) {
+            return Err(
+                "Wait for the running turn to finish, or stop it, before capturing a diff.".into(),
+            );
         }
         self.save_snapshot(task_id)
     }
@@ -1952,6 +1940,9 @@ impl Service {
         }
         let name = harness::get(&task.harness)?.info().name;
         session.send(input).await?;
+        if task.thread_id.is_none() {
+            self.update(task_id, |task| task.thread_id = Some(session.thread_id()))?;
+        }
         if runtime.cancelled.load(Ordering::Relaxed) {
             session.interrupt().await?;
         }

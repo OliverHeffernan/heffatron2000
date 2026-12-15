@@ -2,6 +2,8 @@ import { useLayoutEffect, useRef, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { Copy } from "lucide-react";
 import { sentAt } from "../../lib/messageMenu";
+import { formatShortcut, matchesShortcut } from "../../lib/shortcuts";
+import { useConfig } from "../ConfigProvider";
 import "./MessageMenu.css";
 
 export interface MessageMenuPosition {
@@ -16,12 +18,12 @@ interface MessageMenuProps {
   close: () => void;
 }
 
-const modifier = navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl+";
 
 /** A chat message's right-click menu in the browser demo, which has no native menus: when it was sent, and what can be done with it.
  *  Escape, Tab, scrolling or a click outside closes it. */
 export function MessageMenu({ position, createdAt, text, close }: MessageMenuProps) {
   const element = useRef<HTMLDivElement>(null);
+  const { shortcuts } = useConfig();
   const copy = () => {
     void navigator.clipboard.writeText(text);
     close();
@@ -58,7 +60,7 @@ export function MessageMenu({ position, createdAt, text, close }: MessageMenuPro
     } else if (event.key === "Escape" || event.key === "Tab") {
       event.preventDefault();
       close();
-    } else if (event.key === "c" && (event.metaKey || event.ctrlKey)) {
+    } else if (matchesShortcut(event.nativeEvent, shortcuts.copy_message)) {
       event.preventDefault();
       copy();
     }
@@ -79,7 +81,7 @@ export function MessageMenu({ position, createdAt, text, close }: MessageMenuPro
       <button role="menuitem" onClick={copy}>
         <Copy size={14} aria-hidden="true" />
         <span>Copy Message</span>
-        <kbd>{modifier}C</kbd>
+        <kbd>{formatShortcut(shortcuts.copy_message)}</kbd>
       </button>
     </div>,
     document.body,

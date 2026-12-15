@@ -81,7 +81,7 @@ export function workspaceFor(workspaces: Workspace[], folder: string) {
 }
 
 /** The workspace's chats plus every sub-thread whose root ancestor is one of them, each
- *  once. Sub-threads run in their own worktree folders, so they go by ancestry instead. */
+ *  once. Sub-threads may run in their own worktree folders, so they go by ancestry instead. */
 export function threadsOf(workspace: Workspace, tasks: Task[]) {
   const ids = new Set(
     panesOf(workspace.layout)

@@ -61,8 +61,11 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
   }, [theme]);
   useLayoutEffect(() => {
     // Without a config, such as in the browser demo, the stylesheet's default applies.
-    if (config)
-      document.documentElement.style.setProperty("--font-scale", String(config.fontScale));
+    if (!config) return;
+    const root = document.documentElement.style;
+    root.setProperty("--font-scale", String(config.fontScale));
+    if (config.chatFullWidth) root.setProperty("--chat-width", "none");
+    else root.removeProperty("--chat-width");
   }, [config]);
   const shortcuts = useMemo(
     () => ({ ...defaultShortcuts, ...config?.keymap }) as ShortcutMap,

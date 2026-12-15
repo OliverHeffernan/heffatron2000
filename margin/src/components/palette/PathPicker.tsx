@@ -1,21 +1,17 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { File, Folder, FolderOpen, LoaderCircle } from "lucide-react";
 import { errorText } from "../../lib/format";
+import { formatShortcut, matchesShortcut, type ShortcutMap } from "../../lib/shortcuts";
+import { useConfig } from "../ConfigProvider";
 import { paletteApi, type PathCompletion, type PathEntry } from "../../lib/paletteApi";
 import type { Placement } from "./types";
 
-const mac = /mac/i.test(navigator.platform);
-const keyLabels: Record<Placement["keys"], string> = mac
-  ? { enter: "↵", "mod+enter": "⌘↵", "mod+shift+enter": "⌘⇧↵", "alt+enter": "⌥↵" }
-  : { enter: "Enter", "mod+enter": "Ctrl+Enter", "mod+shift+enter": "Ctrl+Shift+Enter", "alt+enter": "Alt+Enter" };
-
-function placementKeys(event: KeyboardEvent): Placement["keys"] | null {
-  if (event.key !== "Enter") return null;
-  const mod = event.metaKey || event.ctrlKey;
-  if (mod && event.altKey) return null;
-  if (mod) return event.shiftKey ? "mod+shift+enter" : "mod+enter";
-  if (event.altKey) return event.shiftKey ? null : "alt+enter";
-  return event.shiftKey ? null : "enter";
+/** Which placement the keys choose: Enter, or one of the open_* shortcuts. */
+function placementKeys(event: KeyboardEvent, shortcuts: ShortcutMap): Placement["keys"] | null {
+  const names = ["open_split_right", "open_split_down", "open_new_workspace"] as const;
+  const named = names.find((name) => matchesShortcut(event.nativeEvent, shortcuts[name]));
+  if (named) return named;
+  return matchesShortcut(event.nativeEvent, "enter") ? "enter" : null;
 }
 
 const join = (dir: string, name: string) => `${dir.replace(/[\\/]+$/, "")}/${name}`;
@@ -37,7 +33,7 @@ export interface PathPickerProps {
 }
 
 /** A path field that lists the matching folders (and files) as you type: `~`, absolute
- *  and relative paths, Ctrl+J/K or the arrows to move, Tab to complete, Enter to open. */
+ *  and relative paths, list_down/list_up (Ctrl+J/K) or the arrows to move, Tab to complete, Enter to open. */
 export function PathPicker({
   base,
   mode = "dir",
@@ -48,6 +44,7 @@ export function PathPicker({
   onBack,
   autoFocus = true,
 }: PathPickerProps) {
+  const { shortcuts } = useConfig();
   const [value, setValue] = useState(initial);
   const [completion, setCompletion] = useState<PathCompletion | null>(null);
   const [active, setActive] = useState(0);
@@ -120,8 +117,8 @@ export function PathPicker({
 
   function keyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (event.nativeEvent.isComposing) return;
-    const down = event.key === "ArrowDown" || (event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "j");
-    const up = event.key === "ArrowUp" || (event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "k");
+    const down = event.key === "ArrowDown" || matchesShortcut(event.nativeEvent, shortcuts.list_down);
+    const up = event.key === "ArrowUp" || matchesShortcut(event.nativeEvent, shortcuts.list_up);
     if (down || up) {
       event.preventDefault();
       event.stopPropagation();
@@ -133,10 +130,10 @@ export function PathPicker({
       event.stopPropagation();
       const entry = entries[active];
       if (entry && completion && !event.shiftKey) fill(entry, completion.prefix);
-    } else if (event.key === "Enter") {
+    } else if (placementKeys(event, shortcuts) || event.key === "Enter") {
       event.preventDefault();
       event.stopPropagation();
-      const keys = placementKeys(event);
+      const keys = placementKeys(event, shortcuts);
       if (keys) void submit(keys);
     } else if (event.key === "Backspace" && !value && onBack) {
       event.preventDefault();
@@ -213,7 +210,7 @@ export function PathPicker({
       <footer className="palette-footer">
         {placements.map((placement) => (
           <span key={placement.id}>
-            <kbd>{keyLabels[placement.keys]}</kbd> {placement.label}
+            <kbd>{formatShortcut(placement.keys === "enter" ? "enter" : shortcuts[placement.keys])}</kbd> {placement.label}
           </span>
         ))}
         <span>

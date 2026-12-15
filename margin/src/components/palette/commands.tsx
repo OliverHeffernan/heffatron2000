@@ -79,9 +79,9 @@ const edges: { edge: SplitEdge; name: string; direction: "left" | "down" | "up" 
 
 const terminalPlacements: Placement[] = [
   { id: "tab", label: "New tab", keys: "enter" },
-  { id: "right", label: "Split right", keys: "mod+enter" },
-  { id: "down", label: "Split down", keys: "mod+shift+enter" },
-  { id: "workspace", label: "New workspace", keys: "alt+enter" },
+  { id: "right", label: "Split right", keys: "open_split_right" },
+  { id: "down", label: "Split down", keys: "open_split_down" },
+  { id: "workspace", label: "New workspace", keys: "open_new_workspace" },
 ];
 
 const mac = /mac/i.test(navigator.platform);
@@ -318,8 +318,8 @@ export function builtinCommands(context: PaletteContext): PaletteItem[] {
         base: await context.folder(),
         placements: [
           { id: "tab", label: "New tab", keys: "enter" },
-          { id: "right", label: "Split right", keys: "mod+enter" },
-          { id: "down", label: "Split down", keys: "mod+shift+enter" },
+          { id: "right", label: "Split right", keys: "open_split_right" },
+          { id: "down", label: "Split down", keys: "open_split_down" },
         ],
         submit: (path, placement) =>
           place(context, { ...terminalTab(parent(path)), file: { path: base(path) } }, placement, parent(path)),
@@ -680,23 +680,24 @@ const shortcutLabels: Partial<Record<ShortcutName, string>> = {
   back: "Go up a level",
   terminal_back: "Leave the terminal",
   prompt_send: "Send the prompt (PROMPT)",
+  new_workspace: "New workspace (all modes)",
+  new_tab: "New terminal tab (all modes)",
+  close_tab: "Close tab (all modes)",
+  list_down: "Move down a list (palette)",
+  list_up: "Move up a list (palette)",
+  open_split_right: "Open a path in a split to the right (palette)",
+  open_split_down: "Open a path in a split below (palette)",
+  open_new_workspace: "Open a path in a new workspace (palette)",
+  copy_message: "Copy a message (message menu)",
 };
 
 function shortcutItems(shortcuts: ShortcutMap): PaletteItem[] {
-  const fixed: PaletteItem[] = [
-    { id: "fixed.new-workspace", title: "New workspace", shortcut: "cmd+n" },
-    { id: "fixed.new-tab", title: "New terminal tab", shortcut: "cmd+t" },
-    { id: "fixed.close-tab", title: "Close tab", shortcut: "cmd+w" },
-  ];
   const mode = (name: string) =>
     name.startsWith("chat_") ? "CHAT" : /^(pane|move_pane|split|previous_tab|next_tab)/.test(name) ? "PANES" : "";
-  return [
-    ...(Object.entries(shortcuts) as [ShortcutName, string][]).map(([name, key]) => {
-      const words = name.replace(/_/g, " ");
-      const label = shortcutLabels[name] ?? `${words[0].toUpperCase()}${words.slice(1)}${mode(name) ? ` (${mode(name)})` : ""}`;
-      return { id: name, title: label, description: `heffatron.keymap.set("${name}", …)`, keywords: name, icon: icon(Keyboard), shortcut: key };
-    }),
-    ...fixed.map((item) => ({ ...item, icon: icon(Keyboard), description: "Built in" })),
-  ];
+  return (Object.entries(shortcuts) as [ShortcutName, string][]).map(([name, key]) => {
+    const words = name.replace(/_/g, " ");
+    const label = shortcutLabels[name] ?? `${words[0].toUpperCase()}${words.slice(1)}${mode(name) ? ` (${mode(name)})` : ""}`;
+    return { id: name, title: label, description: `heffatron.keymap.set("${name}", …)`, keywords: name, icon: icon(Keyboard), shortcut: key };
+  });
 }
 

@@ -21,6 +21,15 @@ export type ShortcutName =
   | "terminal_back"
   | "command_palette"
   | "heff"
+  | "new_workspace"
+  | "new_tab"
+  | "close_tab"
+  | "list_down"
+  | "list_up"
+  | "open_split_right"
+  | "open_split_down"
+  | "open_new_workspace"
+  | "copy_message"
   | ChatMotion;
 /** CHAT-mode motions, in the order they are matched. */
 export const chatMotions = [
@@ -38,6 +47,10 @@ export const chatMotions = [
 export type ChatMotion = (typeof chatMotions)[number];
 
 export type ShortcutMap = Record<ShortcutName, string>;
+const mac = typeof navigator !== "undefined" && /mac/i.test(navigator.platform);
+/** The command modifier: Cmd on macOS, Ctrl elsewhere. The starter keymap.lua files
+ *  in src-tauri/config-templates/keymaps set the same keys. */
+const mod = mac ? "cmd" : "ctrl";
 export const defaultShortcuts: ShortcutMap = {
   next_workspace: "j",
   previous_workspace: "k",
@@ -59,8 +72,17 @@ export const defaultShortcuts: ShortcutMap = {
   next_tab: "o",
   prompt_send: "enter",
   terminal_back: "shift+escape",
-  command_palette: "cmd+shift+p",
-  heff: "cmd+;",
+  command_palette: `${mod}+shift+p`,
+  heff: `${mod}+;`,
+  new_workspace: `${mod}+n`,
+  new_tab: `${mod}+t`,
+  close_tab: `${mod}+w`,
+  list_down: "ctrl+j",
+  list_up: "ctrl+k",
+  open_split_right: `${mod}+enter`,
+  open_split_down: `${mod}+shift+enter`,
+  open_new_workspace: "alt+enter",
+  copy_message: `${mod}+c`,
   chat_down: "j",
   chat_up: "k",
   chat_half_down: "d",
@@ -113,7 +135,6 @@ export function matchesSequence(
   return typed + 1 === steps.length ? "done" : "more";
 }
 
-const mac = typeof navigator !== "undefined" && /mac/i.test(navigator.platform);
 const symbols: Record<string, string> = mac
   ? { ctrl: "⌃", control: "⌃", shift: "⇧", alt: "⌥", meta: "⌘", cmd: "⌘" }
   : { ctrl: "Ctrl+", control: "Ctrl+", shift: "Shift+", alt: "Alt+", meta: "Win+", cmd: "Win+" };

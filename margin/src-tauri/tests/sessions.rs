@@ -493,7 +493,7 @@ async fn attachments_are_saved_outside_the_checkout_and_sent_to_the_agent() {
 }
 
 #[tokio::test]
-async fn shared_checkout_turns_are_serialized_even_through_project_aliases() {
+async fn threads_sharing_a_checkout_through_project_aliases_run_at_the_same_time() {
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path();
     let repo = root.join("project");
@@ -526,50 +526,31 @@ async fn shared_checkout_turns_are_serialized_even_through_project_aliases() {
         .unwrap();
     assert_eq!(first.worktree_path, second.worktree_path);
     assert_eq!(first.repo_path, second.repo_path);
-    let independent = service
-        .create_task(repo.to_str().unwrap(), "Independent", None)
-        .unwrap();
     service
         .start(&first.id, Action::Code("WAIT_FOR_INTERRUPT".into(), vec![]))
         .unwrap();
-    assert!(service
-        .start(&second.id, Action::Code("Overlap".into(), vec![]))
-        .unwrap_err()
-        .contains("Another thread is active"));
-    assert!(service
-        .capture_diff(&second.id)
-        .unwrap_err()
-        .contains("Another thread is active"));
-    assert!(service
-        .create_task_with_options(alias.to_str().unwrap(), "Busy", None, options(), None)
-        .unwrap_err()
-        .contains("Another thread is active"));
-    assert_eq!(service.task(&second.id).unwrap().status, "idle");
-    assert_eq!(service.task(&second.id).unwrap().messages.len(), 1);
-    // The restriction is checkout-specific, not repository-wide.
-    service.capture_diff(&independent.id).unwrap();
     wait_for(&service, &first.id, |t| {
         t.messages.iter().any(|m| m.role == "user")
     })
     .await;
-    service.interrupt(&first.id).await.unwrap();
-    wait_for(&service, &first.id, |t| t.status == "interrupted").await;
+    // Another thread starts a turn in the same checkout while the first is still running.
     service
-        .start(
-            &second.id,
-            Action::Code("Continue after stop".into(), vec![]),
-        )
+        .start(&second.id, Action::Code("Overlap".into(), vec![]))
         .unwrap();
     let awaiting = wait_for(&service, &second.id, |t| {
         t.status == "needsApproval" || t.status == "error"
     })
     .await;
     assert_eq!(awaiting.status, "needsApproval", "{:?}", awaiting.error);
-    // An approval-needed thread holds the checkout reservation too.
-    assert!(service
-        .capture_diff(&first.id)
-        .unwrap_err()
-        .contains("Another thread is active"));
+    assert_eq!(service.task(&first.id).unwrap().status, "running");
+    // A third can join the busy checkout and save a diff of it.
+    let third = service
+        .create_task_with_options(alias.to_str().unwrap(), "Third", None, options(), None)
+        .unwrap();
+    assert_eq!(third.worktree_path, first.worktree_path);
+    service.capture_diff(&third.id).unwrap();
+    service.interrupt(&first.id).await.unwrap();
+    wait_for(&service, &first.id, |t| t.status == "interrupted").await;
     git::output(&repo, &["switch", "-c", "externally-switched"]).unwrap();
     assert!(service
         .approve(&second.id, &awaiting.approvals[0].id, "accept")
@@ -1526,6 +1507,187 @@ async fn claude_code_threads_stream_ask_for_commands_resume_and_save_diffs() {
     assert_eq!(decisions[1]["behavior"], "deny");
 }
 
+#[tokio::test]
+async fn amp_threads_show_edits_and_commands_continue_their_thread_and_ask_in_chat() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let repo = root.join("project");
+    repository(&repo);
+    let peer = root.join("amp fixture.py");
+    fs::write(&peer, include_str!("fixtures/amp.py")).unwrap();
+    fs::set_permissions(&peer, fs::Permissions::from_mode(0o755)).unwrap();
+    let service = Service::open(root.join("state"), |_| {}).unwrap();
+    service
+        .save_settings(&Settings {
+            harness: "amp".into(),
+            executables: [("amp".to_string(), peer.to_string_lossy().into())].into(),
+            model: None,
+        })
+        .unwrap();
+    let models = service.list_models("amp").await.unwrap();
+    assert_eq!(
+        serde_json::to_value(&models).unwrap(),
+        serde_json::json!([
+            {"id": "anthropic/claude-opus-5-5", "name": "Opus 5.5", "description": "Long builds",
+             "isDefault": true, "efforts": ["low", "medium", "high"], "defaultEffort": "medium"},
+            {"id": "openai/gpt-6-astra", "name": "GPT-6 Astra", "description": "Hard bugs",
+             "isDefault": false, "efforts": ["medium", "high"], "defaultEffort": "high"}
+        ])
+    );
+    let diagnostics = serde_json::to_value(service.diagnostics().await).unwrap();
+    let amp = diagnostics["harnesses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["id"] == "amp")
+        .unwrap();
+    assert_eq!(amp["version"], "0.0.1797321638-gbd5d08");
+    assert_eq!(amp["authenticated"], true);
+    assert_eq!(amp["accountLabel"], "dev@example.com");
+
+    let task = service
+        .create_task(
+            repo.to_str().unwrap(),
+            "Verify policy",
+            Some("openai/gpt-6-astra".into()),
+        )
+        .unwrap();
+    assert_eq!(task.harness, "amp");
+    service
+        .set_task_effort(&task.id, Some("high".into()))
+        .unwrap();
+    service
+        .start(&task.id, Action::Code("Add the constant".into(), vec![]))
+        .unwrap();
+    let done = wait_for(&service, &task.id, |t| {
+        t.status == "idle" || t.status == "error"
+    })
+    .await;
+    assert_eq!(done.status, "idle", "{:?}", done.error);
+    let assistant: Vec<_> = done
+        .messages
+        .iter()
+        .filter(|m| m.role == "assistant")
+        .map(|m| m.text.as_str())
+        .collect();
+    assert_eq!(
+        assistant,
+        ["Editing the policy.", "Fixture coding complete."]
+    );
+    // Edits arrive as Codex reports them, so the chat renders every agent's edits alike.
+    let changes: Vec<_> = done
+        .messages
+        .iter()
+        .filter(|m| m.role == "tool" && m.text.starts_with("File changes: "))
+        .map(|m| m.text.as_str())
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            r#"File changes: [{"diff":"@@ -1,1 +1,2 @@\n export const retries = 2;\n+export const verified = 5;\n","kind":{"type":"update"},"path":"policy.ts"}]"#,
+            r#"File changes: [{"diff":"one\ntwo\n","kind":{"type":"add"},"path":"notes.md"}]"#,
+        ]
+    );
+    let evidence = &done.evidence[0];
+    assert_eq!(evidence.exit_code, Some(0));
+    assert_eq!(evidence.output, "1 check passed\n");
+    // Amp names a new thread only once it reads the first message.
+    let thread = done.thread_id.clone().unwrap();
+    assert!(thread.starts_with("T-"), "{thread}");
+
+    // A tool call that asks the user ends the turn with the question, in the same thread.
+    service
+        .start(&task.id, Action::Code("ASK_TOOL".into(), vec![]))
+        .unwrap();
+    let asking = wait_for(&service, &task.id, |t| {
+        !["running", "needsApproval"].contains(&t.status.as_str())
+    })
+    .await;
+    assert_eq!(asking.status, "asking", "{:?}", asking.error);
+    assert_eq!(
+        asking.messages.last().unwrap().text,
+        "Which file?\n- policy.ts\n- other.ts"
+    );
+    service.shutdown().await;
+
+    let turns: Vec<serde_json::Value> = fs::read_to_string(root.join("amp-protocol.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .filter(|r: &serde_json::Value| r["kind"] == "turn")
+        .collect();
+    assert_eq!(turns.len(), 2);
+    let args = |i: usize| -> Vec<&str> {
+        turns[i]["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap())
+            .collect()
+    };
+    let flag = |args: &[&str], name: &str| {
+        args.iter()
+            .position(|a| *a == name)
+            .map(|i| args[i + 1].to_string())
+    };
+    // The model and effort are set when Amp creates the thread, which keeps them.
+    let first = args(0);
+    assert_eq!(
+        flag(&first, "--model").as_deref(),
+        Some("openai/gpt-6-astra")
+    );
+    assert_eq!(flag(&first, "--effort").as_deref(), Some("high"));
+    assert!(first.contains(&"--no-archive-after-execute"));
+    let second = args(1);
+    assert_eq!(second[..3], ["threads", "continue", thread.as_str()]);
+    assert!(!second.contains(&"--model"));
+    for turn in &turns {
+        assert_eq!(turn["cwd"], task.worktree_path);
+    }
+    assert!(turns[0]["context"]
+        .as_str()
+        .unwrap()
+        .contains("heffatron2000 context for this turn"));
+}
+
+#[tokio::test]
+#[ignore = "Run explicitly with MARGIN_AMP_PATH set; requires an installed, signed-in Amp CLI, but no model invocation"]
+async fn real_amp_reports_models_and_account_without_a_model_turn() {
+    let root = tempfile::tempdir().unwrap();
+    let binary =
+        std::env::var("MARGIN_AMP_PATH").expect("Set MARGIN_AMP_PATH to an installed Amp CLI");
+    let service = Service::open(root.path().join("state"), |_| {}).unwrap();
+    service
+        .save_settings(&Settings {
+            harness: "amp".into(),
+            executables: [("amp".to_string(), binary)].into(),
+            model: None,
+        })
+        .unwrap();
+    let models = service.list_models("amp").await.unwrap();
+    assert!(
+        models.iter().filter(|m| m.is_default).count() == 1,
+        "{models:?}"
+    );
+    let diagnostics = serde_json::to_value(service.diagnostics().await).unwrap();
+    let amp = diagnostics["harnesses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["id"] == "amp")
+        .unwrap();
+    assert!(
+        amp["version"].as_str().unwrap().starts_with("0.0."),
+        "{amp}"
+    );
+    assert!(amp["authenticated"].is_boolean(), "{amp}");
+}
+
+#[tokio::test]
+async fn amp_steered_messages_finish_in_the_same_run() {
+    steer_running_turn("amp", include_str!("fixtures/amp.py")).await;
+}
+
 #[test]
 fn settings_saved_by_the_single_cli_version_keep_their_codex_path() {
     let legacy: Settings =
@@ -1563,7 +1725,7 @@ async fn real_claude_code_reports_models_and_account_without_a_model_turn() {
 }
 
 #[tokio::test]
-async fn agents_start_sub_threads_in_their_own_worktrees_and_see_their_results() {
+async fn agents_start_sub_threads_in_worktrees_or_their_own_checkout_and_see_their_results() {
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path();
     let repo = root.join("project");
@@ -1668,8 +1830,6 @@ async fn agents_start_sub_threads_in_their_own_worktrees_and_see_their_results()
     assert_eq!(b.model.as_deref(), Some("other-model"));
     for (child, file) in [(a, "a.txt"), (b, "b.txt")] {
         assert_eq!(child.harness, "codex");
-        assert_ne!(child.worktree_path, parent.worktree_path);
-        assert_ne!(child.branch, parent.branch);
         assert!(
             child.snapshots.is_empty(),
             "Sub-threads get no saved diff of their own"
@@ -1678,11 +1838,17 @@ async fn agents_start_sub_threads_in_their_own_worktrees_and_see_their_results()
             child.messages.last().unwrap().text,
             format!("Wrote and committed {file}.")
         );
-        // Committed on the sub-thread's own branch, not in the parent's checkout.
         let log = git::text(&repo, &["log", "--format=%s", &child.branch]).unwrap();
         assert!(log.starts_with(&format!("Add {file}")), "{log}");
-        assert!(!Path::new(&parent.worktree_path).join(file).exists());
     }
+    // A asked for a worktree: it committed on its own branch, not in the parent's checkout.
+    assert_ne!(a.worktree_path, parent.worktree_path);
+    assert_ne!(a.branch, parent.branch);
+    assert!(!Path::new(&parent.worktree_path).join("a.txt").exists());
+    // B did not, so it worked in the parent's checkout, on the parent's branch.
+    assert_eq!(b.worktree_path, parent.worktree_path);
+    assert_eq!(b.branch, parent.branch);
+    assert!(Path::new(&parent.worktree_path).join("b.txt").exists());
 
     // The parent's next turn sees each sub-thread's status, branch and answer.
     service

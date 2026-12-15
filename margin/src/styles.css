@@ -11,6 +11,8 @@
 :root {
   /* Scales every font size in the app. */
   --font-scale: 1.1;
+  /* The chat column's width cap; heffatron.chat_full_width sets it to none. */
+  --chat-width: 820px;
   /* JetBrains IDEs ship Inter for the interface and JetBrains Mono for code. */
   --sans: "Inter Variable", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "Cascadia Code", Consolas, monospace;
@@ -778,7 +780,7 @@ main {
 /* CHAT mode focuses the log; the sidebar shows the mode, so no focus ring. */
 .messages:focus { outline: none; }
 .coding {
-  max-width: 820px;
+  max-width: var(--chat-width);
   margin: 6px auto 0;
 }
 .coding > .muted {
@@ -1355,10 +1357,10 @@ main > .banner { margin: 8px 12px; flex-shrink: 0; max-height: 25dvh; overflow: 
 .workspace .task-actions button { font-size: calc(10px * var(--font-scale)); min-height: 27px; padding: 5px 8px; }
 .workspace .content { padding: 12px 22px 24px; }
 .saved-identity { margin: 0 0 18px; font-size: calc(9px * var(--font-scale)); }
-.workspace .coding { max-width: 820px; margin: 0 auto; }
+.workspace .coding { max-width: var(--chat-width); margin: 0 auto; }
 .workspace .task-footer { flex-shrink: 0; padding: 7px 16px; gap: 5px; font-size: calc(9px * var(--font-scale)); flex-wrap: wrap; }
 .workspace .task-footer button { font-size: calc(9px * var(--font-scale)); min-height: 20px; padding: 0; }
-.widget-conversation > .composer { flex-shrink: 0; align-self: center; width: calc(100% - 36px); max-width: 820px; margin: 10px 18px 12px; padding: 10px; max-height: 48%; overflow: auto; }
+.widget-conversation > .composer { flex-shrink: 0; align-self: center; width: calc(100% - 36px); max-width: var(--chat-width); margin: 10px 18px 12px; padding: 10px; max-height: 48%; overflow: auto; }
 .widget-conversation > .composer textarea { min-height: 45px; }
 .widget-conversation > .composer .row { margin-top: 7px; }
 .pane .empty { min-height: 0; padding: 25px 18px; overflow: auto; }
@@ -1556,7 +1558,7 @@ html, body, .app-shell { background: var(--canvas); }
 .composer .composer-round.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--red) 14%, transparent); }
 
 /* Approval requests line up with the conversation column. */
-.workspace-scroll > .approval { max-width: 820px; margin: 16px auto 4px; border-radius: var(--island-radius); }
+.workspace-scroll > .approval { max-width: var(--chat-width); margin: 16px auto 4px; border-radius: var(--island-radius); }
 @container (max-width: 880px) {
   .workspace-scroll > .approval { margin: 16px 22px 4px; }
 }
