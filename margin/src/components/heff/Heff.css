@@ -1,5 +1,5 @@
 /* Heff's floating window: a prompt bubble centred over the app, its replies stacked above
-   it, all frosted glass over the blurred app. Colours come from the theme, so it suits light
+   it, all frosted glass over the dimmed app. Colours come from the theme, so it suits light
    and dark schemes alike. */
 .heff-overlay {
   position: fixed;
@@ -10,8 +10,6 @@
   position: absolute;
   inset: 0;
   background: color-mix(in srgb, var(--bg) 28%, transparent);
-  backdrop-filter: blur(3px);
-  -webkit-backdrop-filter: blur(3px);
   animation: heff-scrim-in 220ms ease-out both;
 }
 .heff-stage {
@@ -215,8 +213,6 @@
   display: grid;
   place-items: center;
   background: color-mix(in srgb, var(--bg) 45%, transparent);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
   animation: heff-scrim-in 160ms ease-out both;
 }
 .heff-confirm {
