@@ -19,8 +19,19 @@ export interface Place {
 /** The page tab `id` starts on when it is new. */
 export const homePage = "https://duckduckgo.com/";
 
+/** Browser tabs `ht2 browser` needs loaded although they are off screen. */
+const background = new Set<string>();
+export const backgroundEvent = "margin:browser-background";
+/** Loads tab `tabId`'s page hidden, without showing its workspace. */
+export function loadInBackground(tabId: string) {
+  background.add(tabId);
+  window.dispatchEvent(new Event(backgroundEvent));
+}
+export const inBackground = (tabId: string) => background.has(tabId);
+
 export const browser = {
-  open: (id: string, url: string, place: Place) => invoke("browser_open", { id, url, ...place }),
+  open: (id: string, url: string, place: Place, visible: boolean) =>
+    invoke("browser_open", { id, url, place, visible }),
   place: (id: string, place: Place, visible: boolean) =>
     invoke("browser_place", { id, ...place, visible }),
   navigate: (id: string, url: string) => invoke("browser_navigate", { id, url }),

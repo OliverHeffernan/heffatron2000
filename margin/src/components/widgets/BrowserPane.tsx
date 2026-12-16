@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, LoaderCircle, RotateCw } from "lucide-react";
-import { addressOf, browser, type Place } from "../../lib/browser";
+import { addressOf, browser, inBackground, type Place } from "../../lib/browser";
 
 interface BrowserPaneProps {
   tabId: string;
@@ -114,11 +114,14 @@ export default function BrowserPane({ tabId, url, navigated, retitle }: BrowserP
       const key = visible
         ? `${Math.round(place.x)},${Math.round(place.y)},${Math.round(place.width)},${Math.round(place.height)}`
         : "hidden";
-      if (key !== last && (opened || visible)) {
+      // Off screen, a page opens only for ht2, at the window's size so it lays out as a
+      // person would see it.
+      if (key !== last && (opened || visible || inBackground(tabId))) {
         last = key;
+        const size = { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight };
         const call = opened
           ? browser.place(tabId, place, visible)
-          : browser.open(tabId, url, place).then(() => (opened = true));
+          : browser.open(tabId, url, visible ? place : size, visible).then(() => (opened = true));
         if (visible) {
           const shown = generation;
           void call.then(painted).then(() => {

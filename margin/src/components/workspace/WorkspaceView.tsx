@@ -9,6 +9,7 @@ import {
 } from "react";
 import { MessageSquareOff } from "lucide-react";
 import { api } from "../../lib/api";
+import { backgroundEvent, inBackground } from "../../lib/browser";
 import { needsYou, working } from "../../lib/format";
 import {
   addTab,
@@ -60,6 +61,17 @@ export function WorkspaceView(props: WorkspaceViewProps) {
   useEffect(() => {
     if (active) setVisited(true);
   }, [active]);
+  // A browser tab `ht2 browser` needs mounts the workspace off screen, so its page loads.
+  const [backgroundAsks, setBackgroundAsks] = useState(0);
+  useEffect(() => {
+    const asked = () => setBackgroundAsks((count) => count + 1);
+    window.addEventListener(backgroundEvent, asked);
+    return () => window.removeEventListener(backgroundEvent, asked);
+  }, []);
+  useEffect(() => {
+    const tabs = panesOf(workspace.layout).flatMap((pane) => pane.tabs);
+    if (!visited && tabs.some((tab) => inBackground(tab.id))) setVisited(true);
+  }, [workspace.layout, backgroundAsks]);
   const taskOf = (item: WidgetTab) => tasks.find((task) => task.id === item.taskId);
   /** Each terminal tab's foreground program, such as zsh or nvim. */
   const [programs, setPrograms] = useState<Record<string, string>>({});

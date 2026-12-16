@@ -105,10 +105,10 @@ ht2 browse [ADDRESS]              # turn this tab into a browser tab
 
 ### Driving browser tabs
 
-`ht2 browser` reads and drives the app's browser tabs from a shell, so agents in threads can use the same pages you see. The agents are told about these commands in every turn.
+`ht2 browser` reads and drives the app's browser tabs from a shell, so agents in threads can use the same pages you see. The agents are told about these commands in every turn. It works on tabs in any workspace without switching the one on screen or bringing the app forward: a tab you have not looked at yet loads its page hidden when a command needs it.
 
 ```sh
-ht2 browser list [--json]                # open tabs: ID, title, address (* is the current one)
+ht2 browser list [--json]                # tabs in every workspace: ID, title, address, workspace (* is the current one)
 ht2 browser open ADDRESS…                # new tab in this folder's workspace; prints its ID
 ht2 browser navigate [-t ID] ADDRESS…    # also go
 ht2 browser read [-t ID] [--json]        # the page's text, then its interactive elements, numbered

@@ -323,3 +323,35 @@ async fn only_the_users_own_turns_in_top_level_threads_change_the_window() {
     assert!(batches.lock().unwrap().is_empty());
     service.shutdown().await;
 }
+
+#[test]
+fn browser_tabs_come_from_every_workspace_in_the_layout_report() {
+    let layout = json!({
+        "active": "w1",
+        "workspaces": [
+            { "id": "w1", "name": "site", "panes": [
+                { "id": "p1", "tabs": [
+                    { "id": "t1", "kind": "terminal" },
+                    { "id": "b1", "kind": "browser", "url": "https://one.test/", "active": true },
+                ]},
+            ]},
+            { "id": "w2", "name": "api", "panes": [
+                { "id": "p2", "tabs": [{ "id": "c1", "kind": "chat", "thread": "x" }] },
+                { "id": "p3", "tabs": [{ "id": "b2", "kind": "browser", "url": "http://localhost:3000/" }] },
+            ]},
+        ],
+    });
+    let tabs = app_actions::browser_tabs(&layout);
+    let found: Vec<(&str, &str, &str)> = tabs
+        .iter()
+        .map(|tab| (tab.id.as_str(), tab.url.as_str(), tab.workspace.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("b1", "https://one.test/", "site"),
+            ("b2", "http://localhost:3000/", "api"),
+        ]
+    );
+    assert!(app_actions::browser_tabs(&json!({})).is_empty());
+}

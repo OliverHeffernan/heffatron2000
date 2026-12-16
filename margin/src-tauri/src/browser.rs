@@ -6,11 +6,15 @@
 
 use crate::page;
 use base64::Engine;
-use margin_core::cli::ipc::BrowserRequest;
+use margin_core::{
+    app_actions::browser_tabs,
+    cli::ipc::{BrowserRequest, UiRequest},
+    service::Service,
+};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 #[cfg(not(target_os = "macos"))]
@@ -19,6 +23,15 @@ use tauri::{
     webview::{PageLoadEvent, WebviewBuilder},
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl,
 };
+
+/// Where a page goes in the window, in logical pixels.
+#[derive(serde::Deserialize)]
+pub struct Place {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
 
 /// An open tab's page as its events last described it.
 struct Page {
@@ -196,6 +209,7 @@ fn bounds(x: f64, y: f64, width: f64, height: f64) -> Rect {
 }
 
 /// Opens tab `id` on `url` at the given place in the window, or moves it there if open.
+/// A hidden page still loads and runs, so `ht2 browser` can drive tabs off screen.
 /// Async so it runs off the window's thread: on Windows, creating a webview from a
 /// synchronous command deadlocks, as WebView2 waits on the message loop it is blocking.
 #[tauri::command(async)]
@@ -203,13 +217,17 @@ pub fn browser_open(
     app: AppHandle,
     id: String,
     url: String,
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
+    place: Place,
+    visible: bool,
 ) -> Result<(), String> {
+    let Place {
+        x,
+        y,
+        width,
+        height,
+    } = place;
     if let Ok(existing) = webview(&app, &id) {
-        return arrange(&existing, x, y, width, height, true);
+        return arrange(&existing, x, y, width, height, visible);
     }
     let window = app
         .get_window("main")
@@ -270,7 +288,7 @@ pub fn browser_open(
     #[cfg(target_os = "macos")]
     view.with_webview(|platform| unsafe { native::contain(platform.inner()) })
         .map_err(|e| e.to_string())?;
-    arrange(&view, x, y, width, height, true)
+    arrange(&view, x, y, width, height, visible)
 }
 
 /// Moves tab `id` to the given place, or hides it.
@@ -602,21 +620,62 @@ return `Typed into "${{name}}"`;
     )
 }
 
+/// A browser tab `ht2 browser` can act on: one with an open page, or one in any
+/// workspace of the window's layout, whose page loads when a command needs it.
+struct Tab {
+    id: String,
+    title: String,
+    url: String,
+    workspace: Option<String>,
+    loaded: bool,
+}
+
+/// Open pages in the order they opened, then the window's other browser tabs.
+fn tabs(app: &AppHandle) -> Vec<Tab> {
+    let mut tabs: Vec<Tab> = PAGES
+        .lock()
+        .unwrap()
+        .open
+        .iter()
+        .map(|page| Tab {
+            id: page.id.clone(),
+            title: page.title.clone(),
+            url: page.url.clone(),
+            workspace: None,
+            loaded: true,
+        })
+        .collect();
+    let layout = app.state::<Arc<Service>>().layout();
+    for found in layout.as_ref().map(browser_tabs).unwrap_or_default() {
+        match tabs.iter_mut().find(|tab| tab.id == found.id) {
+            Some(tab) => tab.workspace = Some(found.workspace),
+            None => tabs.push(Tab {
+                id: found.id,
+                title: String::new(),
+                url: found.url,
+                workspace: Some(found.workspace),
+                loaded: false,
+            }),
+        }
+    }
+    tabs
+}
+
 /// The tab a command acts on: an ID prefix, else the tab last used, else the only one.
-fn resolve(tab: Option<&str>) -> Result<String, String> {
+fn resolve(app: &AppHandle, tab: Option<&str>) -> Result<String, String> {
+    let tabs = tabs(app);
     let mut pages = PAGES.lock().unwrap();
     let id = match tab {
         Some(prefix) => {
-            let found: Vec<&Page> = pages
-                .open
+            let found: Vec<&Tab> = tabs
                 .iter()
-                .filter(|page| page.id.starts_with(prefix))
+                .filter(|tab| tab.id.starts_with(prefix))
                 .collect();
             match found.as_slice() {
-                [page] => page.id.clone(),
+                [tab] => tab.id.clone(),
                 [] => {
                     return Err(format!(
-                        "No open browser tab starts with {prefix}. See ht2 browser list."
+                        "No browser tab starts with {prefix}. See ht2 browser list."
                     ))
                 }
                 many => {
@@ -631,10 +690,10 @@ fn resolve(tab: Option<&str>) -> Result<String, String> {
             let last = pages
                 .last
                 .clone()
-                .filter(|last| pages.open.iter().any(|page| &page.id == last));
-            match (last, pages.open.as_slice()) {
+                .filter(|last| tabs.iter().any(|tab| &tab.id == last));
+            match (last, tabs.as_slice()) {
                 (Some(last), _) => last,
-                (None, [page]) => page.id.clone(),
+                (None, [tab]) => tab.id.clone(),
                 (None, []) => {
                     return Err(
                         "No browser tabs are open. Open one with ht2 browser open ADDRESS.".into(),
@@ -651,6 +710,33 @@ fn resolve(tab: Option<&str>) -> Result<String, String> {
     };
     pages.last = Some(id.clone());
     Ok(id)
+}
+
+/// Waits up to ten seconds for the window to open tab `id`'s page, then for it to load.
+async fn opened(id: &str) -> bool {
+    let begun = Instant::now();
+    while loads(id).is_none() {
+        if begun.elapsed() > Duration::from_secs(10) {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    settle(id, 0, Duration::from_secs(5)).await;
+    true
+}
+
+/// Tab `id`'s page. A tab whose workspace has not shown it yet loads first, hidden,
+/// without switching the window to it.
+async fn page_of(app: &AppHandle, id: &str) -> Result<tauri::Webview, String> {
+    if loads(id).is_none() {
+        crate::to_window(app, UiRequest::LoadBrowser { tab: id.into() });
+        if !opened(id).await {
+            return Err(format!(
+                "Browser tab {id} did not load. Close any dialog over heffatron2000 and try again."
+            ));
+        }
+    }
+    webview(app, id)
 }
 
 /// Loads (started, finished) of tab `id`, if it is open.
@@ -705,22 +791,24 @@ async fn location(view: &tauri::Webview, id: &str) -> Value {
 pub async fn handle(app: AppHandle, request: BrowserRequest) -> Result<Value, String> {
     match request {
         BrowserRequest::List => {
-            let pages = PAGES.lock().unwrap();
-            let current = pages
+            let tabs = tabs(&app);
+            let current = PAGES
+                .lock()
+                .unwrap()
                 .last
                 .clone()
-                .filter(|last| pages.open.iter().any(|page| &page.id == last))
-                .or_else(|| (pages.open.len() == 1).then(|| pages.open[0].id.clone()));
+                .filter(|last| tabs.iter().any(|tab| &tab.id == last))
+                .or_else(|| (tabs.len() == 1).then(|| tabs[0].id.clone()));
             Ok(Value::Array(
-                pages
-                    .open
-                    .iter()
-                    .map(|page| {
+                tabs.iter()
+                    .map(|tab| {
                         json!({
-                            "tab": page.id,
-                            "title": page.title,
-                            "url": page.url,
-                            "current": current.as_deref() == Some(page.id.as_str()),
+                            "tab": tab.id,
+                            "title": tab.title,
+                            "url": tab.url,
+                            "workspace": tab.workspace,
+                            "loaded": tab.loaded,
+                            "current": current.as_deref() == Some(tab.id.as_str()),
                         })
                     })
                     .collect(),
@@ -729,38 +817,33 @@ pub async fn handle(app: AppHandle, request: BrowserRequest) -> Result<Value, St
         BrowserRequest::Open { address, tab, .. } => {
             let id = tab.ok_or("The app did not name the new tab.")?;
             PAGES.lock().unwrap().last = Some(id.clone());
-            // The window opens the page once its tab is on screen.
-            let begun = Instant::now();
-            while loads(&id).is_none() {
-                if begun.elapsed() > Duration::from_secs(10) {
-                    return Ok(json!({
-                        "tab": id,
-                        "url": address,
-                        "note": "The tab is not on screen yet, so its page has not loaded; it loads once the tab shows (close any dialog over it).",
-                    }));
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
+            // The window opens the page, hidden when its workspace is not on screen.
+            if !opened(&id).await {
+                return Ok(json!({
+                    "tab": id,
+                    "url": address,
+                    "note": "The page has not loaded yet; the next ht2 browser command waits for it (close any dialog over heffatron2000).",
+                }));
             }
-            settle(&id, 0, Duration::from_secs(5)).await;
             Ok(location(&webview(&app, &id)?, &id).await)
         }
         BrowserRequest::Navigate { tab, address } => {
-            let id = resolve(tab.as_deref())?;
-            let view = webview(&app, &id)?;
+            let id = resolve(&app, tab.as_deref())?;
+            let view = page_of(&app, &id).await?;
             let before = loads(&id).map_or(0, |(started, _)| started);
             view.navigate(page(&address)?).map_err(|e| e.to_string())?;
             settle(&id, before, Duration::from_secs(5)).await;
             Ok(location(&view, &id).await)
         }
         BrowserRequest::Read { tab } => {
-            let id = resolve(tab.as_deref())?;
-            let mut read = run(&webview(&app, &id)?, READ, false).await?;
+            let id = resolve(&app, tab.as_deref())?;
+            let mut read = run(&page_of(&app, &id).await?, READ, false).await?;
             read["tab"] = json!(id);
             Ok(read)
         }
         BrowserRequest::Click { tab, target } => {
-            let id = resolve(tab.as_deref())?;
-            let view = webview(&app, &id)?;
+            let id = resolve(&app, tab.as_deref())?;
+            let view = page_of(&app, &id).await?;
             let before = loads(&id).map_or(0, |(started, _)| started);
             let done = run(&view, &format!("{}{CLICK}", find(&target)), false).await?;
             settle(&id, before, Duration::from_millis(700)).await;
@@ -774,8 +857,8 @@ pub async fn handle(app: AppHandle, request: BrowserRequest) -> Result<Value, St
             text,
             submit,
         } => {
-            let id = resolve(tab.as_deref())?;
-            let view = webview(&app, &id)?;
+            let id = resolve(&app, tab.as_deref())?;
+            let view = page_of(&app, &id).await?;
             let before = loads(&id).map_or(0, |(started, _)| started);
             let script = format!("{}{}", find(&target), type_script(&text, submit));
             let done = run(&view, &script, false).await?;
@@ -787,13 +870,13 @@ pub async fn handle(app: AppHandle, request: BrowserRequest) -> Result<Value, St
             Ok(answer)
         }
         BrowserRequest::Eval { tab, script } => {
-            let id = resolve(tab.as_deref())?;
-            let value = run(&webview(&app, &id)?, &script, true).await?;
+            let id = resolve(&app, tab.as_deref())?;
+            let value = run(&page_of(&app, &id).await?, &script, true).await?;
             Ok(json!({ "tab": id, "value": value }))
         }
         BrowserRequest::Screenshot { tab } => {
-            let id = resolve(tab.as_deref())?;
-            let png = snapshot(&webview(&app, &id)?).await?;
+            let id = resolve(&app, tab.as_deref())?;
+            let png = snapshot(&page_of(&app, &id).await?).await?;
             Ok(json!({
                 "tab": id,
                 "png": base64::engine::general_purpose::STANDARD.encode(png),

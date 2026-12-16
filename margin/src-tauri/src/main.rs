@@ -20,6 +20,25 @@ use tauri::{AppHandle, Emitter, Manager, State};
 #[derive(Default)]
 struct CliInbox(Mutex<Vec<ipc::UiRequest>>);
 
+/// Hands an `ht2` request to the window. A chat or page a person asked to see brings the
+/// window forward; browser tabs that `ht2 browser` opens or loads stay in the background.
+pub(crate) fn to_window(handle: &AppHandle, request: ipc::UiRequest) {
+    let raise = matches!(
+        request,
+        ipc::UiRequest::ShowChat { .. } | ipc::UiRequest::ShowBrowser { tab: None, .. }
+    );
+    handle.state::<CliInbox>().0.lock().unwrap().push(request);
+    let _ = handle.emit("margin://cli", ());
+    if !raise {
+        return;
+    }
+    if let Some(window) = handle.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
 #[tauri::command]
 fn take_cli_requests(inbox: State<'_, CliInbox>) -> Vec<ipc::UiRequest> {
     std::mem::take(&mut inbox.0.lock().unwrap())
@@ -740,15 +759,7 @@ fn main() {
                     Ok(server) => server.browser(move |request| browser::handle(pages.clone(), request)),
                     Err(error) => return eprintln!("ht2 requests are unavailable: {error}"),
                 };
-                server.run(cli_service, move |request| {
-                    handle.state::<CliInbox>().0.lock().unwrap().push(request);
-                    let _ = handle.emit("margin://cli", ());
-                    if let Some(window) = handle.get_webview_window("main") {
-                        let _ = window.unminimize();
-                        let _ = window.show();
-                        let _ = window.set_focus();
-                    }
-                }).await;
+                server.run(cli_service, move |request| to_window(&handle, request)).await;
             });
             let handle = app.handle().clone();
             let terminals = Terminals::new(move |event| { let _ = handle.emit("margin://terminal", event); });

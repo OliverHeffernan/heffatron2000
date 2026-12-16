@@ -48,9 +48,13 @@ export function useWorkspaces() {
     active,
     select: (id: string) => setState((current) => ({ ...current, active: id })),
     /** Adds a workspace and shows it. */
-    create(folder: string) {
+    /** A new workspace for `folder`, shown unless `select` is false. */
+    create(folder: string, select = true) {
       const added = newWorkspace(folder);
-      setState((current) => ({ workspaces: [...current.workspaces, added], active: added.id }));
+      setState((current) => ({
+        workspaces: [...current.workspaces, added],
+        active: select ? added.id : current.active,
+      }));
       return added;
     },
     rename: (id: string, name: string) => change(id, (item) => ({ ...item, name })),

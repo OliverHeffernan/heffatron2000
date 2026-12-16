@@ -160,7 +160,9 @@ export type CliRequest =
       folder: string;
       terminal: string | null;
       tab?: string | null;
-    };
+    }
+  /** `ht2 browser` needs tab `tab`'s page: load it, hidden if it is off screen. */
+  | { command: "loadBrowser"; tab: string };
 /** Where a terminal runs: a thread's worktree, or a workspace folder. */
 export type TerminalRoot = { taskId: string } | { folder: string };
 /** Reply text a running turn streamed into one of a thread's messages. */

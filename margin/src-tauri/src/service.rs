@@ -1533,6 +1533,10 @@ impl Service {
             });
         }
     }
+    /// The window's layout as it last reported it, if it has.
+    pub fn layout(&self) -> Option<serde_json::Value> {
+        self.layout.lock().unwrap().clone()
+    }
     /// The window's layout, which agents see in their next turn's context.
     pub fn set_layout(&self, layout: serde_json::Value) -> Result<(), String> {
         let size = serde_json::to_string(&layout)

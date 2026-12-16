@@ -149,6 +149,9 @@ pub enum UiRequest {
         #[serde(default)]
         tab: Option<String>,
     },
+    /// Load browser tab `tab`'s page, hidden if it is off screen, for `ht2 browser` to
+    /// drive. Its workspace stays where it is.
+    LoadBrowser { tab: String },
 }
 
 #[derive(Serialize, Deserialize)]

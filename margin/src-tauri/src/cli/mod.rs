@@ -63,7 +63,8 @@ worktree contains the current folder, or the newest thread in this project.";
 const BROWSER_HELP: &str = "ht2 browser — read and drive heffatron2000's browser tabs
 
 Usage:
-  ht2 browser list [--json]            Open browser tabs: ID, title and address (also ls)
+  ht2 browser list [--json]            Browser tabs in every workspace: ID, title, address and
+                                       workspace (also ls)
   ht2 browser open ADDRESS…            Open a new tab in this folder's workspace; prints its ID
   ht2 browser navigate ADDRESS…        Load an address in the tab (also go)
   ht2 browser read [--json]            The page's text, then its interactive elements, numbered
@@ -74,7 +75,11 @@ Usage:
   ht2 browser screenshot [FILE]        Save the visible page as a PNG (default browser-ID.png)
 
 Every command after open takes -t, --tab ID (an ID prefix from list). Without it, ht2
-uses the tab it last opened or used, or else the only open tab.
+uses the tab it last opened or used, or else the only browser tab.
+
+Tabs work in any workspace, not only the one on screen: ht2 never switches workspaces or
+brings the app forward, and a tab that has not been shown yet loads hidden when a command
+needs its page.
 
 ADDRESS is what you would type in the address bar: an address, a domain, localhost:PORT,
 or words to search for. Only http and https pages open.
@@ -571,15 +576,17 @@ fn browser(rest: &[String], cwd: &Path) -> Result<i32, String> {
                 println!("No browser tabs are open.");
             }
             for page in tabs {
+                let workspace = page["workspace"].as_str().unwrap_or_default();
                 println!(
-                    "{}{}  {}  {}",
+                    "{}{}  {}  {}{}",
                     short(page["tab"].as_str().unwrap_or_default()),
                     if page["current"] == true { "*" } else { " " },
                     page["title"]
                         .as_str()
                         .filter(|t| !t.is_empty())
-                        .unwrap_or("(untitled)"),
+                        .unwrap_or(if page["loaded"] == true { "(untitled)" } else { "(not loaded)" }),
                     page["url"].as_str().unwrap_or_default(),
+                    if workspace.is_empty() { String::new() } else { format!("  [{workspace}]") },
                 );
             }
         }

@@ -15,7 +15,7 @@ import {
   type ActionResult,
   type AppActionBatch,
 } from "../../lib/appActions";
-import { handleLinks } from "../../lib/browser";
+import { handleLinks, loadInBackground } from "../../lib/browser";
 import { HEFF_ID, heffApplied, requestHeffClear } from "../../lib/heff";
 import { resetDemo, type DemoExample } from "../../lib/demo";
 import { errorText } from "../../lib/format";
@@ -466,6 +466,19 @@ export function App() {
     where: { terminal?: string | null; folder: string; tab?: string | null },
   ) {
     const item = where.tab ? { ...browserTab(url), id: where.tab } : browserTab(url);
+    if (where.tab) {
+      // `ht2 browser open` works in the background: the tab opens in its folder's
+      // workspace and loads there, without switching the screen to it.
+      loadInBackground(item.id);
+      const target = workspaceFor(workspaces, where.folder);
+      if (target) {
+        spaces.setLayout(target.id, (layout) => addTab(layout, item));
+      } else {
+        const added = spaces.create(where.folder, !workspace);
+        spaces.setLayout(added.id, leaf(item));
+      }
+      return;
+    }
     const tabId = where.terminal ? terminalTabs.tabOf(where.terminal) : undefined;
     const holder = tabId && workspaces.find((space) => findTab(space.layout, tabId));
     if (tabId && holder) {
@@ -496,6 +509,10 @@ export function App() {
   function handleCliRequest(request: CliRequest) {
     if (request.command === "showBrowser") {
       openBrowser(request.url, request);
+      return;
+    }
+    if (request.command === "loadBrowser") {
+      loadInBackground(request.tab);
       return;
     }
     // Reload first: the thread is newer than this list.

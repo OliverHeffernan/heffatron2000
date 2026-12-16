@@ -541,6 +541,34 @@ fn resolve(
 
 /// Text to type into a terminal: control characters, including newlines, are removed so
 /// the user is the one who presses Enter and nothing runs without them.
+/// A browser tab in the window's layout report, in whichever workspace holds it.
+#[derive(Debug, PartialEq)]
+pub struct LayoutBrowserTab {
+    pub id: String,
+    pub url: String,
+    pub workspace: String,
+}
+
+/// Every browser tab in `layout`, the window's last layout report, workspace by workspace.
+pub fn browser_tabs(layout: &Value) -> Vec<LayoutBrowserTab> {
+    let list = |value: &Value, key: &str| value[key].as_array().cloned().unwrap_or_default();
+    let mut tabs = Vec::new();
+    for workspace in list(layout, "workspaces") {
+        for pane in list(&workspace, "panes") {
+            for tab in list(&pane, "tabs") {
+                if let (Some("browser"), Some(id)) = (tab["kind"].as_str(), tab["id"].as_str()) {
+                    tabs.push(LayoutBrowserTab {
+                        id: id.to_owned(),
+                        url: tab["url"].as_str().unwrap_or_default().to_owned(),
+                        workspace: workspace["name"].as_str().unwrap_or_default().to_owned(),
+                    });
+                }
+            }
+        }
+    }
+    tabs
+}
+
 pub fn typed(text: &str) -> Result<String, String> {
     let clean: String = text.chars().filter(|c| !c.is_control()).collect();
     if clean.trim().is_empty() || clean.chars().count() > TYPED_LIMIT {
