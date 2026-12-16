@@ -26,7 +26,7 @@ fn a_chat_starts_in_the_current_checkout_and_saves_diffs_against_the_empty_tree(
     let service = Service::open(temp.path().join("state"), |_| {}).unwrap();
 
     let task = service
-        .create_in_folder(&repo, "Chat in repo", None, None, None, false)
+        .create_in_folder(&repo, "Chat in repo", None, None, None, false, None)
         .unwrap();
     assert_eq!(task.branch, "main");
     assert_eq!(
@@ -87,7 +87,7 @@ fn the_chat_keeps_working_after_the_first_commit() {
     unborn_repository(&repo);
     let service = Service::open(temp.path().join("state"), |_| {}).unwrap();
     let task = service
-        .create_in_folder(&repo, "Chat in repo", None, None, None, false)
+        .create_in_folder(&repo, "Chat in repo", None, None, None, false, None)
         .unwrap();
     service.capture_diff(&task.id).unwrap();
 
@@ -111,7 +111,7 @@ fn the_chat_keeps_working_after_the_first_commit() {
     // A second chat in the same checkout now bases itself on the new commit.
     let head = git::text(&repo, &["rev-parse", "HEAD"]).unwrap();
     let second = service
-        .create_in_folder(&repo, "Second chat", None, None, None, false)
+        .create_in_folder(&repo, "Second chat", None, None, None, false, None)
         .unwrap();
     assert_eq!(second.base_commit, head);
 }
@@ -124,15 +124,23 @@ fn worktree_and_branch_options_ask_for_a_first_commit() {
     let service = Service::open(temp.path().join("state"), |_| {}).unwrap();
 
     let new_worktree = service
-        .create_in_folder(&repo, "Chat", None, None, None, true)
+        .create_in_folder(&repo, "Chat", None, None, None, true, None)
         .unwrap_err();
     assert_eq!(new_worktree, git::NO_COMMITS);
     let same_branch = service
-        .create_in_folder(&repo, "Chat", None, None, Some("main".into()), false)
+        .create_in_folder(&repo, "Chat", None, None, Some("main".into()), false, None)
         .unwrap_err();
     assert_eq!(same_branch, git::NO_COMMITS);
     let other_branch = service
-        .create_in_folder(&repo, "Chat", None, None, Some("feature".into()), false)
+        .create_in_folder(
+            &repo,
+            "Chat",
+            None,
+            None,
+            Some("feature".into()),
+            false,
+            None,
+        )
         .unwrap_err();
     assert_eq!(other_branch, git::NO_COMMITS);
 

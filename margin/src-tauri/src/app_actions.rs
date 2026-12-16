@@ -149,6 +149,12 @@ pub enum AppAction {
         /// In a Git checkout, give the thread its own worktree and branch.
         #[serde(default, skip_serializing_if = "is_false")]
         worktree: bool,
+        /// The new worktree's branch name, such as one for a pull request.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        /// The local or remote-tracking branch the new worktree starts from.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
         #[serde(default, rename = "as")]
         label: Option<String>,
     },
@@ -325,7 +331,9 @@ fn check_with(
         let result = (|| {
             if let Some(label) = &label {
                 if !valid_label(label) {
-                    return Err(format!("\"{label}\" is not a valid label: use 1 to 32 lowercase letters, digits, - or _."));
+                    return Err(format!(
+                        "\"{label}\" is not a valid label: use 1 to 32 letters, digits, - or _."
+                    ));
                 }
                 if labels.contains(label) {
                     return Err(format!("the label \"{label}\" is used twice."));
@@ -399,7 +407,7 @@ fn valid_label(label: &str) -> bool {
     (1..=32).contains(&label.len())
         && label
             .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 fn check_reference(reference: &str, labels: &HashSet<String>) -> Result<(), String> {
@@ -429,13 +437,27 @@ fn resolve(
             open,
             focus,
             label,
-        } => AppAction::NewWorkspace {
-            folder: Some(folder_in(root, folder.as_deref())?),
-            name: name.map(|name| check_name(&name)).transpose()?,
-            open: open.map(resolve_open).transpose()?,
-            focus,
-            label,
-        },
+        } => {
+            let open = open.map(resolve_open).transpose()?;
+            // A workspace for a chat is in that chat's folder unless it names another. A
+            // thread made earlier in the block gets its folder once it exists.
+            let folder = match (folder, &open) {
+                (Some(folder), _) => Some(folder_in(root, Some(&folder))?),
+                (None, Some(Open::Chat(id))) if id.starts_with('@') => None,
+                (None, Some(Open::Chat(id))) => match tasks.iter().find(|task| &task.id == id) {
+                    Some(task) => Some(thread_folder(task)),
+                    None => Some(folder_in(root, None)?),
+                },
+                (None, _) => Some(folder_in(root, None)?),
+            };
+            AppAction::NewWorkspace {
+                folder,
+                name: name.map(|name| check_name(&name)).transpose()?,
+                open,
+                focus,
+                label,
+            }
+        }
         AppAction::RenameWorkspace { workspace, name } => AppAction::RenameWorkspace {
             workspace,
             name: check_name(&name)?,
@@ -497,6 +519,8 @@ fn resolve(
             model,
             folder,
             worktree,
+            branch,
+            base,
             label,
         } => {
             let title = title.map(|title| title.trim().to_string());
@@ -512,11 +536,11 @@ fn resolve(
             }
             let blank =
                 |value: &Option<String>| value.as_ref().is_some_and(|v| v.trim().is_empty());
-            if blank(&agent) || blank(&model) {
-                return Err("leave agent or model out rather than blank.".into());
+            if blank(&agent) || blank(&model) || blank(&branch) || blank(&base) {
+                return Err("leave agent, model, branch or base out rather than blank.".into());
             }
-            if worktree && folder.is_none() {
-                return Err("worktree needs a folder in a Git repository.".into());
+            if (worktree || branch.is_some() || base.is_some()) && folder.is_none() {
+                return Err("worktree, branch and base need a folder in a Git repository.".into());
             }
             AppAction::NewThread {
                 title,
@@ -527,6 +551,8 @@ fn resolve(
                     .map(|folder| folder_in(root, Some(&folder)))
                     .transpose()?,
                 worktree,
+                branch,
+                base,
                 label,
             }
         }
@@ -601,6 +627,12 @@ fn folder_in(root: &Path, folder: Option<&str>) -> Result<String, String> {
         .filter(|full| full.is_dir())
         .ok_or_else(|| format!("{} is not a folder.", path.display()))?;
     Ok(plain(full))
+}
+
+/// The folder a thread works in, in the plain form people and agents read, without
+/// the `\\?\` prefix Windows paths are saved with.
+pub fn thread_folder(task: &Task) -> String {
+    plain(PathBuf::from(&task.worktree_path))
 }
 
 fn plain(path: PathBuf) -> String {

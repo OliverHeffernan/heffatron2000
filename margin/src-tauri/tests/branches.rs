@@ -13,6 +13,7 @@ fn options(reference: &str, checkout_mode: CheckoutMode) -> Option<CreateTaskOpt
     Some(CreateTaskOptions {
         branch_ref: reference.into(),
         checkout_mode,
+        new_branch: None,
     })
 }
 

@@ -107,6 +107,7 @@ fn thread_details_count_changes_and_commits_against_the_upstream() {
             Some(margin_core::model::CreateTaskOptions {
                 branch_ref: "refs/heads/main".into(),
                 checkout_mode: margin_core::model::CheckoutMode::Reuse,
+                new_branch: None,
             }),
             None,
         )

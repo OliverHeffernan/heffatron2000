@@ -616,6 +616,52 @@ async fn heff_makes_real_threads_places_them_and_gives_them_their_task() {
 }
 
 #[tokio::test]
+async fn heff_makes_a_pull_request_workspace_on_a_named_branch_in_one_block() {
+    let root = tempfile::tempdir().unwrap();
+    let (service, sent) = service(root.path());
+    let repo = root.path().join("project");
+    fs::create_dir(&repo).unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.name", "Test"],
+        &["config", "user.email", "test@example.invalid"],
+        &["commit", "-q", "--allow-empty", "-m", "base"],
+    ] {
+        margin_core::git::output(&repo, args).unwrap();
+    }
+    let heff = heff_acts(
+        &service,
+        json!([
+            {"action": "new_thread", "title": "Fix", "folder": repo, "branch": "oh/fix", "base": "main", "as": "Fix"},
+            {"action": "new_workspace", "name": "Fix", "open": {"chat": "@Fix"}},
+            {"action": "new_thread", "title": "Bad", "folder": repo, "branch": "no..dots"},
+        ]),
+    )
+    .await;
+    let threads = service.state().unwrap().tasks;
+    let fix = threads.iter().find(|t| t.title == "Fix").unwrap();
+    // Its own worktree, on the branch asked for rather than a generated one.
+    assert_eq!(fix.branch, "oh/fix");
+    assert_ne!(
+        Path::new(&fix.worktree_path),
+        fs::canonicalize(&repo).unwrap()
+    );
+    assert_eq!(
+        margin_core::git::head_branch(Path::new(&fix.worktree_path)).as_deref(),
+        Some("refs/heads/oh/fix")
+    );
+    assert!(notes(&heff).contains("\"no..dots\" is not a valid branch name"));
+    assert!(!threads.iter().any(|t| t.title == "Bad"));
+    // The workspace opens in the new thread's worktree, not Heff's home folder.
+    let batch = batches(&sent).pop().unwrap();
+    let workspace = &batch["actions"][0];
+    assert_eq!(workspace["action"], "new_workspace");
+    assert_eq!(workspace["open"], json!({"chat": fix.id}));
+    assert_eq!(workspace["folder"], json!(fix.worktree_path));
+    service.shutdown().await;
+}
+
+#[tokio::test]
 async fn clearing_heff_forgets_its_conversation_session_and_terminals() {
     let root = tempfile::tempdir().unwrap();
     let (service, sent) = service(root.path());

@@ -453,6 +453,7 @@ fn chat(
         agent.as_deref(),
         branch,
         new_worktree,
+        None,
     )?;
     if !prompt.trim().is_empty() {
         service.start(&task.id, Action::Code(prompt.trim().into(), Vec::new()))?;

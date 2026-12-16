@@ -50,6 +50,9 @@ struct HeffThread {
     model: Option<String>,
     folder: Option<String>,
     worktree: bool,
+    /// The new worktree's branch, and the branch it starts from.
+    branch: Option<String>,
+    base: Option<String>,
 }
 
 pub struct Service {
@@ -742,6 +745,7 @@ impl Service {
     /// A chat for `folder`, as `ht2` starts from a terminal. In a Git checkout on a branch
     /// it works in that checkout; with `new_worktree` (or on a detached HEAD) it gets its
     /// own worktree. Outside Git it works directly in the folder.
+    #[allow(clippy::too_many_arguments)]
     pub fn create_in_folder(
         &self,
         folder: &Path,
@@ -750,13 +754,14 @@ impl Service {
         harness: Option<&str>,
         branch: Option<String>,
         new_worktree: bool,
+        new_branch: Option<String>,
     ) -> Result<Task, String> {
         let folder = fs::canonicalize(folder).map_err(|e| e.to_string())?;
         if !folder.is_dir() {
             return Err(format!("{} is not a folder.", folder.display()));
         }
         let Ok(root) = git::project_root(&folder) else {
-            if branch.is_some() || new_worktree {
+            if branch.is_some() || new_worktree || new_branch.is_some() {
                 return Err(format!(
                     "{} is not inside a Git repository, so it has no branches or worktrees.",
                     folder.display()
@@ -779,15 +784,17 @@ impl Service {
                 Some(CreateTaskOptions {
                     branch_ref: branch.r#ref,
                     checkout_mode: CheckoutMode::New,
+                    new_branch,
                 })
             }
             None => current.map(|branch_ref| CreateTaskOptions {
                 branch_ref,
-                checkout_mode: if new_worktree {
+                checkout_mode: if new_worktree || new_branch.is_some() {
                     CheckoutMode::New
                 } else {
                     CheckoutMode::Reuse
                 },
+                new_branch,
             }),
         };
         self.create(
@@ -839,6 +846,9 @@ impl Service {
         let reuse = options
             .as_ref()
             .is_some_and(|options| matches!(options.checkout_mode, CheckoutMode::Reuse));
+        if reuse && options.as_ref().is_some_and(|o| o.new_branch.is_some()) {
+            return Err("A new branch name needs a new worktree, not a reused checkout.".into());
+        }
         let (worktree, branch, base_commit, notice) = if let (true, Some(folder)) =
             (project_free, &folder)
         {
@@ -859,7 +869,14 @@ impl Service {
             let commit = git::resolve_base(&worktree, "HEAD")?;
             (worktree, branch, commit, "This thread reuses an existing Git checkout on the selected branch. Existing staged, unstaged and untracked files are retained; nothing was switched, reset or cleaned. Other threads sharing this checkout can run at the same time and see each other's edits. No dependencies or setup scripts were run.")
         } else {
-            let branch = format!("margin/task-{}", &id[..8]);
+            let branch = match options.as_ref().and_then(|o| o.new_branch.clone()) {
+                Some(name) => {
+                    git::text(&root, &["check-ref-format", "--branch", &name])
+                        .map_err(|_| format!("\"{name}\" is not a valid branch name."))?;
+                    name
+                }
+                None => format!("margin/task-{}", &id[..8]),
+            };
             let worktree = self.data_dir.join("worktrees").join(&id);
             let (_, commit) = git::create_worktree_from(
                 repo_path,
@@ -868,7 +885,7 @@ impl Service {
                 &self.data_dir.join("disabled-hooks"),
                 options.as_ref().map(|options| options.branch_ref.as_str()),
             )?;
-            (worktree, branch, commit, "This thread has its own isolated Git worktree and generated branch, based on the selected branch (or the project's current commit when no branch was selected). Uncommitted edits from the original checkout are not copied. No dependencies or setup scripts were run.")
+            (worktree, branch, commit, "This thread has its own isolated Git worktree and new branch, based on the selected branch (or the project's current commit when no branch was selected). Uncommitted edits from the original checkout are not copied. No dependencies or setup scripts were run.")
         };
         let (worktree, checkout_identity) = if project_free {
             (
@@ -1307,7 +1324,7 @@ impl Service {
         let (checked, mut rejected) = crate::app_actions::check(actions, task, &tasks);
         // Heff's new threads are made here, before the window opens any of them.
         let mut made: Vec<ActionResult> = Vec::new();
-        let mut threads: HashMap<String, String> = HashMap::new();
+        let mut threads: HashMap<String, Task> = HashMap::new();
         let mut unopened: Vec<String> = Vec::new();
         let mut accepted: Vec<Numbered> = Vec::new();
         for Numbered { index, mut action } in checked {
@@ -1318,6 +1335,8 @@ impl Service {
                 model,
                 folder,
                 worktree,
+                branch,
+                base,
                 label,
             } = action
             {
@@ -1328,6 +1347,8 @@ impl Service {
                     model,
                     folder,
                     worktree,
+                    branch,
+                    base,
                 };
                 match self.heff_thread(task, request) {
                     Ok(thread) => {
@@ -1341,12 +1362,15 @@ impl Service {
                             ok: true,
                             summary: format!(
                                 "Made thread {} \"{}\" on {} with {model} in {}{named}.",
-                                thread.id, thread.title, thread.harness, thread.worktree_path
+                                thread.id,
+                                thread.title,
+                                thread.harness,
+                                crate::app_actions::thread_folder(&thread)
                             ),
                             terminal: None,
                         });
                         if let Some(label) = label {
-                            threads.insert(label, thread.id.clone());
+                            threads.insert(label, thread.clone());
                         }
                         unopened.push(thread.id);
                     }
@@ -1354,10 +1378,14 @@ impl Service {
                 }
                 continue;
             }
+            let mut made_here = None;
             if let Some(Open::Chat(id)) = action.open_mut() {
                 if let Some(label) = id.strip_prefix('@') {
                     match threads.get(label) {
-                        Some(thread) => *id = thread.clone(),
+                        Some(thread) => {
+                            *id = thread.id.clone();
+                            made_here = Some(thread);
+                        }
                         None => {
                             rejected.push((index, format!("thread @{label} was not made.")));
                             continue;
@@ -1365,6 +1393,10 @@ impl Service {
                     }
                 }
                 unopened.retain(|thread| thread != id);
+            }
+            if let (AppAction::NewWorkspace { folder, .. }, Some(thread)) = (&mut action, made_here)
+            {
+                folder.get_or_insert_with(|| crate::app_actions::thread_folder(thread));
             }
             accepted.push(Numbered { index, action });
         }
@@ -1465,8 +1497,9 @@ impl Service {
                 &title,
                 model,
                 Some(&agent),
-                None,
+                request.base,
                 request.worktree,
+                request.branch,
             )?,
             None => self.create("", &title, model, None, Some(&agent), None, None, None)?,
         };
@@ -1653,6 +1686,7 @@ impl Service {
                 } else {
                     CheckoutMode::Reuse
                 },
+                new_branch: None,
             });
             let folder = (parent.repo_path.is_empty() && !request.worktree)
                 .then(|| PathBuf::from(&parent.worktree_path));

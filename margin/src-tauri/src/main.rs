@@ -191,6 +191,7 @@ fn new_chat(
             harness.as_deref(),
             None,
             false,
+            None,
         )
         .map(Task::without_history)
 }

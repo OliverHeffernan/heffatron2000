@@ -84,7 +84,8 @@ interface Place {
 /** Applies a batch to a copy of the workspaces, in order. An action that fails is
  *  reported and skipped. `focusedPane` is the pane with keyboard focus, if any. A
  *  `trusted` batch is the user's own, from a palette command: it may close any tab or
- *  workspace, and what it opens is not marked as a thread's. */
+ *  workspace, and what it opens is not marked as a thread's. Heff acts for the user, so
+ *  it may close any tab or workspace too. */
 export function applyAppActions(
   batch: AppActionBatch,
   start: Workspaces,
@@ -100,7 +101,10 @@ export function applyAppActions(
   const touched = new Set<string>();
   /** The terminal tab the current action opened, if any. */
   let openedTerminal: string | undefined;
+  /** Where the current action moved an open chat from, for its result. */
+  let moved = "";
   const owner = batch.taskId;
+  const closesAnything = trusted || owner === HEFF_ID;
 
   const space = (id: string) => workspaces.find((item) => item.id === id);
   const setLayout = (id: string, layout: Layout) => {
@@ -168,7 +172,8 @@ export function applyAppActions(
     if (!item || !found) throw new Error(`${reference ?? "here"} has no tab`);
     return { item, pane: found.pane, tab: found.item };
   }
-  function tabFor(open: Open | null | undefined, fallback?: string): WidgetTab {
+  /** The tab an action opens. `target` is the pane it goes in, if it is known. */
+  function tabFor(open: Open | null | undefined, fallback?: string, target?: string): WidgetTab {
     const opened = (tab: WidgetTab): WidgetTab => (trusted ? tab : { ...tab, openedBy: owner });
     const shell = (cwd?: string) => {
       const tab = opened(terminalTab(cwd));
@@ -188,11 +193,24 @@ export function applyAppActions(
       }
       return opened(trusted ? { ...terminalTab(), file } : { ...terminalTab(), file, taskId: owner });
     }
+    // A chat shows in one tab at a time, so opening it again moves its tab here.
     for (const item of workspaces) {
-      const tab = panesOf(item.layout)
-        .flatMap((pane) => pane.tabs)
-        .find((tab) => tab.widget === "chat" && tab.taskId === open.chat);
-      if (tab) throw new Error(`that chat is already open in tab ${tab.id}; use focus to show it`);
+      for (const pane of panesOf(item.layout)) {
+        const tab = pane.tabs.find((tab) => tab.widget === "chat" && tab.taskId === open.chat);
+        if (!tab) continue;
+        if (pane.id === target)
+          throw new Error(`that chat is already open in tab ${tab.id} of this pane; use focus to show it`);
+        const layout = closeWidget(item.layout, pane.id, tab.id);
+        if (layout) setLayout(item.id, layout);
+        else {
+          // Its workspace had nothing else, so it goes, as with move_tab.
+          const index = workspaces.indexOf(item);
+          workspaces = workspaces.filter((space) => space.id !== item.id);
+          if (active === item.id) active = workspaces[Math.min(index, workspaces.length - 1)]?.id ?? "";
+        }
+        moved = ` Moved the chat there from pane ${pane.id}.`;
+        return tab;
+      }
     }
     return opened(chatTab(open.chat));
   }
@@ -211,7 +229,7 @@ export function applyAppActions(
   };
   /** A tab may be closed only by the thread that opened it, and never that thread's chat. */
   function closable(tab: WidgetTab) {
-    if (trusted) return;
+    if (closesAnything) return;
     if (tab.widget === "chat" && tab.taskId === owner) throw new Error("a thread cannot close its own chat");
     if (tab.openedBy !== owner) throw new Error("only tabs this thread's app actions opened can be closed");
   }
@@ -249,7 +267,7 @@ export function applyAppActions(
       }
       case "close_workspace": {
         const item = workspaceAt(action.workspace);
-        if (!trusted && item.openedBy !== owner)
+        if (!closesAnything && item.openedBy !== owner)
           throw new Error("only workspaces this thread's app actions made can be closed");
         if (here()?.workspace === item.id) throw new Error("it holds this thread's chat");
         const index = workspaces.indexOf(item);
@@ -264,8 +282,10 @@ export function applyAppActions(
               return { item, pane: shownPane(item) };
             })()
           : paneAt(action.pane);
-        const tab = tabFor(action.open);
-        const layout = addTab(item.layout, tab, pane?.id);
+        const tab = tabFor(action.open, undefined, pane?.id);
+        const target = space(item.id);
+        if (!target) throw new Error("its workspace was closed to move the chat out of it");
+        const layout = addTab(target.layout, tab, pane?.id);
         setLayout(item.id, layout);
         const holder = findTab(layout, tab.id)!.pane;
         if (action.as) labels.set(action.as, { workspace: item.id, pane: holder.id, tab: tab.id });
@@ -287,8 +307,10 @@ export function applyAppActions(
           : paneAt(action.pane);
         const source = findTab(item.layout, pane.activeTab ?? "")?.item;
         const fallback = source?.widget === "terminal" && !source.file ? source.cwd : undefined;
-        const tab = tabFor(action.open, fallback ?? item.folder);
-        setLayout(item.id, splitPane(item.layout, pane.id, action.edge, paneId, tab));
+        const tab = tabFor(action.open, fallback ?? item.folder, pane.id);
+        const target = space(item.id);
+        if (!target) throw new Error("its workspace was closed to move the chat out of it");
+        setLayout(item.id, splitPane(target.layout, pane.id, action.edge, paneId, tab));
         if (action.as) labels.set(action.as, { workspace: item.id, pane: paneId, tab: tab.id });
         if (action.focus) focusOn(item.id, tab.id);
         return `Split pane ${pane.id}: new pane ${paneId} on its ${action.edge} with ${describe(tab)} tab ${tab.id}${label(action)}.`;
@@ -349,7 +371,7 @@ export function applyAppActions(
         const layout = closeWidget(item.layout, pane.id, tab.id);
         if (!layout) {
           // Closing the last tab closes its workspace, which only its maker may do.
-          if (!trusted && item.openedBy !== owner)
+          if (!closesAnything && item.openedBy !== owner)
             throw new Error("it is the last tab of a workspace this thread did not make");
           workspaces = workspaces.filter((space) => space.id !== item.id);
           if (active === item.id) active = workspaces[0]?.id ?? "";
@@ -373,6 +395,7 @@ export function applyAppActions(
   for (const action of batch.actions) {
     try {
       openedTerminal = undefined;
+      moved = "";
       const summary = run(action);
       if (action.action === "type") {
         typing.push({
@@ -386,7 +409,7 @@ export function applyAppActions(
         results.push({
           index: action.index,
           ok: true,
-          summary,
+          summary: summary + moved,
           ...(openedTerminal ? { terminal: openedTerminal } : {}),
         });
         if (action.as) {

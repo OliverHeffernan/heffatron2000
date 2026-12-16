@@ -121,6 +121,7 @@ async fn project_free_threads_keep_private_files_and_resume_chat_without_saved_d
             Some(CreateTaskOptions {
                 branch_ref: "refs/heads/main".into(),
                 checkout_mode: CheckoutMode::New,
+                new_branch: None,
             }),
             None
         )
@@ -505,6 +506,7 @@ async fn threads_sharing_a_checkout_through_project_aliases_run_at_the_same_time
         Some(CreateTaskOptions {
             branch_ref: reference.clone(),
             checkout_mode: CheckoutMode::Reuse,
+            new_branch: None,
         })
     };
     let peer = root.join("codex fixture.py");
@@ -719,6 +721,7 @@ async fn archiving_is_reversible_durable_and_preserves_history_without_starting_
             Some(CreateTaskOptions {
                 branch_ref: reference,
                 checkout_mode: CheckoutMode::Reuse,
+                new_branch: None,
             }),
             None,
         )
