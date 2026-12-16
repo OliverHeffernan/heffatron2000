@@ -218,11 +218,15 @@ fn reuse_retains_dirty_main_and_linked_checkouts_and_persists_identity() {
             Path::new(&task.worktree_path)
         );
     }
-    // Changing branches invalidates old task access and the old branch's reuse choice.
+    // Switching the checkout to another branch keeps the thread in it, as agents do for
+    // a pull request, but removes the old branch's reuse choice.
     run(&linked, &["switch", "-c", "moved"]);
-    assert!(service.task_worktree(&tasks[1].id).is_err());
-    assert!(service.refresh(&tasks[1].id).is_err());
-    assert!(service.capture_diff(&tasks[1].id).is_err());
+    assert_eq!(
+        service.task_worktree(&tasks[1].id).unwrap(),
+        Path::new(&tasks[1].worktree_path)
+    );
+    assert!(service.refresh(&tasks[1].id).is_ok());
+    assert!(service.capture_diff(&tasks[1].id).is_ok());
     assert!(service
         .list_project_branches(repo.to_str().unwrap())
         .unwrap()

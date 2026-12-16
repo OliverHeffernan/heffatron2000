@@ -551,29 +551,19 @@ async fn threads_sharing_a_checkout_through_project_aliases_run_at_the_same_time
     service.capture_diff(&third.id).unwrap();
     service.interrupt(&first.id).await.unwrap();
     wait_for(&service, &first.id, |t| t.status == "interrupted").await;
+    // The checkout switched branch while the second thread waited; it is still the same
+    // checkout, so the approval goes through and the thread follows the new branch.
     git::output(&repo, &["switch", "-c", "externally-switched"]).unwrap();
-    assert!(service
-        .approve(&second.id, &awaiting.approvals[0].id, "accept")
-        .await
-        .is_err());
-    assert_eq!(
-        service.task(&second.id).unwrap().approvals[0].id,
-        awaiting.approvals[0].id
-    );
-    // Decline must still work when the checkout was changed outside Margin.
     service
-        .approve(&second.id, &awaiting.approvals[0].id, "decline")
+        .approve(&second.id, &awaiting.approvals[0].id, "accept")
         .await
         .unwrap();
     let finished = wait_for(&service, &second.id, |t| {
         t.status == "idle" || t.status == "error"
     })
     .await;
-    assert_eq!(
-        finished.status, "error",
-        "Do not capture a diff from the wrong branch"
-    );
-    assert!(finished.snapshots.is_empty());
+    assert_eq!(finished.status, "idle", "{:?}", finished.error);
+    assert_eq!(finished.branch, "externally-switched");
     service.shutdown().await;
 }
 
@@ -867,6 +857,64 @@ async fn codex_mcp_tool_calls_ask_for_approval_instead_of_being_refused() {
             .iter()
             .any(|m| m.text.contains("was refused")));
     }
+    service.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_thread_follows_its_agent_to_a_new_branch_and_mcp_failures_show_once() {
+    let fixture = tempfile::tempdir().unwrap();
+    let repo = fixture.path().join("project");
+    repository(&repo);
+    let peer = fixture.path().join("codex fixture.py");
+    fs::write(&peer, include_str!("fixtures/codex.py")).unwrap();
+    fs::set_permissions(&peer, fs::Permissions::from_mode(0o755)).unwrap();
+    let dir = fixture.path().join("config");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("init.lua"),
+        format!(
+            "heffatron.executables.codex = [[{}]]\nheffatron.auto_approve = true",
+            peer.display()
+        ),
+    )
+    .unwrap();
+    let service = Service::open(fixture.path().join("state"), |_| {}).unwrap();
+    service.apply_config(&config::load(&dir).unwrap());
+    let task = service
+        .create_task(repo.to_str().unwrap(), "Pull request", None)
+        .unwrap();
+    let turn = |prompt: &str| {
+        service
+            .start(&task.id, Action::Code(prompt.into(), vec![]))
+            .unwrap();
+        wait_for(&service, &task.id, |t| {
+            t.status == "idle" || t.status == "error"
+        })
+    };
+    // The agent switches branch, then asks to run a command, which auto-approval checks
+    // against the thread's checkout halfway through the turn.
+    let switched = turn("MCP_DOWN SWITCH_BRANCH oh/pull-request").await;
+    assert_eq!(switched.status, "idle", "{:?}", switched.error);
+    assert_eq!(switched.branch, "oh/pull-request");
+    assert_eq!(switched.evidence[0].output, "1 check passed\n");
+    assert!(switched
+        .messages
+        .iter()
+        .any(|m| m.role == "system" && m.text.contains("now works on oh/pull-request")));
+    let next = turn("MCP_DOWN Again").await;
+    assert_eq!(next.status, "idle", "{:?}", next.error);
+    let failures = next
+        .messages
+        .iter()
+        .filter(|m| m.text.contains("could not start MCP server elastic_cloud"))
+        .count();
+    assert_eq!(failures, 1);
+    // A checkout replaced by another repository is still refused.
+    let worktree = Path::new(&next.worktree_path).to_path_buf();
+    fs::rename(&worktree, fixture.path().join("moved")).unwrap();
+    repository(&worktree);
+    git::output(&worktree, &["switch", "-qc", "oh/pull-request"]).unwrap();
+    assert!(service.task_worktree(&task.id).is_err());
     service.shutdown().await;
 }
 

@@ -625,7 +625,7 @@ impl CodexSession {
             "warning" | "guardianWarning" => Some(notice(&p["message"], &Value::Null)),
             "configWarning" | "deprecationNotice" => Some(notice(&p["summary"], &p["details"])),
             "mcpServer/startupStatus/updated" if p["status"] == "failed" => {
-                Some(Event::Notice(format!(
+                Some(Event::NoticeOnce(format!(
                     "Codex could not start MCP server {}: {}",
                     display(&p["name"]),
                     p["error"].as_str().unwrap_or("unknown error")

@@ -33,6 +33,8 @@ fn final_messages_ending_in_a_question_ask_the_user() {
         "Fixed it. Anything else?",
         "Fixed. Any questions?",
         "I can also add tests if you want?",
+        "Kia ora, Oliver! What are we working on today?",
+        "Hi! How can I help?",
     ] {
         assert!(!asks_question(text), "should not ask: {text:?}");
     }

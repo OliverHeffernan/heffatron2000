@@ -84,6 +84,9 @@ pub enum Event {
     /// Something the user should know that does not end the turn, such as a warning
     /// or an error the CLI is retrying.
     Notice(String),
+    /// A notice the thread needs only once, such as a failure the CLI reports each time
+    /// it starts, every turn: it is not added again while the thread already shows it.
+    NoticeOnce(String),
     /// The agent called the harness's ask-the-user tool, which the app answers by
     /// telling it to ask in its final message; the turn then ends waiting on the user.
     AskedUser,

@@ -109,6 +109,12 @@ def run(params, turn, cancelled):
     elif coding and sender(prompt):
         answer = "Noted: " + prompt.splitlines()[-1]
     elif coding:
+        if "MCP_DOWN" in prompt:
+            # Codex reports a broken MCP server each time it starts one, so every turn.
+            send({"method": "mcpServer/startupStatus/updated", "params": {"name": "elastic_cloud", "status": "failed", "error": "not logged in"}})
+        if "SWITCH_BRANCH " in prompt:
+            # As agents do for a pull request: a new branch in the thread's own checkout.
+            subprocess.run(["git", "switch", "-qc", prompt.split("SWITCH_BRANCH ", 1)[1].split()[0]], check=True)
         if "WAIT_FOR_INTERRUPT" in prompt:
             cancelled.wait(15)
         else:

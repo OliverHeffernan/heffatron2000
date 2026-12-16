@@ -184,13 +184,18 @@ pub fn asks_question(text: &str) -> bool {
         .map_or(body, |end| &body[end + 1..])
         .trim()
         .to_lowercase();
-    const OFFERS: [&str; 6] = [
+    const OFFERS: [&str; 10] = [
         "let me know",
         "anything else",
         "any other questions",
         "any questions",
         "if you want",
         "if you'd like",
+        // Greetings, which wait for a task rather than an answer.
+        "how can i help",
+        "what can i help",
+        "what can i do for you",
+        "what are we working on",
     ];
     !OFFERS.iter().any(|offer| sentence.contains(offer))
 }

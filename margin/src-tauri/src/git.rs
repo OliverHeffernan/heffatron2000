@@ -237,6 +237,14 @@ pub fn checkouts(repo: &Path) -> Result<Vec<(PathBuf, String)>, String> {
     Ok(checkouts)
 }
 
+/// The local branch a checkout has checked out, such as `refs/heads/main`, or None
+/// when its HEAD is detached.
+pub fn head_branch(root: &Path) -> Option<String> {
+    text(root, &["symbolic-ref", "--quiet", "HEAD"])
+        .ok()
+        .filter(|reference| reference.starts_with("refs/heads/"))
+}
+
 /// Must be a registered checkout in this repository, still on the requested local branch.
 pub fn validate_checkout(
     repo: &Path,

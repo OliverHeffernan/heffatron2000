@@ -452,15 +452,14 @@ impl Service {
         };
         Ok(task)
     }
-    /// Whether the thread made its own worktree and branch, rather than working in
-    /// an existing checkout. Only such worktrees are removed when it is archived.
+    /// Whether the thread made its own worktree, rather than working in an existing
+    /// checkout. Only such worktrees are removed when it is archived, whichever branch
+    /// its agent has switched them to.
     fn owns_worktree(&self, task: &Task) -> bool {
         let Ok(managed) = fs::canonicalize(self.data_dir.join("worktrees")) else {
             return false;
         };
-        !task.repo_path.is_empty()
-            && task.branch == format!("margin/task-{}", &task.id[..8.min(task.id.len())])
-            && Path::new(&task.worktree_path) == managed.join(&task.id)
+        !task.repo_path.is_empty() && Path::new(&task.worktree_path) == managed.join(&task.id)
     }
     /// Removes an archived thread's worktree and keeps its branch, so restoring it
     /// can check the branch out again. Uncommitted work would be lost, so it refuses.
@@ -540,11 +539,17 @@ impl Service {
             }
             return Ok(root);
         }
-        let (root, identity) = git::validate_checkout(
-            Path::new(&task.repo_path),
-            Path::new(&task.worktree_path),
-            &format!("refs/heads/{}", task.branch),
-        )?;
+        let worktree = Path::new(&task.worktree_path);
+        // An agent may switch its checkout to another branch, such as one it made for a
+        // pull request. The thread follows the checkout, which the identity check below
+        // proves is the same one; legacy threads without an identity keep their branch.
+        let reference = task
+            .checkout_identity
+            .as_ref()
+            .and_then(|_| git::head_branch(worktree))
+            .unwrap_or_else(|| format!("refs/heads/{}", task.branch));
+        let (root, identity) =
+            git::validate_checkout(Path::new(&task.repo_path), worktree, &reference)?;
         if let Some(saved) = &task.checkout_identity {
             if saved != &identity {
                 return Err(
@@ -988,6 +993,7 @@ impl Service {
             if let Some(session) = runtime.session.lock().await.take() {
                 session.close().await;
             }
+            service.follow_branch(&task_id);
             let _ = service.update(&task_id, |task| {
                 task.approvals.clear();
                 if runtime.cancelled.load(Ordering::Relaxed) {
@@ -1889,6 +1895,32 @@ impl Service {
             Err(_) => format!("thread {id}"),
         }
     }
+    /// Records the branch the thread's checkout is on now, when its agent or the user
+    /// switched it, so the thread and its archiving and restoring use that branch.
+    fn follow_branch(&self, task_id: &str) {
+        let Ok(task) = self.task(task_id) else {
+            return;
+        };
+        if task.repo_path.is_empty() || task.checkout_identity.is_none() {
+            return;
+        }
+        let Some(branch) = git::head_branch(Path::new(&task.worktree_path))
+            .and_then(|reference| reference.strip_prefix("refs/heads/").map(String::from))
+        else {
+            return;
+        };
+        if branch == task.branch || self.validated_worktree(&task).is_err() {
+            return;
+        }
+        let _ = self.update(task_id, |task| {
+            let note = format!(
+                "This thread's checkout was switched from branch {} to {branch}, so the thread now works on {branch}.",
+                task.branch
+            );
+            task.messages.push(Message::new("system", &note));
+            task.branch = branch;
+        });
+    }
     fn note(&self, task_id: &str, text: &str) {
         let _ = self.update(task_id, |task| {
             task.messages.push(Message::new("system", text))
@@ -2059,6 +2091,16 @@ impl Service {
                 }
                 Event::AskedUser => runtime.asked.store(true, Ordering::Relaxed),
                 Event::Notice(text) => self.note(task_id, &text),
+                Event::NoticeOnce(text) => {
+                    let shown = self
+                        .task(task_id)?
+                        .messages
+                        .iter()
+                        .any(|message| message.role == "system" && message.text == text);
+                    if !shown {
+                        self.note(task_id, &text);
+                    }
+                }
                 Event::Unsupported(request) => {
                     self.update(task_id, |task| task.messages.push(Message::new("system", &format!("Unsupported {name} request {request} was refused. Continue in {name} directly if this task requires it."))))?;
                 }
