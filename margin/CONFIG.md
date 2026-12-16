@@ -125,6 +125,6 @@ Defaults shown with `cmd` are `ctrl` on Windows and Linux.
 
 ## Heff
 
-Heff is a meta-agent for heffatron2000 itself. Press `cmd+;` (the `heff` action) anywhere in the app to open its floating prompt, ask it to arrange workspaces, panes and tabs, open terminals, pages or files, start threads on any agent and model, or message threads; press it again or Escape to hide it. Heff is one conversation that survives restarts and never appears as a thread or tab. When a request only needs actions, Heff acts and its window closes by itself.
+Heff is a meta-agent for heffatron2000 itself. Press `cmd+;` (the `heff` action) anywhere in the app to open its floating prompt, ask it to arrange workspaces, panes and tabs, open terminals, pages or files, start threads on any agent and model, or message threads; press it again or Escape to hide it. Heff can start a thread in its own worktree on a branch you name, such as one for a pull request, and put it in a new workspace in that worktree in one step; it can move a chat to another pane or workspace, and close any workspace or tab you ask it to. Heff is one conversation that survives restarts and never appears as a thread or tab. When a request only needs actions, Heff acts and its window closes by itself.
 
 Heff types into, and can run commands in, only the terminals it opened itself, never yours. Its own tool calls still need your approval, which arrives as a notification in the `heffatron.notifications` corner. Heff's context is cleared only after you confirm, whether you or Heff asked.

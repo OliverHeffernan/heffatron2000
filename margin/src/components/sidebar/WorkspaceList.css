@@ -128,6 +128,16 @@
 
 .task-row .task-card-status {
   font-size: calc(11px * var(--font-scale));
+  white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+}
+/* The counts and contents after the label give way first, with an ellipsis. */
+.task-row .task-card-age {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .task-card[aria-current="page"] .task-card-project,

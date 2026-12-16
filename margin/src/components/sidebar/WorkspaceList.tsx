@@ -37,19 +37,26 @@ function summary(workspace: Workspace, tasks: Task[]) {
   const browsers = tabs.filter((item) => item.widget === "browser").length;
   const threads = threadsOf(workspace, tasks);
   const busy = threads.filter(working).length;
-  const attention = threads.filter(needsYou).length;
+  const failed = threads.filter((task) => task.status === "error").length;
+  const attention = threads.filter(needsYou).length - failed;
   const parts = [
     terminals && `${terminals} terminal${terminals === 1 ? "" : "s"}`,
     chats.length && `${chats.length} chat${chats.length === 1 ? "" : "s"}`,
     browsers && `${browsers} browser${browsers === 1 ? "" : "s"}`,
   ].filter(Boolean);
-  const status = attention ? "needsApproval" : busy ? "running" : "idle";
-  const label = attention
-    ? `${attention} need${attention === 1 ? "s" : ""} you`
-    : busy
-      ? `${busy} working`
-      : parts.join(" · ") || "Empty";
-  return { status, label, detail: attention || busy ? parts.join(" · ") : "" };
+  // A failed thread shows in red, apart from ones waiting on an answer or approval.
+  const status = failed ? "error" : attention ? "needsApproval" : busy ? "running" : "idle";
+  // The most urgent count is the label; the rest follow in the detail.
+  const counts = [
+    failed && `${failed} failed`,
+    attention && `${attention} need${attention === 1 ? "s" : ""} you`,
+    busy && `${busy} working`,
+  ].filter(Boolean);
+  return {
+    status,
+    label: counts[0] || parts.join(" · ") || "Empty",
+    detail: counts.length ? [...counts.slice(1), ...parts].join(" · ") : "",
+  };
 }
 
 /** The sidebar's workspaces: idle ones as a queue, and working ones in their own section
@@ -180,7 +187,7 @@ export function WorkspaceList(props: WorkspaceListProps) {
         <WorkspaceInfo
           id={`workspace-info-${shown.id}`}
           folder={shown.folder}
-          busy={summary(shown, tasks).status === "running"}
+          busy={threadsOf(shown, tasks).some(working)}
           row={info.row}
           enter={() => window.clearTimeout(timer.current)}
           leave={() => later(null, hideDelay)}

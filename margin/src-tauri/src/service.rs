@@ -55,6 +55,9 @@ struct HeffThread {
     base: Option<String>,
 }
 
+/// How many saved diffs a thread keeps, newest last; `ht2 diff` shows the latest.
+const SNAPSHOT_LIMIT: usize = 10;
+
 pub struct Service {
     store: Mutex<Store>,
     active: Mutex<HashMap<String, Arc<Runtime>>>,
@@ -1975,6 +1978,9 @@ impl Service {
                 }
             }
             task.snapshots.push(snapshot);
+            // Each holds the whole diff, so a long thread's history grew to tens of MB.
+            let excess = task.snapshots.len().saturating_sub(SNAPSHOT_LIMIT);
+            task.snapshots.drain(..excess);
         })?;
         Ok(())
     }
