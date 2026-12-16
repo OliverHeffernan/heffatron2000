@@ -581,12 +581,19 @@ fn browser(rest: &[String], cwd: &Path) -> Result<i32, String> {
                     "{}{}  {}  {}{}",
                     short(page["tab"].as_str().unwrap_or_default()),
                     if page["current"] == true { "*" } else { " " },
-                    page["title"]
-                        .as_str()
-                        .filter(|t| !t.is_empty())
-                        .unwrap_or(if page["loaded"] == true { "(untitled)" } else { "(not loaded)" }),
+                    page["title"].as_str().filter(|t| !t.is_empty()).unwrap_or(
+                        if page["loaded"] == true {
+                            "(untitled)"
+                        } else {
+                            "(not loaded)"
+                        }
+                    ),
                     page["url"].as_str().unwrap_or_default(),
-                    if workspace.is_empty() { String::new() } else { format!("  [{workspace}]") },
+                    if workspace.is_empty() {
+                        String::new()
+                    } else {
+                        format!("  [{workspace}]")
+                    },
                 );
             }
         }
