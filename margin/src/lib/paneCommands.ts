@@ -11,6 +11,8 @@ export type PaneCommand =
   /** A new tab in the pane: `tab`, else a terminal where the pane's tab is. */
   | { kind: "add"; tab?: WidgetTab }
   | { kind: "close" }
+  /** Edit the open tab's name in its tab bar. */
+  | { kind: "rename" }
   | { kind: "equalize" };
 
 export const paneCommandEvent = "margin:pane-command";

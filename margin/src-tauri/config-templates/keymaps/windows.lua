@@ -34,6 +34,8 @@ set("split_up", "ctrl+k")
 set("split_right", "ctrl+l")
 set("previous_tab", "y")
 set("next_tab", "o")
+-- Rename the open tab; unbound by default. With a modifier it works in every mode.
+-- set("rename_tab", "alt+r")
 
 -- CHAT
 set("chat_down", "j")

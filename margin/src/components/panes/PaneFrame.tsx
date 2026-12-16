@@ -16,7 +16,11 @@ interface PaneFrameProps {
   focus: () => void;
   select: (tabId: string) => void;
   openMenu: (tabId: string, x: number, y: number) => void;
+  /** A tab's automatic name, which also picks a terminal tab's program icon. */
   label: (item: WidgetTab) => string;
+  /** The tab whose name is being edited, if any. */
+  renaming: string | null;
+  finishRename: (tabId: string, name: string | null) => void;
   status: (item: WidgetTab) => TabStatus | undefined;
   /** Tabs just opened, whose handles grow into the tab bar. */
   entering: ReadonlySet<string>;
@@ -27,6 +31,7 @@ interface PaneFrameProps {
 interface LeavingTab {
   item: WidgetTab;
   label: string;
+  program: string;
   index: number;
   width: number;
   /** It was the open tab, so it leaves as the pill it was drawn as. */
@@ -49,7 +54,8 @@ function useLeavingTabs(
     }
     shown.current = tabs.map((item, index) => ({
       item,
-      label: label(item),
+      label: item.name || label(item),
+      program: label(item),
       index,
       width: document.getElementById(`tab-${item.id}`)?.offsetWidth ?? 0,
       selected: item.id === activeTab,
@@ -73,7 +79,10 @@ export function PaneFrame(props: PaneFrameProps) {
       pane={pane}
       item={item}
       index={index}
-      label={label(item)}
+      label={item.name || label(item)}
+      program={label(item)}
+      renaming={props.renaming === item.id}
+      finishRename={(name) => props.finishRename(item.id, name)}
       status={props.status(item)}
       entering={props.entering.has(item.id)}
       enabled={enabled}
@@ -84,7 +93,7 @@ export function PaneFrame(props: PaneFrameProps) {
   ));
   // Each leaving tab shrinks where it was, so the tabs after it slide into its place.
   for (const tab of [...leaving].sort((a, b) => a.index - b.index)) {
-    const Icon = tabIcon(tab.item, tab.label);
+    const Icon = tabIcon(tab.item, tab.program);
     handles.splice(
       Math.min(tab.index, handles.length),
       0,
@@ -107,7 +116,7 @@ export function PaneFrame(props: PaneFrameProps) {
     <section
       className={className}
       style={position(region)}
-      aria-label={`${selected ? label(selected) : "Empty"} pane`}
+      aria-label={`${selected ? selected.name || label(selected) : "Empty"} pane`}
       data-pane-id={pane.id}
       onFocusCapture={focus}
       onPointerDownCapture={focus}

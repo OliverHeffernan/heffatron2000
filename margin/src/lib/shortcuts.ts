@@ -17,6 +17,7 @@ export type ShortcutName =
   | "split_right"
   | "previous_tab"
   | "next_tab"
+  | "rename_tab"
   | "prompt_send"
   | "terminal_back"
   | "command_palette"
@@ -70,6 +71,8 @@ export const defaultShortcuts: ShortcutMap = {
   split_right: "ctrl+l",
   previous_tab: "y",
   next_tab: "o",
+  // Unbound unless init.lua sets it.
+  rename_tab: "",
   prompt_send: "enter",
   terminal_back: "shift+escape",
   command_palette: `${mod}+shift+p`,

@@ -14,6 +14,7 @@ import {
   isFileReference,
   layoutRegions,
   openEditorTab,
+  renameTab,
   replacePane,
   splitPreview,
   type Layout,
@@ -62,6 +63,8 @@ export function PaneLayout(props: PaneLayoutProps) {
   const restoreFocus = useRef<FocusTarget | null>(null);
   const focusNonce = useRef(0);
   const [animating, setAnimating] = useState(false);
+  /** The tab whose name is being edited in its tab bar. */
+  const [renaming, setRenaming] = useState<string | null>(null);
   const regions = layoutRegions(layout);
   const panes = regions.filter((region): region is PaneRegion => "tabs" in region.node);
   const [focusedId, setFocusedId] = useState(panes[0]?.node.id);
@@ -118,6 +121,16 @@ export function PaneLayout(props: PaneLayoutProps) {
     restoreFocus.current = { tabId: item.id, paneId };
     setLayout((previous) => addTab(previous, item, paneId));
   }
+  function startRename(tabId: string) {
+    const pane = panes.find(({ node }) => node.tabs.some((item) => item.id === tabId))?.node;
+    if (pane) setFocusedId(pane.id);
+    setRenaming(tabId);
+  }
+  /** Ends editing a tab's name; a null name keeps the old one. */
+  function finishRename(tabId: string, name: string | null) {
+    setRenaming((current) => (current === tabId ? null : current));
+    if (name !== null) setLayout((previous) => renameTab(previous, tabId, name));
+  }
   /** A tab's native right-click menu. */
   function openMenu(paneId: string, tabId: string, x: number, y: number) {
     if (!enabled()) return;
@@ -133,6 +146,10 @@ export function PaneLayout(props: PaneLayoutProps) {
             restoreFocus.current = { paneId };
             closeTab(tabId);
           },
+        },
+        {
+          text: "Rename Tab…",
+          action: () => startRename(tabId),
         },
         {
           text: "New Browser Tab",
@@ -177,6 +194,7 @@ export function PaneLayout(props: PaneLayoutProps) {
     setLayout,
     restoreFocus,
     newTerminal,
+    rename: startRename,
   });
   useTabShortcuts({
     active,
@@ -294,6 +312,8 @@ export function PaneLayout(props: PaneLayoutProps) {
               select={(tabId) => select(node.id, tabId)}
               openMenu={(tabId, x, y) => openMenu(node.id, tabId, x, y)}
               label={label}
+              renaming={renaming}
+              finishRename={finishRename}
               status={props.status}
               entering={newTabs}
               drag={drag}

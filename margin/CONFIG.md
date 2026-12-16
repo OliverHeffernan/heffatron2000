@@ -105,6 +105,7 @@ Modes nest WORKSPACES > PANES > widget (CHAT, TERMINAL) > PROMPT. `enter` moves 
 | `move_pane_left/down/up/right` | `shift+h/j/k/l` | PANES: split the tab off in that direction, or move a lone tab into the next group |
 | `split_left/down/up/right` | `ctrl+h/j/k/l` | PANES: split the focused pane |
 | `previous_tab`, `next_tab` | `y`, `o` | PANES |
+| `rename_tab` | none | Edit the open tab's name in its tab bar; Enter saves, Escape cancels, and an empty name restores the automatic one. A binding with `ctrl`, `cmd` or `alt` works from every mode; a plain key only from PANES. The tab's right-click menu and the command palette also rename tabs |
 | `chat_down`, `chat_up` | `j`, `k` | CHAT: scroll |
 | `chat_half_down`, `chat_half_up` | `d`, `u` | CHAT: scroll half a screen |
 | `chat_top`, `chat_bottom` | `g g`, `shift+g` | CHAT: jump to the start or end |

@@ -45,7 +45,8 @@ fn starter_keymaps_bind_every_action_with_the_platform_modifier_and_spare_existi
     let dir = root.path().join("heffatron2000");
     let config = config::read(&dir).config.unwrap();
     assert_eq!(fs::read_to_string(dir.join("keymap.lua")).unwrap(), KEYMAP);
-    assert_eq!(config.keymap.len(), ACTIONS.len());
+    // Every action but rename_tab, which has no default binding.
+    assert_eq!(config.keymap.len(), ACTIONS.len() - 1);
     let close = if cfg!(target_os = "macos") {
         "cmd+w"
     } else {
@@ -57,7 +58,7 @@ fn starter_keymaps_bind_every_action_with_the_platform_modifier_and_spare_existi
         let body = fs::read_to_string(format!("config-templates/keymaps/{file}.lua")).unwrap();
         fs::write(dir.join("keymap.lua"), body).unwrap();
         let keymap = config::load(&dir).unwrap().keymap;
-        for action in ACTIONS {
+        for action in ACTIONS.iter().filter(|action| **action != "rename_tab") {
             assert!(keymap.contains_key(*action), "{file} {action}");
         }
         for action in [
@@ -112,6 +113,7 @@ fn lua_drives_themes_keymaps_and_files_and_each_run_starts_fresh() {
         heffatron.keymap.set("terminal_back", "Ctrl+G")
         heffatron.keymap.set("chat_top", "Shift+K  g")
         heffatron.keymap.set("chat_search", "?")
+        heffatron.keymap.set("rename_tab", "cmd+r")
         heffatron.keymap.set("next_workspace", "n")
         heffatron.keymap.set("previous_thread", "p")
         for _, action in ipairs({"pane_left", "pane_right"}) do heffatron.keymap.set(action, "alt+" .. action:sub(-1)) end
@@ -128,6 +130,7 @@ fn lua_drives_themes_keymaps_and_files_and_each_run_starts_fresh() {
     assert_eq!(config.keymap["pane_right"], "alt+t");
     assert_eq!(config.keymap["chat_top"], "shift+k  g");
     assert_eq!(config.keymap["chat_search"], "?");
+    assert_eq!(config.keymap["rename_tab"], "cmd+r");
     // The names from before workspaces replaced threads still work.
     assert_eq!(config.keymap["next_workspace"], "n");
     assert_eq!(config.keymap["previous_workspace"], "p");

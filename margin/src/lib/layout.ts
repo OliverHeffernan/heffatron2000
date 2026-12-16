@@ -17,6 +17,8 @@ export type WidgetTab = {
   url?: string;
   /** The thread whose app actions opened the tab; only that thread may close it. */
   openedBy?: string;
+  /** A name the user gave the tab, shown instead of its automatic one. */
+  name?: string;
 };
 export type Pane = { id: string; tabs: WidgetTab[]; activeTab: string | null };
 export type LayoutNode =
@@ -74,9 +76,12 @@ function readTab(value: unknown): WidgetTab | undefined {
   const item = value as Record<string, unknown>;
   if (typeof item.id !== "string" || !item.id) return undefined;
   const tab = readWidget(item, item.id);
-  return tab && typeof item.openedBy === "string" && item.openedBy
-    ? { ...tab, openedBy: item.openedBy }
-    : tab;
+  if (!tab) return undefined;
+  return {
+    ...tab,
+    ...(typeof item.openedBy === "string" && item.openedBy ? { openedBy: item.openedBy } : {}),
+    ...(typeof item.name === "string" && item.name.trim() ? { name: item.name.trim() } : {}),
+  };
 }
 function readWidget(item: Record<string, unknown>, id: string): WidgetTab | undefined {
   const taskId = typeof item.taskId === "string" && item.taskId ? item.taskId : undefined;
@@ -161,6 +166,13 @@ export function replaceTab(root: Layout, tabId: string, next: WidgetTab): Layout
         }
       : current,
   );
+}
+/** Gives tab `tabId` a name; an empty one restores its automatic name. */
+export function renameTab(root: Layout, tabId: string, name: string): Layout {
+  const item = findTab(root, tabId)?.item;
+  if (!item) return root;
+  const { name: _old, ...rest } = item;
+  return replaceTab(root, tabId, name.trim() ? { ...rest, name: name.trim() } : rest);
 }
 /** Adds `item` to a pane (the given one, else the first) and selects it. */
 export function addTab(root: Layout, item: WidgetTab, paneId?: string): Layout {

@@ -1,4 +1,12 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import type { PaneDragHandlers } from "../../hooks/usePaneDrag";
 import type { Pane, WidgetTab } from "../../lib/layout";
 import type { TabStatus } from "../../lib/tabStatus";
@@ -8,7 +16,14 @@ interface PaneTabProps {
   pane: Pane;
   item: WidgetTab;
   index: number;
+  /** The name shown: the user's, else the automatic one. */
   label: string;
+  /** The automatic name, which picks a terminal tab's program icon. */
+  program: string;
+  /** Its name is being edited. */
+  renaming: boolean;
+  /** Ends editing: the new name, empty for the automatic one, or null to keep it. */
+  finishRename: (name: string | null) => void;
   status?: TabStatus;
   /** Just opened: the handle grows from nothing to its width. */
   entering?: boolean;
@@ -64,6 +79,9 @@ export function PaneTab({
   item,
   index,
   label,
+  program,
+  renaming,
+  finishRename,
   status,
   entering,
   enabled,
@@ -72,7 +90,7 @@ export function PaneTab({
   drag,
 }: PaneTabProps) {
   // A terminal tab is named after its program, so the name picks its icon.
-  const Icon = tabIcon(item, label);
+  const Icon = tabIcon(item, program);
   const selected = item.id === pane.activeTab;
   // `entering` arrives a render after the tab mounts, still before the first paint: measure
   // the full width then, and grow to it from nothing.
@@ -81,6 +99,26 @@ export function PaneTab({
   useLayoutEffect(() => {
     if (entering && button.current) setGrowTo(button.current.offsetWidth);
   }, [entering]);
+  // Enter or Escape in the name field hands focus back to the tab; clicking away does not.
+  const refocus = useRef(false);
+  useEffect(() => {
+    if (renaming || !refocus.current) return;
+    refocus.current = false;
+    button.current?.focus();
+  }, [renaming]);
+  if (renaming) {
+    return (
+      <RenameField
+        icon={<Icon size={13} aria-hidden="true" />}
+        initial={item.name ?? ""}
+        placeholder={program}
+        finish={(name, keyboard) => {
+          refocus.current = keyboard;
+          finishRename(name);
+        }}
+      />
+    );
+  }
   return (
     <button
       ref={button}
@@ -134,5 +172,50 @@ export function PaneTab({
       <span className="pane-tab-label">{label}</span>
       {status && <TabIndicator status={status} />}
     </button>
+  );
+}
+
+/** The tab's name as a text field, in the tab's place. Empty restores the automatic name. */
+function RenameField(props: {
+  icon: ReactNode;
+  initial: string;
+  placeholder: string;
+  finish: (name: string | null, keyboard: boolean) => void;
+}) {
+  const [value, setValue] = useState(props.initial || props.placeholder);
+  const done = useRef(false);
+  const finish = (name: string | null, keyboard: boolean) => {
+    if (done.current) return;
+    done.current = true;
+    props.finish(name, keyboard);
+  };
+  // Leaving the automatic name as it was keeps it automatic, so it still follows the page
+  // title or running program.
+  const named = () => (value === props.placeholder && !props.initial ? "" : value);
+  return (
+    <span className="pane-tab-rename" onPointerDown={(event) => event.stopPropagation()}>
+      {props.icon}
+      <input
+        aria-label="Tab name"
+        value={value}
+        placeholder={props.placeholder}
+        size={Math.max(value.length, props.placeholder.length, 6)}
+        spellCheck={false}
+        autoFocus
+        onFocus={(event) => event.currentTarget.select()}
+        onChange={(event) => setValue(event.target.value)}
+        onBlur={() => finish(named(), false)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            finish(named(), true);
+          } else if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            finish(null, true);
+          }
+        }}
+      />
+    </span>
   );
 }

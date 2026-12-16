@@ -50,6 +50,8 @@ interface PaneKeys {
   restoreFocus: MutableRefObject<FocusTarget | null>;
   /** A terminal tab that starts where tab `from` is. */
   newTerminal: (from?: string | null) => Promise<WidgetTab>;
+  /** Starts editing tab `tabId`'s name. */
+  rename: (tabId: string) => void;
 }
 
 /** [focus, move, split, edge] for each direction in PANES mode. */
@@ -69,7 +71,7 @@ const focusWorkspace = () => window.dispatchEvent(new Event("margin:show-workspa
  *  TERMINAL) and PROMPT. WORKSPACES mode is handled by the app. */
 export function usePaneKeys(options: PaneKeys) {
   const { active, shortcuts, mode, panes, focused, enabled } = options;
-  const { setFocusedId, setLayout, restoreFocus, newTerminal } = options;
+  const { setFocusedId, setLayout, restoreFocus, newTerminal, rename } = options;
   // How much of a key sequence such as "g g" has been typed, and when.
   const sequence = useRef({ typed: 0, at: 0 });
   useEffect(() => {
@@ -219,7 +221,17 @@ export function usePaneKeys(options: PaneKeys) {
       const target = event.target instanceof Element ? event.target : null;
       if (target?.closest('[role="menu"], [role="listbox"], [role="combobox"]')) return;
       // A modal over a pane keeps its keys, including Escape, from that pane.
-      if (target?.closest(".pane-modal")) return;
+      if (target?.closest(".pane-modal, .pane-tab-rename")) return;
+      // rename_tab has no default. Bound with a modifier it works from every mode; a plain
+      // key only renames from PANES, so it can still be typed elsewhere.
+      const anywhere = /(ctrl|control|cmd|meta|alt)\+/i.test(keys.rename_tab);
+      if (match(event, "rename_tab") && (mode === "panes" || anywhere)) {
+        const pane = panes.find((item) => item.node.id === focused)?.node;
+        if (!pane?.activeTab) return;
+        stop(event);
+        rename(pane.activeTab);
+        return;
+      }
       // Enter on a button, link or field keeps its own meaning; tabs and the log descend.
       const control = !!target?.closest(
         'button:not([role="tab"]), a, summary, input, select, textarea',
@@ -249,6 +261,9 @@ export function usePaneKeys(options: PaneKeys) {
           if (!pane?.activeTab) return;
           restoreFocus.current = { paneId: pane.id };
           setLayout((previous) => closeWidget(previous, pane.id, pane.activeTab!));
+          return;
+        case "rename":
+          if (pane?.activeTab) rename(pane.activeTab);
           return;
         case "equalize":
           setLayout((previous) => equalize(previous));

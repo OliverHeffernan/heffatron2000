@@ -82,6 +82,7 @@ pub const ACTIONS: &[&str] = &[
     "split_right",
     "previous_tab",
     "next_tab",
+    "rename_tab",
     "chat_down",
     "chat_up",
     "chat_half_down",

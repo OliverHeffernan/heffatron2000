@@ -334,6 +334,13 @@ export function builtinCommands(context: PaletteContext): PaletteItem[] {
             shortcut: "cmd+w",
             run: () => runPaneCommand({ kind: "close" }),
           },
+          {
+            id: "tab.rename",
+            title: "Rename tab",
+            icon: icon(Pencil),
+            shortcut: keys("rename_tab"),
+            run: () => runPaneCommand({ kind: "rename" }),
+          },
         ]
       : []),
     ...((context.pane?.tabs.length ?? 0) > 1
@@ -674,6 +681,7 @@ export async function userCommands(context: PaletteContext, parentId: number | n
 const shortcutLabels: Partial<Record<ShortcutName, string>> = {
   command_palette: "Command palette (all modes)",
   heff: "Open or close Heff (all modes)",
+  rename_tab: "Rename the open tab (all modes with a modifier, else PANES)",
   next_workspace: "Next workspace (WORKSPACES)",
   previous_workspace: "Previous workspace (WORKSPACES)",
   enter: "Go down a level",
