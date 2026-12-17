@@ -16,7 +16,22 @@ export interface UserCommand {
 export interface LuaRun {
   actions: AppAction[];
   commands: { after: number; id: string }[];
+  /** A palette step to show once the rest is done, from heffatron.ui.input, .pick_path or
+   *  .list; its answer goes back with `answer`. */
+  ask: LuaAsk | null;
 }
+export type LuaAsk =
+  | { kind: "input"; prompt: string; placeholder: string | null; default: string | null; callback: number }
+  | {
+      kind: "pick_path";
+      prompt: string;
+      placeholder: string | null;
+      default: string | null;
+      base: string | null;
+      mode: "dir" | "file";
+      callback: number;
+    }
+  | { kind: "list"; prompt: string; placeholder: string | null; parent: number };
 export interface PathEntry {
   name: string;
   dir: boolean;
@@ -45,6 +60,11 @@ export const paletteApi = {
       : Promise.resolve([] as UserCommand[]),
   run: (id: number, layout: unknown, folder: string | undefined) =>
     desktop ? invoke<LuaRun>("palette_run", { id, layout, folder }) : unavailable(),
+  /** Calls the function a heffatron.ui.input or .pick_path step gave with the answer. */
+  answer: (callback: number, answer: string, layout: unknown, folder: string | undefined) =>
+    desktop
+      ? invoke<LuaRun>("palette_answer", { callback, answer, layout, folder })
+      : unavailable(),
   /** Runs the Lua function a key binding names. */
   runBinding: (fn: number, layout: unknown, folder: string | undefined) =>
     desktop ? invoke<LuaRun>("keymap_run", { function: fn, layout, folder }) : unavailable(),

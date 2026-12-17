@@ -1,6 +1,6 @@
 use margin_core::{
     app_actions::{self, AppAction, Edge, Open},
-    config::{self, Session, Setting, UserCommand},
+    config::{self, Ask, Session, Setting, UserCommand},
     paths, terminal,
 };
 use serde_json::{json, Value};
@@ -516,4 +516,286 @@ fn key_binding_functions_and_palette_commands_run_in_order() {
         let error = session.run_binding(function, None).unwrap_err();
         assert!(error.contains(expected), "{source}: {error}");
     }
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let output = std::process::Command::new("git")
+        .current_dir(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A command in the shape CONFIG.md documents: pick a folder, pick one of its checkouts
+/// or name a new branch, type a prompt, then open a workspace with a chat.
+const START_WORK: &str = r#"
+local function start(folder, checkout)
+  heffatron.ui.input({ prompt = "Prompt", placeholder = "What to do" }, function(prompt)
+    local chat = { prompt = prompt, folder = folder }
+    for key, value in pairs(checkout) do chat[key] = value end
+    heffatron.app.new_workspace({ folder = folder, open = { terminal = { cwd = folder } }, focus = true, as = "w" })
+    heffatron.app.rename_workspace({ workspace = "@w", name = prompt .. " @ " .. (chat.branch or chat.worktree) })
+  end)
+end
+heffatron.palette.add({
+  title = "Start work",
+  run = function()
+    heffatron.ui.pick_path({ prompt = "Project", base = "~" }, function(folder)
+      local choices = {}
+      for _, tree in ipairs(heffatron.git.worktrees(folder)) do
+        choices[#choices + 1] = { title = tree.branch or tree.path, description = tree.path,
+          run = function() start(folder, { worktree = tree.path }) end }
+      end
+      choices[#choices + 1] = { title = "New branch…", run = function()
+        heffatron.ui.input({ prompt = "Branch", default = "work/" }, function(branch)
+          start(folder, { branch = branch })
+        end)
+      end }
+      heffatron.ui.list({ prompt = "Checkout", children = choices })
+    end)
+  end,
+})
+"#;
+
+fn renamed(actions: &[AppAction]) -> String {
+    match &actions[1] {
+        AppAction::RenameWorkspace { name, .. } => name.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn palette_steps_chain_through_callbacks_and_git_lists_branches_and_worktrees() {
+    let root = tempfile::tempdir().unwrap();
+    let base = terminal::plain_path(&fs::canonicalize(root.path()).unwrap());
+    let repo = base.join("repo");
+    fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    fs::write(repo.join("a.txt"), "a").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "one"]);
+    let tree = base.join("repo-fix");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "fix",
+            &tree.to_string_lossy(),
+        ],
+    );
+    git(&repo, &["branch", "spare"]);
+    let config = base.join("config");
+    fs::create_dir(&config).unwrap();
+    let session = session(
+        &config,
+        &format!(
+            "{START_WORK}\nheffatron.palette.add({{ title = \"Branches\", children = function()\n  local list = {{}}\n  for _, b in ipairs(heffatron.git.branches(\"repo\")) do\n    list[#list + 1] = {{ title = b.name, description = (b.current and \"current \" or \"\") .. (b.checkout or \"-\"), run = function() end }}\n  end\n  return list\nend }})"
+        ),
+    );
+    // Relative folders are in the focused workspace.
+    let screen = json!({
+        "state": { "workspaces": [{ "id": "w1", "folder": base.to_string_lossy() }] },
+        "focused": { "workspace": "w1" }
+    });
+    let top = session.commands(None, None).unwrap();
+
+    let branches = session
+        .commands(Some(top[1].id), Some(screen.clone()))
+        .unwrap();
+    let described: Vec<(&str, &str)> = branches
+        .iter()
+        .map(|b| (b.title.as_str(), b.description.as_deref().unwrap()))
+        .collect();
+    let repo_text = repo.to_string_lossy().replace('\\', "/");
+    let tree_text = tree.to_string_lossy().replace('\\', "/");
+    assert_eq!(
+        described,
+        [
+            ("fix", tree_text.as_str()),
+            ("main", &*format!("current {repo_text}")),
+            ("spare", "-"),
+        ]
+    );
+
+    // Step 1: the command asks for a folder and records nothing else.
+    let run = session.run(top[0].id, Some(screen.clone())).unwrap();
+    assert!(run.actions.is_empty());
+    let Some(Ask::PickPath {
+        prompt,
+        base: ask_base,
+        mode,
+        callback,
+        ..
+    }) = run.ask
+    else {
+        panic!("{:?}", run.ask)
+    };
+    assert_eq!(
+        (prompt.as_str(), ask_base.as_deref(), mode.as_str()),
+        ("Project", Some("~"), "dir")
+    );
+
+    // Step 2: the folder's checkouts, and a new branch, as a list.
+    let run = session
+        .answer(callback, &repo.to_string_lossy(), Some(screen.clone()))
+        .unwrap();
+    let Some(Ask::List { prompt, parent, .. }) = run.ask else {
+        panic!("{:?}", run.ask)
+    };
+    assert_eq!(prompt, "Checkout");
+    // An answer is taken once.
+    assert!(session
+        .answer(callback, "x", None)
+        .unwrap_err()
+        .contains("gone"));
+    let choices = session.commands(Some(parent), None).unwrap();
+    assert_eq!(titles(&choices), ["main", "fix", "New branch…"]);
+
+    // Step 3 for an existing checkout: the prompt, then the workspace.
+    let run = session.run(choices[1].id, None).unwrap();
+    let Some(Ask::Input {
+        prompt, callback, ..
+    }) = run.ask
+    else {
+        panic!("{:?}", run.ask)
+    };
+    assert_eq!(prompt, "Prompt");
+    let run = session.answer(callback, "Fix it", None).unwrap();
+    assert_eq!(run.ask, None);
+    assert_eq!(run.actions[0].name(), "new_workspace");
+    assert_eq!(
+        renamed(&run.actions),
+        format!("Fix it @ {}", tree.to_string_lossy())
+    );
+
+    // Or a new branch, which asks once more before the prompt.
+    let run = session.run(choices[2].id, None).unwrap();
+    let Some(Ask::Input {
+        prompt,
+        default,
+        callback,
+        ..
+    }) = run.ask
+    else {
+        panic!()
+    };
+    assert_eq!(
+        (prompt.as_str(), default.as_deref()),
+        ("Branch", Some("work/"))
+    );
+    let run = session.answer(callback, "work/login", None).unwrap();
+    let Some(Ask::Input { callback, .. }) = run.ask else {
+        panic!()
+    };
+    let run = session.answer(callback, "Go", None).unwrap();
+    assert_eq!(renamed(&run.actions), "Go @ work/login");
+
+    // Listing the top level again forgets unanswered questions.
+    let run = session.run(choices[2].id, None).unwrap();
+    let Some(Ask::Input { callback, .. }) = run.ask else {
+        panic!()
+    };
+    session.commands(None, None).unwrap();
+    assert!(session
+        .answer(callback, "x", None)
+        .unwrap_err()
+        .contains("gone"));
+}
+
+#[test]
+fn palette_steps_and_lookups_report_mistakes() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    for (init, error) in [
+        (
+            "heffatron.ui.input({ prompt = \"A\" })",
+            "init.lua:1: heffatron.ui.input needs a function",
+        ),
+        (
+            "heffatron.ui.input({ title = \"A\" }, print)",
+            "init.lua:1: heffatron.ui.input: unknown field \"title\"",
+        ),
+        (
+            "heffatron.ui.pick_path({ prompt = \"A\", mode = \"any\" }, print)",
+            "init.lua:1: heffatron.ui.pick_path: mode must be \"dir\" or \"file\"",
+        ),
+        (
+            "heffatron.ui.list({ prompt = \"A\", children = { { title = \"x\" } } })",
+            "init.lua:1: heffatron.ui.list: palette command \"x\" needs run or children",
+        ),
+        (
+            "heffatron.ui.input({ prompt = \"A\" }, function() end)",
+            "init.lua:1: heffatron.ui.input: only works while a palette command runs",
+        ),
+    ] {
+        assert!(
+            load_error(dir, init).starts_with(error),
+            "{init}: {}",
+            load_error(dir, init)
+        );
+    }
+    let session = session(
+        dir,
+        r#"
+        heffatron.palette.add({ title = "Twice", run = function()
+          heffatron.ui.input({ prompt = "A" }, function() end)
+          heffatron.ui.input({ prompt = "B" }, function() end)
+        end })
+        heffatron.palette.add({ title = "Look", run = function()
+          local focused = heffatron.app.focused()
+          local tab = heffatron.app.tab(focused.tab)
+          heffatron.app.focus({ pane = tab.pane })
+          heffatron.app.focus({ pane = heffatron.app.pane("p2").id })
+          heffatron.app.focus({ tab = heffatron.app.workspace(tab.workspace).panes[1].tabs[1].id })
+          if heffatron.app.state().focused == nil and heffatron.app.tab("nope") == nil then
+            heffatron.app.focus({ tab = "ok" })
+          end
+        end })
+        heffatron.palette.add({ title = "Git", run = function() heffatron.git.worktrees("missing") end })
+        "#,
+    );
+    let top = session.commands(None, None).unwrap();
+    assert!(session
+        .run(top[0].id, None)
+        .unwrap_err()
+        .contains("heffatron.ui.input: a command asks one question at a time"));
+
+    let screen = json!({
+        "state": { "workspaces": [{ "id": "w1", "folder": dir.to_string_lossy(), "panes": [
+            { "id": "p1", "tabs": [{ "id": "t1" }] },
+            { "id": "p2", "tabs": [{ "id": "t2" }] }
+        ] }] },
+        "focused": { "workspace": "w1", "pane": "p2", "tab": "t2" }
+    });
+    let actions = session
+        .run(top[1].id, Some(screen.clone()))
+        .unwrap()
+        .actions;
+    let targets: Vec<String> = actions
+        .iter()
+        .map(|action| match action {
+            AppAction::Focus { pane, tab } => format!("{pane:?} {tab:?}"),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        targets,
+        [
+            "Some(\"p2\") None",
+            "Some(\"p2\") None",
+            "None Some(\"t1\")",
+            "None Some(\"ok\")"
+        ]
+    );
+    let error = session.run(top[2].id, Some(screen)).unwrap_err();
+    assert!(error.contains("missing is not a folder"), "{error}");
 }

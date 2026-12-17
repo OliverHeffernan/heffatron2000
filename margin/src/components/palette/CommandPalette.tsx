@@ -279,6 +279,7 @@ export function CommandPalette({ open, root, onClose }: CommandPaletteProps) {
               base={level.base}
               mode={level.mode}
               initial={level.initial}
+              placeholder={level.placeholder}
               placements={level.placements}
               onSubmit={(path, placement) => finish(() => level.submit(path, placement))}
               onBack={stack.length > 1 ? () => back() : undefined}

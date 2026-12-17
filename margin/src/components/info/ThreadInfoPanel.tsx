@@ -3,7 +3,9 @@ import { ChevronUp, GitBranch, GitCommitHorizontal, GitPullRequest, Info } from 
 import { AllTasks, OpenSubThread, SelectThread } from "../../lib/allTasks";
 import { openLink } from "../../lib/browser";
 import { interruptible, needsYou, working } from "../../lib/format";
+import { useRendered } from "../../lib/luaUi";
 import { useThreadInfo, type ThreadInfo } from "../../lib/threadInfo";
+import { CardRows } from "../app/Segments";
 import type { Task } from "../../lib/types";
 import { subThreadStatus, SubThreadStatusIcon } from "../messages/SubThreadMessage";
 import "./ThreadInfoPanel.css";
@@ -128,8 +130,10 @@ export function ThreadInfoPanel({ task }: { task: Task }) {
   // Failed sub-threads show as failed in the list, not as waiting.
   const waitingCount = children.filter((item) => item.status !== "error" && needsYou(item)).length;
   const branch = info?.branch ?? null;
+  /** The rows init.lua's heffatron.ui.chat_card drew; the built-in card until it has. */
+  const rows = useRendered()?.chatCards[task.id];
 
-  const present = !!branch || children.length > 0;
+  const present = rows ? rows.length > 0 : !!branch || children.length > 0;
   const collapsed = folded || (narrow && !opened);
 
   // Stays mounted while it fades out after there stops being anything to show.
@@ -203,8 +207,8 @@ export function ThreadInfoPanel({ task }: { task: Task }) {
         >
           <ChevronUp size={13} aria-hidden="true" />
         </button>
-        <ThreadInfoRows info={info} />
-        {children.length > 0 && (
+        {rows ? <CardRows rows={rows} select={openSubThread} /> : <ThreadInfoRows info={info} />}
+        {!rows && children.length > 0 && (
           <div className="thread-info-subs">
             <div className="thread-info-heading">
               Sub-threads

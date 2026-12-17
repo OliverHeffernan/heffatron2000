@@ -237,6 +237,61 @@ pub fn checkouts(repo: &Path) -> Result<Vec<(PathBuf, String)>, String> {
     Ok(checkouts)
 }
 
+/// One registered checkout of a repository, as `git worktree list` gives it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct Worktree {
+    pub path: String,
+    /// The commit it has checked out; None in a repository with no commits.
+    pub head: Option<String>,
+    /// The branch's short name, such as `main`; None when detached.
+    pub branch: Option<String>,
+    pub detached: bool,
+    pub bare: bool,
+    pub locked: bool,
+    /// The repository's main checkout, which is listed first.
+    pub main: bool,
+}
+
+/// Every registered checkout of the repository at `repo`, the main one first.
+pub fn worktrees(repo: &Path) -> Result<Vec<Worktree>, String> {
+    let bytes = output(repo, &["worktree", "list", "--porcelain", "-z"])?.stdout;
+    let listing =
+        String::from_utf8(bytes).map_err(|_| "A checkout path is not UTF-8.".to_string())?;
+    let mut list: Vec<Worktree> = Vec::new();
+    let mut current: Option<Worktree> = None;
+    for field in listing.split('\0') {
+        if let Some(path) = field.strip_prefix("worktree ") {
+            list.extend(current.take());
+            current = Some(Worktree {
+                path: path.into(),
+                head: None,
+                branch: None,
+                detached: false,
+                bare: false,
+                locked: false,
+                main: list.is_empty(),
+            });
+            continue;
+        }
+        let Some(item) = current.as_mut() else {
+            continue;
+        };
+        if let Some(head) = field.strip_prefix("HEAD ") {
+            item.head = Some(head.into()).filter(|head: &String| head.chars().any(|c| c != '0'));
+        } else if let Some(branch) = field.strip_prefix("branch ") {
+            item.branch = Some(branch.strip_prefix("refs/heads/").unwrap_or(branch).into());
+        } else if field == "detached" {
+            item.detached = true;
+        } else if field == "bare" {
+            item.bare = true;
+        } else if field == "locked" || field.starts_with("locked ") {
+            item.locked = true;
+        }
+    }
+    list.extend(current);
+    Ok(list)
+}
+
 /// The local branch a checkout has checked out, such as `refs/heads/main`, or None
 /// when its HEAD is detached.
 pub fn head_branch(root: &Path) -> Option<String> {

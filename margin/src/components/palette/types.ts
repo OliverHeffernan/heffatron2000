@@ -47,6 +47,7 @@ export type PaletteLevel =
   | {
       kind: "path";
       title: string;
+      placeholder?: string;
       /** Folders only, or files too. */
       mode: "dir" | "file";
       /** Where relative paths start. */

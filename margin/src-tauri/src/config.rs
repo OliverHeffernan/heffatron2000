@@ -145,6 +145,38 @@ pub struct Recorded {
     pub actions: Vec<AppAction>,
     /// Each command with how many of `actions` came before it.
     pub commands: Vec<PaletteStep>,
+    /// A question for the palette to ask once the actions and commands are done, from
+    /// `heffatron.ui.input`, `.pick_path` or `.list`.
+    pub ask: Option<Ask>,
+}
+
+/// A palette step a Lua function asked for. The answer to an input or a path goes to
+/// [`Session::answer`] with `callback`; a list's commands are listed with
+/// [`Session::commands`] under `parent`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Ask {
+    Input {
+        prompt: String,
+        placeholder: Option<String>,
+        default: Option<String>,
+        callback: u64,
+    },
+    PickPath {
+        prompt: String,
+        placeholder: Option<String>,
+        default: Option<String>,
+        /// Where relative paths start; None for the focused tab's folder.
+        base: Option<String>,
+        /// "dir" for folders only, "file" for files too.
+        mode: String,
+        callback: u64,
+    },
+    List {
+        prompt: String,
+        placeholder: Option<String>,
+        parent: u64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -238,6 +270,8 @@ const TEMPLATES: [(&str, &str); 5] = [
 pub const KEYMAP: &str = include_str!("../config-templates/keymaps/keymap.lua");
 /// The built-in bindings, run before init.lua with the platform's command modifier.
 const DEFAULT_KEYMAP: &str = include_str!("../config-templates/keymaps/defaults.lua");
+/// The built-in status bar, workspace tooltip and chat card, run before init.lua.
+pub const DEFAULT_UI: &str = include_str!("../config-templates/ui/defaults.lua");
 /// The command modifier in Vim notation: Cmd on macOS, Ctrl everywhere else.
 pub const MODIFIER: &str = if cfg!(target_os = "macos") { "D" } else { "C" };
 
@@ -318,8 +352,8 @@ pub fn read(dir: &Path) -> Loaded {
 }
 
 const PRELUDE: &str = r##"
-local load_file, colors_keys, terminal_keys, actions, parse_keys, dir, agents, app_call, app_names, modes = ...
-local state = { scheme = "dark", sidebar = "left", font_scale = 1.1, colors = {}, terminal = {}, keymap = {}, keymap_functions = {}, executables = {}, palette = {}, heff = {}, fonts = {}, notifications = "bottom-right", auto_approve = false, diff = "inline", chat_full_width = false, system_notifications = true, panes_mode = true }
+local load_file, colors_keys, terminal_keys, actions, parse_keys, dir, agents, app_call, app_names, modes, git_call = ...
+local state = { scheme = "dark", sidebar = "left", font_scale = 1.1, colors = {}, terminal = {}, keymap = {}, keymap_functions = {}, executables = {}, palette = {}, heff = {}, fonts = {}, notifications = "bottom-right", auto_approve = false, diff = "inline", chat_full_width = false, system_notifications = true, panes_mode = true, statusbar = { left = {}, right = {} }, ui = {}, asks = { next = 0, fns = {} } }
 -- One font family name per role; the bundled fonts stay behind it as fallbacks.
 local font_fields = { ui = true, mono = true, terminal = true }
 local function set_font(key, value, level)
@@ -443,6 +477,101 @@ api.app = setmetatable({}, {
   __newindex = function() error("heffatron.app cannot be changed", 2) end,
 })
 
+-- Read-only Git lookups for palette commands and key bindings.
+api.git = {}
+for _, name in ipairs({ "branches", "worktrees" }) do
+  api.git[name] = function(folder)
+    local ok, result = git_call(name, folder)
+    if not ok then error(("heffatron.git.%s: %s"):format(name, result), 2) end
+    return result
+  end
+end
+
+-- The status bar: lists of segments, or functions of the window's state returning one.
+local function check_bar(key, value, level)
+  if key ~= "left" and key ~= "right" then
+    error(("unknown heffatron.statusbar side %q: use left or right"):format(tostring(key)), level + 1)
+  end
+  if type(value) ~= "table" then
+    error(("heffatron.statusbar.%s must be a list of segments or functions, such as { heffatron.ui.defaults.mode }"):format(key), level + 1)
+  end
+end
+api.statusbar = setmetatable({}, {
+  __index = function(_, key) return state.statusbar[key] end,
+  __newindex = function(_, key, value)
+    check_bar(key, value, 2)
+    state.statusbar[key] = value
+  end,
+})
+
+-- heffatron.ui: the workspace tooltip and chat card, and palette steps that ask for
+-- something and call a function with the answer.
+local ui_functions = { workspace_tooltip = true, chat_card = true }
+local ui = { defaults = {} }
+local function check_ask(name, spec, allowed, level)
+  if type(spec) ~= "table" then
+    error(("heffatron.ui.%s takes a table such as { prompt = \"Name\" }"):format(name), level + 1)
+  end
+  for key in pairs(spec) do
+    if not allowed[key] then error(("heffatron.ui.%s: unknown field %q"):format(name, tostring(key)), level + 1) end
+  end
+  if type(spec.prompt) ~= "string" or not spec.prompt:match("%S") then
+    error(("heffatron.ui.%s needs a prompt"):format(name), level + 1)
+  end
+  for key in pairs(allowed) do
+    if key ~= "children" and spec[key] ~= nil and type(spec[key]) ~= "string" then
+      error(("heffatron.ui.%s: %s must be a string"):format(name, key), level + 1)
+    end
+  end
+end
+local function ask(name, request, answer, level)
+  local asks = state.asks
+  asks.next = asks.next + 1
+  request.kind = name
+  request.callback = asks.next
+  local ok, result = app_call("ask", request)
+  if not ok then error(("heffatron.ui.%s: %s"):format(name, result), level + 1) end
+  asks.fns[asks.next] = answer
+end
+local function check_answer(name, fn, what, level)
+  if type(fn) ~= "function" then
+    error(("heffatron.ui.%s needs a function to call with %s, as in heffatron.ui.%s({ prompt = \"…\" }, function(answer) … end)"):format(name, what, name), level + 1)
+  end
+end
+function ui.input(spec, fn)
+  check_ask("input", spec, { prompt = true, placeholder = true, default = true }, 2)
+  check_answer("input", fn, "the text", 2)
+  ask("input", { prompt = spec.prompt, placeholder = spec.placeholder, default = spec.default }, fn, 2)
+end
+function ui.pick_path(spec, fn)
+  check_ask("pick_path", spec, { prompt = true, placeholder = true, default = true, base = true, mode = true }, 2)
+  if spec.mode ~= nil and spec.mode ~= "dir" and spec.mode ~= "file" then
+    error('heffatron.ui.pick_path: mode must be "dir" or "file"', 2)
+  end
+  check_answer("pick_path", fn, "the path", 2)
+  ask("pick_path", { prompt = spec.prompt, placeholder = spec.placeholder, default = spec.default, base = spec.base, mode = spec.mode or "dir" }, fn, 2)
+end
+function ui.list(spec)
+  check_ask("list", spec, { prompt = true, placeholder = true, children = true }, 2)
+  local command = { title = spec.prompt, children = spec.children }
+  local problem = check_spec(command, 1)
+  if problem then error("heffatron.ui.list: " .. problem, 2) end
+  ask("list", { prompt = spec.prompt, placeholder = spec.placeholder }, command, 2)
+end
+api.ui = setmetatable({}, {
+  __index = function(_, key)
+    if ui_functions[key] then return state.ui[key] end
+    return ui[key]
+  end,
+  __newindex = function(_, key, value)
+    if not ui_functions[key] then error(("heffatron.ui.%s cannot be set"):format(tostring(key)), 2) end
+    if type(value) ~= "function" then
+      error(("heffatron.ui.%s must be a function returning rows, such as heffatron.ui.defaults.%s"):format(key, key), 2)
+    end
+    state.ui[key] = value
+  end,
+})
+
 local scalars = {
   scheme = function(v) return v == "dark" or v == "light", '"dark" or "light"' end,
   sidebar = function(v) return v == "left" or v == "right", '"left" or "right"' end,
@@ -554,6 +683,12 @@ heffatron = setmetatable({}, {
     return api[key]
   end,
   __newindex = function(_, key, value)
+    if key == "statusbar" then
+      if type(value) ~= "table" then error("heffatron.statusbar must be a table such as { left = { … }, right = { … } }", 2) end
+      for side in pairs(value) do check_bar(side, value[side], 2) end
+      state.statusbar = { left = value.left or {}, right = value.right or {} }
+      return
+    end
     if key == "heff" then
       if type(value) ~= "table" then error('heffatron.heff must be a table such as { agent = "claude", model = "..." }', 2) end
       for field in pairs(value) do
@@ -656,8 +791,11 @@ const APP_CALLS: usize = 100;
 struct Window {
     /// None outside a command, where changes to the window are refused.
     actions: Option<Recorded>,
-    /// The window's layout, as `heffatron.app.state()` returns it.
-    layout: Option<Value>,
+    /// What the window shows: `{ state, focused }`, as `heffatron.app.state()` and
+    /// `heffatron.app.focused()` return them. A value without `state` is the state itself.
+    screen: Option<Value>,
+    /// The status bar, a tooltip or a card is being drawn, which must not run Git.
+    rendering: bool,
 }
 
 /// The palette commands an item ID names, valid until the palette's top level is listed again.
@@ -700,6 +838,9 @@ impl Session {
         let list: Table = match parent {
             None => {
                 self.items.lock().unwrap().specs.clear();
+                let asks: Table = self.state.get("asks").map_err(message)?;
+                asks.set("fns", self.lua.create_table().map_err(message)?)
+                    .map_err(message)?;
                 self.state.get("palette").map_err(message)?
             }
             Some(id) => {
@@ -765,15 +906,127 @@ impl Session {
         }
     }
 
-    fn record(&self, layout: Option<Value>, run: Function) -> Result<Recorded, String> {
-        self.call(layout, true, || run.call::<()>(()))?;
-        Ok(self
+    /// Calls the function a `heffatron.ui.input` or `.pick_path` step gave with the
+    /// answer, like [`Self::run`]. Each step is answered at most once.
+    pub fn answer(
+        &self,
+        callback: u64,
+        answer: &str,
+        screen: Option<Value>,
+    ) -> Result<Recorded, String> {
+        let fns: Table = self
+            .state
+            .get::<Table>("asks")
+            .and_then(|asks| asks.get("fns"))
+            .map_err(message)?;
+        let LuaValue::Function(run) = fns.get::<LuaValue>(callback).map_err(message)? else {
+            return Err("That question is gone; the config may have been reloaded.".into());
+        };
+        fns.set(callback, mlua::Nil).map_err(message)?;
+        let answer = answer.to_string();
+        self.record_with(screen, || run.call::<()>(answer))
+    }
+
+    fn record(&self, screen: Option<Value>, run: Function) -> Result<Recorded, String> {
+        self.record_with(screen, || run.call::<()>(()))
+    }
+
+    fn record_with(
+        &self,
+        screen: Option<Value>,
+        body: impl FnOnce() -> mlua::Result<()>,
+    ) -> Result<Recorded, String> {
+        self.call(screen, true, body)?;
+        let mut recorded = self
             .window
             .lock()
             .unwrap()
             .actions
             .take()
-            .unwrap_or_default())
+            .unwrap_or_default();
+        // A list's commands are listed like a palette command's children.
+        if let Some(Ask::List { parent, .. }) = &mut recorded.ask {
+            let fns: Table = self
+                .state
+                .get::<Table>("asks")
+                .and_then(|asks| asks.get("fns"))
+                .map_err(message)?;
+            let spec: Table = fns.get(*parent).map_err(message)?;
+            fns.set(*parent, mlua::Nil).map_err(message)?;
+            let mut items = self.items.lock().unwrap();
+            items.next += 1;
+            let id = items.next;
+            let key = self.lua.create_registry_value(spec).map_err(message)?;
+            items.specs.insert(id, key);
+            *parent = id;
+        }
+        Ok(recorded)
+    }
+
+    /// Draws the status bar, and the chat cards and workspace tooltips asked for, from
+    /// `screen` (`{ state, focused }`). A part that fails shows its error in its place.
+    pub fn render(&self, screen: Value, cards: &[String], tooltips: &[String]) -> Rendered {
+        let mut rendered = Rendered::default();
+        let result = self.call(Some(screen.clone()), false, || {
+            self.window.lock().unwrap().rendering = true;
+            let state = json_to_lua(&self.lua, screen_state(&screen))?;
+            let bar: Table = self.state.get("statusbar")?;
+            for (side, list) in [
+                ("left", &mut rendered.statusbar.left),
+                ("right", &mut rendered.statusbar.right),
+            ] {
+                let items: Table = bar.get(side)?;
+                for item in items.sequence_values::<LuaValue>() {
+                    self.steps.store(0, Ordering::Relaxed);
+                    let shown = item.and_then(|item| match item {
+                        LuaValue::Function(draw) => draw.call::<LuaValue>(state.clone()),
+                        other => Ok(other),
+                    });
+                    match shown.map_err(message).and_then(|value| segment(&value, 0)) {
+                        Ok(Some(segment)) => list.push(segment),
+                        Ok(None) => {}
+                        Err(error) => list.push(failed(&format!("statusbar.{side}: {error}"))),
+                    }
+                }
+            }
+            let ui: Table = self.state.get("ui")?;
+            for (name, ids, find, out) in [
+                (
+                    "chat_card",
+                    cards,
+                    lookup_thread as fn(&Value, &str) -> Option<Value>,
+                    &mut rendered.chat_cards,
+                ),
+                (
+                    "workspace_tooltip",
+                    tooltips,
+                    lookup_workspace,
+                    &mut rendered.workspace_tooltips,
+                ),
+            ] {
+                let draw: Option<Function> = ui.get(name)?;
+                for id in ids {
+                    self.steps.store(0, Ordering::Relaxed);
+                    let (Some(draw), Some(subject)) = (&draw, find(&screen, id)) else {
+                        out.insert(id.clone(), Vec::new());
+                        continue;
+                    };
+                    let rows = json_to_lua(&self.lua, &subject)
+                        .and_then(|subject| draw.call::<LuaValue>(subject))
+                        .map_err(message)
+                        .and_then(|value| card(&value));
+                    out.insert(
+                        id.clone(),
+                        rows.unwrap_or_else(|error| vec![failed(&format!("ui.{name}: {error}"))]),
+                    );
+                }
+            }
+            Ok(())
+        });
+        if let Err(error) = result {
+            rendered.statusbar.left.push(failed(&error));
+        }
+        rendered
     }
 
     fn spec(&self, id: u64) -> Result<Table, String> {
@@ -788,18 +1041,20 @@ impl Session {
     /// Calls Lua with a fresh instruction budget, recording window changes when `record`.
     fn call<T>(
         &self,
-        layout: Option<Value>,
+        screen: Option<Value>,
         record: bool,
         body: impl FnOnce() -> mlua::Result<T>,
     ) -> Result<T, String> {
         *self.window.lock().unwrap() = Window {
             actions: record.then(Recorded::default),
-            layout,
+            screen,
+            rendering: false,
         };
         self.steps.store(0, Ordering::Relaxed);
         let result = body().map_err(message);
         let mut window = self.window.lock().unwrap();
-        window.layout = None;
+        window.screen = None;
+        window.rendering = false;
         if result.is_err() {
             window.actions = None;
         }
@@ -878,8 +1133,18 @@ fn run(
             Err(error) => (false, LuaValue::String(lua.create_string(error)?)),
         })
     })?;
+    let shared = window.clone();
+    let git_call = lua.create_function(move |lua, (name, folder): (String, LuaValue)| {
+        let outcome = git_call(&shared.lock().unwrap(), &name, &folder)
+            .and_then(|value| json_to_lua(lua, &value).map_err(|e| e.to_string()));
+        Ok(match outcome {
+            Ok(value) => (true, value),
+            Err(error) => (false, LuaValue::String(lua.create_string(error)?)),
+        })
+    })?;
     let mut names: Vec<&str> = APP_FUNCTIONS.to_vec();
     names.extend(["state", "command"]);
+    names.extend(LOOKUPS);
     let (state, check): (Table, Function) = lua
         .load(PRELUDE)
         .set_name("=heffatron")
@@ -899,11 +1164,16 @@ fn run(
             app_call,
             set(&names)?,
             modes,
+            git_call,
         ))?;
     lua.load(DEFAULT_KEYMAP)
         .set_name("=default keymap")
         .into_function()?
         .call::<()>(MODIFIER)?;
+    lua.load(DEFAULT_UI)
+        .set_name("=ui defaults")
+        .into_function()?
+        .call::<()>(())?;
     load_file.call::<Function>("init.lua")?.call::<()>(())?;
     let map = |name: &str| -> mlua::Result<BTreeMap<String, String>> {
         state
@@ -987,11 +1257,75 @@ fn app_call(
     args: LuaValue,
 ) -> Result<LuaValue, String> {
     let outside = "only works while a palette command runs";
-    if name == "state" {
-        let layout = window.layout.as_ref().ok_or(outside)?;
-        return json_to_lua(lua, layout).map_err(|e| e.to_string());
+    if name == "state" || name == "focused" || LOOKUPS.contains(&name) {
+        let screen = window.screen.as_ref().ok_or(outside)?;
+        let found = match name {
+            "state" => Some(screen_state(screen).clone()),
+            "focused" => Some(
+                screen
+                    .get("focused")
+                    .filter(|_| screen.get("state").is_some())
+                    .cloned()
+                    .unwrap_or_else(|| Value::Object(Default::default())),
+            ),
+            _ => {
+                let id = match &args {
+                    LuaValue::String(id) => id.to_str().map_err(|e| e.to_string())?.to_string(),
+                    LuaValue::Nil => return Ok(LuaValue::Nil),
+                    _ => return Err("takes an ID from heffatron.app.state()".into()),
+                };
+                match name {
+                    "workspace" => lookup_workspace(screen, &id),
+                    "pane" => lookup_pane(screen, &id),
+                    "tab" => lookup_tab(screen, &id),
+                    _ => lookup_thread(screen, &id),
+                }
+            }
+        };
+        return match found {
+            Some(value) => json_to_lua(lua, &value).map_err(|e| e.to_string()),
+            None => Ok(LuaValue::Nil),
+        };
     }
     let recorded = window.actions.as_mut().ok_or(outside)?;
+    if name == "ask" {
+        if recorded.ask.is_some() {
+            return Err("a command asks one question at a time; ask the next from the function that gets the answer".into());
+        }
+        let LuaValue::Table(request) = &args else {
+            return Err("takes a table".into());
+        };
+        let text = |key: &str| {
+            request
+                .get::<Option<String>>(key)
+                .map_err(|e| e.to_string())
+        };
+        let prompt = text("prompt")?.unwrap_or_default();
+        let placeholder = text("placeholder")?;
+        let callback: u64 = request.get("callback").map_err(|e| e.to_string())?;
+        recorded.ask = Some(match text("kind")?.as_deref() {
+            Some("input") => Ask::Input {
+                prompt,
+                placeholder,
+                default: text("default")?,
+                callback,
+            },
+            Some("pick_path") => Ask::PickPath {
+                prompt,
+                placeholder,
+                default: text("default")?,
+                base: text("base")?,
+                mode: text("mode")?.unwrap_or_else(|| "dir".into()),
+                callback,
+            },
+            _ => Ask::List {
+                prompt,
+                placeholder,
+                parent: callback,
+            },
+        });
+        return Ok(LuaValue::Nil);
+    }
     if recorded.actions.len() + recorded.commands.len() >= APP_CALLS {
         return Err(format!("a command can make at most {APP_CALLS} changes"));
     }
@@ -1030,6 +1364,438 @@ fn app_call(
         .map_err(|e| e.to_string().replace('`', "\""))?;
     actions.push(action);
     Ok(LuaValue::Nil)
+}
+
+/// `heffatron.app` lookups by ID, beside `state` and `focused`.
+const LOOKUPS: [&str; 5] = ["focused", "workspace", "pane", "tab", "thread"];
+
+/// The window's state in a screen value; a value without `state` is the state itself.
+fn screen_state(screen: &Value) -> &Value {
+    screen.get("state").unwrap_or(screen)
+}
+
+fn items<'a>(value: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
+    value
+        .get(key)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+}
+
+fn has_id(value: &Value, id: &str) -> bool {
+    value.get("id").and_then(Value::as_str) == Some(id)
+}
+
+/// `value` with more fields, such as the IDs of what holds it.
+fn with(value: &Value, fields: &[(&str, Value)]) -> Value {
+    let mut value = value.clone();
+    if let Value::Object(object) = &mut value {
+        for (key, field) in fields {
+            object.insert((*key).into(), field.clone());
+        }
+    }
+    value
+}
+
+fn lookup_workspace(screen: &Value, id: &str) -> Option<Value> {
+    items(screen_state(screen), "workspaces")
+        .find(|item| has_id(item, id))
+        .cloned()
+}
+
+fn lookup_pane(screen: &Value, id: &str) -> Option<Value> {
+    items(screen_state(screen), "workspaces").find_map(|space| {
+        items(space, "panes")
+            .find(|pane| has_id(pane, id))
+            .map(|pane| with(pane, &[("workspace", space["id"].clone())]))
+    })
+}
+
+fn lookup_tab(screen: &Value, id: &str) -> Option<Value> {
+    items(screen_state(screen), "workspaces").find_map(|space| {
+        items(space, "panes").find_map(|pane| {
+            items(pane, "tabs").find(|tab| has_id(tab, id)).map(|tab| {
+                with(
+                    tab,
+                    &[
+                        ("pane", pane["id"].clone()),
+                        ("workspace", space["id"].clone()),
+                    ],
+                )
+            })
+        })
+    })
+}
+
+/// A thread, with the chat tabs that show it and the workspaces they are in.
+fn lookup_thread(screen: &Value, id: &str) -> Option<Value> {
+    let state = screen_state(screen);
+    let thread = items(state, "threads").find(|item| has_id(item, id))?;
+    let (mut tabs, mut workspaces) = (Vec::new(), Vec::new());
+    for space in items(state, "workspaces") {
+        for pane in items(space, "panes") {
+            for tab in items(pane, "tabs") {
+                if tab.get("thread").and_then(Value::as_str) == Some(id) {
+                    tabs.push(tab["id"].clone());
+                    if !workspaces.contains(&space["id"]) {
+                        workspaces.push(space["id"].clone());
+                    }
+                }
+            }
+        }
+    }
+    Some(with(
+        thread,
+        &[
+            ("tabs", Value::Array(tabs)),
+            ("workspaces", Value::Array(workspaces)),
+        ],
+    ))
+}
+
+/// `heffatron.git.branches(folder)` and `.worktrees(folder)`: read-only, for palette
+/// commands and key bindings. A relative folder is in the workspace on screen.
+fn git_call(window: &Window, name: &str, folder: &LuaValue) -> Result<Value, String> {
+    if window.rendering {
+        return Err("only works in palette commands and key bindings, not while drawing the status bar, a tooltip or a card".into());
+    }
+    let screen = window
+        .screen
+        .as_ref()
+        .ok_or("only works while a palette command runs")?;
+    let LuaValue::String(folder) = folder else {
+        return Err("takes a folder, such as \"~/code/app\"".into());
+    };
+    let folder = folder.to_str().map_err(|e| e.to_string())?.to_string();
+    let base = screen
+        .get("focused")
+        .and_then(|focused| focused.get("workspace"))
+        .and_then(Value::as_str)
+        .and_then(|id| lookup_workspace(screen, id))
+        .and_then(|space| {
+            space
+                .get("folder")
+                .and_then(Value::as_str)
+                .map(PathBuf::from)
+        })
+        .or_else(crate::paths::home)
+        .unwrap_or_default();
+    let path = crate::paths::expand(&folder, &base);
+    if !path.is_dir() {
+        return Err(format!("{} is not a folder", path.display()));
+    }
+    let repo = crate::git::project_root(&path)
+        .map_err(|_| format!("{} is not in a Git repository", path.display()))?;
+    let worktrees = crate::git::worktrees(&repo)?;
+    if name == "worktrees" {
+        return serde_json::to_value(worktrees).map_err(|e| e.to_string());
+    }
+    let current = crate::git::head_branch(&repo);
+    let branches = crate::git::list_branches(&repo)?
+        .into_iter()
+        .map(|branch| {
+            let local = branch.r#ref.strip_prefix("refs/heads/");
+            let checkout = local.and_then(|name| {
+                worktrees
+                    .iter()
+                    .find(|tree| tree.branch.as_deref() == Some(name))
+                    .map(|tree| tree.path.clone())
+            });
+            serde_json::json!({
+                "name": branch.name,
+                "ref": branch.r#ref,
+                "remote": local.is_none(),
+                "current": current.as_deref() == Some(branch.r#ref.as_str()),
+                "checkout": checkout,
+            })
+        })
+        .collect();
+    Ok(Value::Array(branches))
+}
+
+/// What the status bar and the cards show, drawn by init.lua's functions.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rendered {
+    pub statusbar: Statusbar,
+    /// Rows by thread ID; none hides the card.
+    pub chat_cards: BTreeMap<String, Vec<Segment>>,
+    /// Rows by workspace ID.
+    pub workspace_tooltips: BTreeMap<String, Vec<Segment>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Statusbar {
+    /// From the left edge.
+    pub left: Vec<Segment>,
+    /// From the right edge: the first is right-most.
+    pub right: Vec<Segment>,
+}
+
+/// One status bar segment, or one row of a card: parts side by side.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Segment {
+    pub parts: Vec<Part>,
+    /// A card row's look: "heading" or "code".
+    pub style: Option<String>,
+    /// A card row lines up with the text after the icons above it.
+    pub indent: bool,
+    /// A card row has a line above it.
+    pub separator: bool,
+    pub title: Option<String>,
+    pub link: Option<String>,
+    pub thread: Option<String>,
+    /// The Lua error drawing it raised, shown in its place.
+    pub error: Option<String>,
+}
+
+/// Text or an icon, with its colours and look. A part with `parts` runs them together.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Part {
+    pub text: Option<String>,
+    pub icon: Option<String>,
+    pub fg: Option<String>,
+    pub bg: Option<String>,
+    pub style: Option<String>,
+    pub bold: bool,
+    pub small: bool,
+    pub grow: bool,
+    pub title: Option<String>,
+    pub link: Option<String>,
+    pub thread: Option<String>,
+    pub parts: Vec<Part>,
+}
+
+/// Icons a segment can name instead of giving a Nerd Font glyph.
+pub const ICONS: &[&str] = &[
+    "chevron-right",
+    "folder",
+    "git-branch",
+    "git-commit",
+    "git-pull-request",
+    "spinner",
+    "question",
+    "shield-alert",
+    "circle-alert",
+    "info",
+    "terminal",
+    "message",
+    "globe",
+    "bot",
+    "check",
+    "x",
+    "clock",
+];
+const PART_STYLES: &[&str] = &["pill", "badge", "mode", "keys", "code"];
+const ROW_STYLES: &[&str] = &["heading", "code"];
+/// At most this many parts in a segment, and rows in a card.
+const MAX_PARTS: usize = 64;
+const MAX_ROWS: usize = 500;
+
+fn failed(error: &str) -> Segment {
+    Segment {
+        error: Some(error.to_string()),
+        ..Segment::default()
+    }
+}
+
+/// The named fields and the list items of a table, refusing other keys.
+/// A table's named fields and its list items.
+type Fields = (Vec<(String, LuaValue)>, Vec<LuaValue>);
+
+fn fields(table: &Table, most: usize) -> Result<Fields, String> {
+    let length = table.raw_len();
+    let mut named = Vec::new();
+    for pair in table.pairs::<LuaValue, LuaValue>() {
+        let (key, value) = pair.map_err(message)?;
+        match key {
+            LuaValue::String(key) => {
+                named.push((key.to_str().map_err(|e| e.to_string())?.to_string(), value))
+            }
+            LuaValue::Integer(index) if index >= 1 && index as usize <= length => {}
+            _ => return Err("tables must have names or be lists".into()),
+        }
+    }
+    if length > most {
+        return Err(format!("at most {most} items in a list"));
+    }
+    let list = (1..=length)
+        .map(|index| table.raw_get::<LuaValue>(index).map_err(message))
+        .collect::<Result<_, _>>()?;
+    Ok((named, list))
+}
+
+fn text_of(key: &str, value: &LuaValue) -> Result<String, String> {
+    match value {
+        LuaValue::String(text) => Ok(text.to_str().map_err(|e| e.to_string())?.to_string()),
+        LuaValue::Integer(number) => Ok(number.to_string()),
+        LuaValue::Number(number) => Ok(number.to_string()),
+        other => Err(format!("{key} must be a string, not {}", other.type_name())),
+    }
+}
+
+fn flag(key: &str, value: &LuaValue) -> Result<bool, String> {
+    match value {
+        LuaValue::Boolean(on) => Ok(*on),
+        other => Err(format!(
+            "{key} must be true or false, not {}",
+            other.type_name()
+        )),
+    }
+}
+
+fn color(key: &str, value: &LuaValue) -> Result<String, String> {
+    let name = text_of(key, value)?;
+    let hex = name.strip_prefix('#').is_some_and(|hex| {
+        matches!(hex.len(), 3 | 6 | 8) && hex.chars().all(|c| c.is_ascii_hexdigit())
+    });
+    if hex || COLORS.contains(&name.as_str()) {
+        Ok(name.to_lowercase())
+    } else {
+        Err(format!(
+            "{key} must be a theme colour such as \"accent\" or \"green\", or \"#rrggbb\", not {name:?}"
+        ))
+    }
+}
+
+fn one_of(key: &str, value: &LuaValue, allowed: &[&str]) -> Result<String, String> {
+    let name = text_of(key, value)?;
+    if allowed.contains(&name.as_str()) {
+        Ok(name)
+    } else {
+        Err(format!(
+            "{key} must be one of {}, not {name:?}",
+            allowed.join(", ")
+        ))
+    }
+}
+
+fn link(value: &LuaValue) -> Result<String, String> {
+    let url = text_of("link", value)?;
+    if url.starts_with("https://") || url.starts_with("http://") {
+        Ok(url)
+    } else {
+        Err(format!(
+            "link must be an http or https address, not {url:?}"
+        ))
+    }
+}
+
+/// A part from a string, a table of fields, or a list of parts run together.
+fn part(value: &LuaValue, depth: usize) -> Result<Option<Part>, String> {
+    if depth > 8 {
+        return Err("parts are nested too deeply".into());
+    }
+    let table = match value {
+        LuaValue::Nil | LuaValue::Boolean(false) => return Ok(None),
+        LuaValue::String(_) | LuaValue::Integer(_) | LuaValue::Number(_) => {
+            return Ok(Some(Part {
+                text: Some(text_of("text", value)?),
+                ..Part::default()
+            }))
+        }
+        LuaValue::Table(table) => table,
+        other => {
+            return Err(format!(
+                "a part must be a string or a table such as {{ text = \"…\", fg = \"accent\" }}, not a {}",
+                other.type_name()
+            ))
+        }
+    };
+    let (named, list) = fields(table, MAX_PARTS)?;
+    let mut part = Part::default();
+    for item in &list {
+        part.parts.extend(self::part(item, depth + 1)?);
+    }
+    for (key, value) in named {
+        match key.as_str() {
+            "text" => part.text = Some(text_of("text", &value)?),
+            "icon" => {
+                let icon = text_of("icon", &value)?;
+                if !ICONS.contains(&icon.as_str()) && !(1..=2).contains(&icon.chars().count()) {
+                    return Err(format!(
+                        "icon must be a Nerd Font glyph such as \"\\u{{e0a0}}\" or one of {}, not {icon:?}",
+                        ICONS.join(", ")
+                    ));
+                }
+                part.icon = Some(icon);
+            }
+            "fg" => part.fg = Some(color("fg", &value)?),
+            "bg" => part.bg = Some(color("bg", &value)?),
+            "style" => part.style = Some(one_of("style", &value, PART_STYLES)?),
+            "bold" => part.bold = flag("bold", &value)?,
+            "small" => part.small = flag("small", &value)?,
+            "grow" => part.grow = flag("grow", &value)?,
+            "title" => part.title = Some(text_of("title", &value)?),
+            "link" => part.link = Some(link(&value)?),
+            "thread" => part.thread = Some(text_of("thread", &value)?),
+            other => return Err(format!("unknown segment field {other:?}")),
+        }
+    }
+    let empty = part.parts.is_empty() && part.text.as_deref().unwrap_or("").is_empty();
+    Ok((!empty || part.icon.is_some()).then_some(part))
+}
+
+/// A status bar segment or card row: a part, or a list of parts with the row's fields.
+fn segment(value: &LuaValue, depth: usize) -> Result<Option<Segment>, String> {
+    let LuaValue::Table(table) = value else {
+        return Ok(part(value, depth)?.map(|part| Segment {
+            parts: vec![part],
+            ..Segment::default()
+        }));
+    };
+    if table.raw_len() == 0 {
+        return Ok(part(value, depth)?.map(|part| Segment {
+            parts: vec![part],
+            ..Segment::default()
+        }));
+    }
+    let (named, list) = fields(table, MAX_PARTS)?;
+    let mut segment = Segment::default();
+    for item in &list {
+        segment.parts.extend(part(item, depth + 1)?);
+    }
+    for (key, value) in named {
+        match key.as_str() {
+            "style" => segment.style = Some(one_of("style", &value, ROW_STYLES)?),
+            "indent" => segment.indent = flag("indent", &value)?,
+            "separator" => segment.separator = flag("separator", &value)?,
+            "title" => segment.title = Some(text_of("title", &value)?),
+            "link" => segment.link = Some(link(&value)?),
+            "thread" => segment.thread = Some(text_of("thread", &value)?),
+            other => {
+                return Err(format!(
+                    "unknown field {other:?} on a list of parts; use style, indent, separator, title, link or thread"
+                ))
+            }
+        }
+    }
+    Ok((!segment.parts.is_empty()).then_some(segment))
+}
+
+/// A card's rows, from a function's list of rows; nil or an empty list hides the card.
+fn card(value: &LuaValue) -> Result<Vec<Segment>, String> {
+    let table = match value {
+        LuaValue::Nil | LuaValue::Boolean(false) => return Ok(Vec::new()),
+        LuaValue::Table(table) => table,
+        other => {
+            return Err(format!(
+                "must return a list of rows, not a {}",
+                other.type_name()
+            ))
+        }
+    };
+    let (named, rows) = fields(table, MAX_ROWS)?;
+    if let Some((key, _)) = named.first() {
+        return Err(format!(
+            "must return a list of rows, such as {{ {{ \"text\" }} }}, not a table with {key:?}"
+        ));
+    }
+    let mut list = Vec::new();
+    for row in &rows {
+        list.extend(segment(row, 0)?);
+    }
+    Ok(list)
 }
 
 /// A Lua value as JSON: a table with keys 1..n is an array, any other an object.

@@ -37,7 +37,7 @@ import { browserTab, chatTab, panesOf, terminalTab, type Pane, type SplitEdge, t
 import { paletteApi, type UserCommand } from "../../lib/paletteApi";
 import { runPaneCommand } from "../../lib/paneCommands";
 import { keysFor, modeNames, type Keymap } from "../../lib/shortcuts";
-import type { LuaRun } from "../../lib/paletteApi";
+import type { LuaAsk, LuaRun } from "../../lib/paletteApi";
 import { errorText } from "../../lib/format";
 import type { Config } from "../../lib/themes";
 import type { Task } from "../../lib/types";
@@ -720,6 +720,41 @@ export async function applyLuaRun(context: PaletteContext, run: LuaRun) {
     await runCommand(context, step.id);
   }
   if (run.actions.length > done) context.applyActions(run.actions.slice(done));
+  if (run.ask) context.openLevel(await askLevel(context, run.ask));
+}
+
+/** The palette step a Lua function asked for; its answer runs the function it gave, which
+ *  may ask the next. */
+async function askLevel(context: PaletteContext, ask: LuaAsk): Promise<PaletteLevel> {
+  const answer = (callback: number) => async (text: string) =>
+    applyLuaRun(context, await paletteApi.answer(callback, text, context.layout(), context.workspace?.folder));
+  switch (ask.kind) {
+    case "input":
+      return {
+        kind: "input",
+        title: ask.prompt,
+        placeholder: ask.placeholder ?? undefined,
+        initial: ask.default ?? undefined,
+        submit: answer(ask.callback),
+      };
+    case "pick_path":
+      return {
+        kind: "path",
+        title: ask.prompt,
+        placeholder: ask.placeholder ?? undefined,
+        mode: ask.mode,
+        base: ask.base ?? (await context.folder()),
+        initial: ask.default ?? undefined,
+        submit: answer(ask.callback),
+      };
+    case "list":
+      return {
+        kind: "list",
+        title: ask.prompt,
+        placeholder: ask.placeholder ?? undefined,
+        items: () => userCommands(context, ask.parent),
+      };
+  }
 }
 
 /** Runs a built-in palette command by its ID, or opens its picker in the palette. */

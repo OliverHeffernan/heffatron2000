@@ -30,6 +30,28 @@ interface Entry {
 
 /** One entry per folder, shared by every pane showing a thread in it. */
 const entries = new Map<string, Entry>();
+/** Told whenever any folder's info arrives, for the state init.lua sees. */
+const anyListeners = new Set<() => void>();
+let version = 0;
+function changed(current: Entry) {
+  current.listeners.forEach((listener) => listener());
+  version += 1;
+  anyListeners.forEach((listener) => listener());
+}
+
+/** The info last fetched for a folder, without asking for it. */
+export const knownThreadInfo = (path: string) => entries.get(path)?.info ?? null;
+
+/** Changes whenever any folder's info arrives. */
+export function useThreadInfoVersion() {
+  return useSyncExternalStore(
+    (listener) => {
+      anyListeners.add(listener);
+      return () => anyListeners.delete(listener);
+    },
+    () => version,
+  );
+}
 /** Folders waiting for a free slot, with whether to look the pull request up again. */
 const queue: [string, boolean][] = [];
 /** At most this many folders run Git at once, however many panes are open. */
@@ -56,7 +78,7 @@ function pump() {
     invoke<ThreadInfo>("thread_info", { path, refreshPr })
       .then((info) => {
         current.info = info;
-        current.listeners.forEach((listener) => listener());
+        changed(current);
       })
       // The panel keeps what it showed; the next refresh tries again.
       .catch(() => {})
@@ -79,7 +101,7 @@ export function request(path: string, refreshPr = false, force = false) {
   if (!desktop) {
     if (current.info) return;
     current.info = demoThreadInfo(path);
-    current.listeners.forEach((listener) => listener());
+    changed(current);
     return;
   }
   if (current.inflight) {

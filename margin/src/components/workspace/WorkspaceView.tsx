@@ -25,6 +25,7 @@ import {
   type WidgetTab,
 } from "../../lib/layout";
 import type { TabMark, TabStatus } from "../../lib/tabStatus";
+import { forgetTabs, publishTabs, type TabInfo } from "../../lib/tabInfo";
 import { rememberShell, shellName } from "../../lib/shellName";
 import { terminalTabs } from "../../lib/terminalTabs";
 import type { Task } from "../../lib/types";
@@ -188,6 +189,20 @@ export function WorkspaceView(props: WorkspaceViewProps) {
     if (item.file) return item.file.path.split(/[\\/]/).at(-1)!;
     return programs[item.id] ?? shellName();
   }
+
+  // init.lua sees every tab's name, program and status dot, whatever is on screen.
+  useEffect(() => {
+    const tabs: Record<string, TabInfo> = {};
+    for (const item of panesOf(workspace.layout).flatMap((pane) => pane.tabs)) {
+      tabs[item.id] = {
+        title: item.name || label(item),
+        ...(item.widget === "terminal" && programs[item.id] ? { program: programs[item.id] } : {}),
+        ...(status(item) ? { status: status(item) } : {}),
+      };
+    }
+    publishTabs(workspace.id, tabs);
+  });
+  useEffect(() => () => forgetTabs(workspace.id), [workspace.id]);
 
   return (
     <div

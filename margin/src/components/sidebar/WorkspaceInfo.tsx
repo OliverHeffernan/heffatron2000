@@ -1,7 +1,10 @@
-import { useLayoutEffect, useRef } from "react";
+import { useContext, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { Folder } from "lucide-react";
+import { SelectThread } from "../../lib/allTasks";
+import { useRendered } from "../../lib/luaUi";
 import { useThreadInfo } from "../../lib/threadInfo";
+import { CardRows } from "../app/Segments";
 import { ThreadInfoRows } from "../info/ThreadInfoPanel";
 import "../info/ThreadInfoPanel.css";
 
@@ -12,6 +15,8 @@ const gap = 6;
 
 interface WorkspaceInfoProps {
   id: string;
+  /** The workspace's own ID, whose rows init.lua's heffatron.ui.workspace_tooltip drew. */
+  workspaceId: string;
   folder: string;
   /** A thread in the workspace is working, so its folder is checked again every so often. */
   busy: boolean;
@@ -24,8 +29,10 @@ interface WorkspaceInfoProps {
 
 /** A hovered workspace's folder with the thread info panel's branch, changes and pull
  *  request, beside the sidebar next to the row. Never takes focus. */
-export function WorkspaceInfo({ id, folder, busy, row, enter, leave }: WorkspaceInfoProps) {
+export function WorkspaceInfo({ id, workspaceId, folder, busy, row, enter, leave }: WorkspaceInfoProps) {
   const info = useThreadInfo(folder, busy);
+  const rows = useRendered()?.workspaceTooltips[workspaceId];
+  const select = useContext(SelectThread);
   const card = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
@@ -78,6 +85,8 @@ export function WorkspaceInfo({ id, folder, busy, row, enter, leave }: Workspace
     };
   }, [row]);
 
+  // init.lua's function returned no rows: nothing to show.
+  if (rows && !rows.length) return null;
   return createPortal(
     <div
       ref={card}
@@ -87,11 +96,17 @@ export function WorkspaceInfo({ id, folder, busy, row, enter, leave }: Workspace
       onPointerEnter={enter}
       onPointerLeave={leave}
     >
-      <div className="thread-info-row" title={folder}>
-        <Folder size={13} aria-hidden="true" />
-        <span className="workspace-info-folder">{folder}</span>
-      </div>
-      <ThreadInfoRows info={info} />
+      {rows ? (
+        <CardRows rows={rows} select={select} />
+      ) : (
+        <>
+          <div className="thread-info-row" title={folder}>
+            <Folder size={13} aria-hidden="true" />
+            <span className="workspace-info-folder">{folder}</span>
+          </div>
+          <ThreadInfoRows info={info} />
+        </>
+      )}
     </div>,
     document.body,
   );

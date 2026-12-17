@@ -38,6 +38,11 @@ heffatron.keymap.set("", "<C-s>h", "pane_left")  -- tmux-style chord in every mo
 | `heffatron.chat_full_width = true` | Lets the chat column, its composer and approval requests fill the pane instead of stopping at 820px. Default `false`. |
 | `heffatron.config_dir` | This folder. |
 | `heffatron.palette.add(spec)` | Adds a command to the command palette. See below. |
+| `heffatron.statusbar.left = { … }`, `.right = { … }` | What the status bar shows. See [Status bar, tooltip and chat card](#status-bar-tooltip-and-chat-card). |
+| `heffatron.ui.workspace_tooltip = function(ws) … end` | The card beside the sidebar when the pointer rests on a workspace. |
+| `heffatron.ui.chat_card = function(thread) … end` | The card at the top right of a chat. |
+| `heffatron.ui.input{…}`, `.pick_path{…}`, `.list{…}` | Palette steps that ask for something. See [Commands with several steps](#commands-with-several-steps). |
+| `heffatron.git.branches(dir)`, `.worktrees(dir)` | Read-only Git lookups for palette commands and key bindings. |
 | `heffatron.app.<action>{...}` | Changes the window from a palette command or key binding. See below. |
 | `require("themes.dark")`, `dofile("x.lua")` | Load other files from this folder. |
 
@@ -96,7 +101,9 @@ A spec is `{ title = "…", description = "…", run = function }` or, instead o
 | `move_tab{ tab, pane, before }`, `swap_panes{ pane, with }`, `focus{ tab or pane }`, `resize{ pane, ratio }`, `close_tab{ tab }` | `close_tab` fails on a busy tab: a terminal with a program other than its shell in front, or a chat whose turn is working, waiting for approval or asking. Only you can close those, from the window. |
 | `type{ tab, text }` | Types into a shell's prompt without pressing Enter. |
 | `command("id")` | Runs one of the command palette's built-in commands, such as `"tab.file"` or `"pane.equalize"`; one that asks for something, such as a path, opens its picker. **Command IDs for key bindings…** in the palette lists every ID. |
-| `state()` | The window: `active`, `focusedPane` and `workspaces`, each with `id`, `name`, `folder` and `panes` (`id`, `area`, `tabs`). |
+| `state()` | Everything on screen, the same whatever has the keyboard. See [The window's state](#the-windows-state). |
+| `focused()` | `{ workspace, pane, tab }`: the IDs of the workspace on screen, its focused pane and that pane's open tab. |
+| `workspace(id)`, `pane(id)`, `tab(id)`, `thread(id)` | One item from `state()` by ID, or nil. A pane also has its `workspace`, a tab its `pane` and `workspace`, and a thread the `tabs` showing it and their `workspaces`. |
 
 `open = { chat = { prompt, agent, model, folder, title, branch = "…" | worktree = "…" } }` starts a new thread and opens its chat in the tab. Every field is optional:
 
@@ -120,6 +127,134 @@ heffatron.app.new_workspace({
 Nothing here changes the workspace on screen, the keyboard focus or the tab a visible pane shows unless it asks: `focus = true`, `focus{}` or `select_workspace{}`. A tab opened into a pane on screen waits behind the one shown. Every action can name any workspace, pane or tab by ID, on screen or not.
 
 Workspaces, panes and tabs are named by ID (from `state()`), `"active"` for what is on screen, or `"@label"` for something an earlier call in the same command made with `as = "label"`. Folders and files are relative to the workspace on screen; `~/` is your home folder. Changes apply in order after the function returns; one that fails is shown and skipped.
+
+### The window's state
+
+`heffatron.app.state()` returns what the window shows, built from the screen and never from where the keyboard is, so a command gives the same answer from any pane:
+
+| | |
+|---|---|
+| `mode`, `chord`, `chord_text` | The navigation mode (`"PANES"`), the keys of a chord typed so far (`{ "<C-s>" }`) and how the status bar writes them (`"⌃S"`). |
+| `active` | The ID of the workspace on screen. |
+| `sidebar` | `{ open, side }`. |
+| `workspaces` | In the window's order, each with `id`, `name`, `folder`, `active`, `order` (its place in the sidebar, from 1), `status` (`"idle"`, `"running"`, `"needsApproval"` or `"error"`), `label` and `detail` (the sidebar's summary), `git` and `panes`. |
+| a workspace's `panes` | `id`, `area` (`{ x, y, width, height }` in percent), `active_tab` and `tabs`. |
+| a pane's `tabs` | `id`, `kind` (`"terminal"`, `"editor"`, `"chat"` or `"browser"`), `active`, `title` (as its tab shows it), `name` (one you gave it), `status` (its dot: `"working"`, `"attention"`, `"failed"`, `"done"` or nil), `program` (a terminal's foreground program, such as `"nvim"`), `cwd` (a terminal's folder), `thread`, `url` and `file`. |
+| `threads` | Every thread: `id`, `title`, `status`, `status_text`, `working`, `needs_you`, `approvals`, `agent`, `model`, `effort`, `branch`, `worktree`, `repo`, `archived`, `parent`, `subthreads` (IDs), `created`, `status_since`, `error` and `git`. |
+| `git` | A folder's Git state once the window has looked it up, else nil: `branch`, `detached`, `base`, `ahead`, `files_changed`, `added`, `removed`, `untracked` and `pr` (`{ number, url, state }`). |
+
+## Status bar, tooltip and chat card
+
+The status bar, the workspace tooltip and the chat card are drawn by Lua, made with this API before `init.lua` runs. Each built-in piece is kept in `heffatron.ui.defaults`, so you can put it back or build on it.
+
+```lua
+local defaults = heffatron.ui.defaults
+heffatron.statusbar.left = {
+  function(state) return { text = state.mode, style = "pill", bg = "accent", fg = "#000000", bold = true } end,
+  defaults.location,                                   -- workspace > folder
+  function(state)
+    local tab = heffatron.app.tab(heffatron.app.focused().tab)
+    if tab and tab.program then return { { icon = "\u{e795}", fg = "green" }, " " .. tab.program } end
+  end,
+}
+heffatron.statusbar.right = {                           -- the first is right-most
+  defaults.chord,
+  function(state)
+    local busy = 0
+    for _, thread in ipairs(state.threads) do if thread.working then busy = busy + 1 end end
+    if busy > 0 then return { icon = "spinner", text = busy .. " working", style = "pill", fg = "warning" } end
+  end,
+}
+```
+
+Each side is a list of segments, or functions that take the window's state and return one (nil shows nothing). Functions run again whenever anything in the state changes, so keep them quick; `heffatron.git` is refused while drawing. The defaults are `left = { defaults.mode, defaults.location }` and `right = { defaults.chord }`.
+
+A segment is a string, a part, or a list of parts. A part is a table of:
+
+| | |
+|---|---|
+| `text` | Its text. |
+| `icon` | A Nerd Font glyph (`"\u{e0a0}"`; the symbols are bundled), or one of `chevron-right folder git-branch git-commit git-pull-request spinner question shield-alert circle-alert info terminal message globe bot check x clock`. |
+| `fg`, `bg` | A theme colour name from `heffatron.colors`, such as `"accent"` or `"green"`, or `"#rrggbb"`. |
+| `style` | `"pill"`, `"badge"` (an outlined pill), `"mode"` (like the mode), `"keys"` (like a chord) or `"code"` (monospace). |
+| `bold`, `small`, `grow` | `grow` takes the free width, as a sub-thread's title does. |
+| `title`, `link`, `thread` | A hover tooltip; a web address it opens; a thread it opens when clicked. |
+
+A part can also list parts to run together, such as `{ { text = "+3", fg = "green" }, " ", { text = "−1", fg = "red" } }`. A segment or part that fails shows its error in red in its place.
+
+```lua
+heffatron.ui.workspace_tooltip = function(ws)
+  local rows = { { { icon = "folder" }, { text = ws.folder, style = "code" } } }
+  for _, pane in ipairs(ws.panes) do
+    for _, tab in ipairs(pane.tabs) do
+      if tab.program then rows[#rows + 1] = { { icon = "terminal" }, tab.program .. " in " .. tab.cwd } end
+    end
+  end
+  return rows
+end
+
+heffatron.ui.chat_card = function(thread)
+  local rows = heffatron.ui.defaults.git_rows(thread.git)   -- branch, changes, pull request
+  table.insert(rows, 1, { { icon = "bot" }, { text = thread.agent .. " · " .. (thread.model or "default"), style = "pill" } })
+  return rows
+end
+```
+
+Both get one item from `state()` (a workspace, or a thread with its `tabs` and `workspaces`) and return a list of rows; no rows hides the card. A row is a segment, with these fields beside its parts: `style = "heading"` starts a section whose following `thread` rows are listed under it, as the sub-threads are; `style = "code"` sets it in monospace; `indent` lines it up with the text after the icons above; `separator` draws a line above it; and `title`, `link` and `thread` work as on a part. `defaults.git_rows(git)` gives the built-in branch, changes and pull request rows.
+
+## Commands with several steps
+
+A palette command can ask for something and carry on with the answer. Each of these is the last thing a function asks for: it shows its step once the function's changes are made, and calls the function you give it with the answer, which may change the window, ask the next step, or both.
+
+| | |
+|---|---|
+| `heffatron.ui.input({ prompt, placeholder, default }, function(text) … end)` | A text field. |
+| `heffatron.ui.pick_path({ prompt, placeholder, default, base, mode }, function(path) … end)` | The palette's folder picker (`mode = "dir"`, the default) or file picker (`"file"`); the path is absolute and exists. `base` is where relative paths start, else the focused tab's folder. |
+| `heffatron.ui.list({ prompt, placeholder, children })` | A list of palette commands, `children` as in `heffatron.palette.add`. |
+| `heffatron.git.branches(dir)` | The repository's local and remote-tracking branches: `name`, `ref`, `remote`, `current` and `checkout` (the folder that has it checked out, or nil). Never contacts a remote. |
+| `heffatron.git.worktrees(dir)` | Its checkouts, the main one first: `path`, `head`, `branch`, `detached`, `bare`, `locked` and `main`. |
+
+A relative `dir` is in the workspace on screen. Escape at any step ends the command. This command, which is an example and not built in, picks a project, then one of its checkouts or a new branch, then a prompt, and opens a workspace with a chat working on it:
+
+```lua
+local function start_chat(folder, where)
+  heffatron.ui.input({ prompt = "Prompt", placeholder = "What should the agent do?" }, function(prompt)
+    local chat = { prompt = prompt, folder = folder, agent = "claude" }
+    if where.worktree then chat.worktree = where.worktree else chat.branch = where.branch end
+    heffatron.app.new_workspace({
+      folder = where.worktree or folder,
+      name = where.branch or prompt:sub(1, 30),
+      open = { chat = chat },
+      focus = true,
+    })
+  end)
+end
+
+heffatron.palette.add({
+  title = "Start work…",
+  run = function()
+    heffatron.ui.pick_path({ prompt = "Project", base = "~/code" }, function(folder)
+      local choices = {}
+      for _, tree in ipairs(heffatron.git.worktrees(folder)) do
+        choices[#choices + 1] = {
+          title = tree.branch or tree.path,
+          description = tree.path,
+          run = function() start_chat(folder, { worktree = tree.path }) end,
+        }
+      end
+      choices[#choices + 1] = {
+        title = "New branch…",
+        run = function()
+          heffatron.ui.input({ prompt = "Branch", default = "work/" }, function(branch)
+            start_chat(folder, { branch = branch })
+          end)
+        end,
+      }
+      heffatron.ui.list({ prompt = "Checkout", children = choices })
+    end)
+  end,
+})
+```
 
 ## Navigation modes
 

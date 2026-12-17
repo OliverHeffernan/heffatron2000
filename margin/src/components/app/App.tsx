@@ -29,7 +29,11 @@ import {
   replaceTab,
   selectTab,
 } from "../../lib/layout";
-import { useKeyAction, useKeymap } from "../../lib/keymap";
+import { useKeyAction, useKeymap, usePendingChord } from "../../lib/keymap";
+import { renderUi } from "../../lib/luaUi";
+import { screenState } from "../../lib/screenState";
+import { useTabInfoVersion } from "../../lib/tabInfo";
+import { useThreadInfoVersion } from "../../lib/threadInfo";
 import { backgroundTabs, terminalTabs } from "../../lib/terminalTabs";
 import type { CliRequest } from "../../lib/types";
 import { setSystemNotifications, watchThread } from "../../lib/systemNotifications";
@@ -101,6 +105,8 @@ const dialogOpen = () => !!document.querySelector('dialog[open], [role="dialog"]
 export function App() {
   const { state, setState, update, loaded, error, setError, reconnect } = useAppState();
   const { keymap, error: configError, config, dir: configDir } = useConfig();
+  // A reload may change how the status bar and cards are drawn.
+  const configVersion = config;
   const spaces = useWorkspaces();
   const { workspaces, active } = spaces;
   const workspace = workspaces.find((item) => item.id === active);
@@ -395,6 +401,38 @@ export function App() {
   const paletteOpenRef = useRef(paletteOpen);
   paletteOpenRef.current = paletteOpen;
 
+  // What init.lua sees: everything on screen, whatever has the keyboard. The status bar,
+  // chat cards and workspace tooltips are drawn again whenever it changes.
+  const chord = usePendingChord();
+  const tabsVersion = useTabInfoVersion();
+  const gitVersion = useThreadInfoVersion();
+  /** The window for init.lua, with `paneId` as the focused pane of the workspace on screen. */
+  const screenOf = (paneId?: string) =>
+    screenState({
+      mode: navMode,
+      chord,
+      workspaces: latest.current.workspaces,
+      active: latest.current.active,
+      pane:
+        paneId ??
+        focusedPane ??
+        document.querySelector<HTMLElement>(".workspace-view:not([hidden]) .pane-focused[data-pane-id]")?.dataset
+          .paneId,
+      tasks: state.tasks,
+      sidebar: { open: sidebarOpen, side: sidebarRight ? "right" : "left" },
+    });
+  const screen = loaded ? JSON.stringify(screenOf()) : "";
+  useEffect(() => {
+    if (!screen) return;
+    const parsed = JSON.parse(screen);
+    const cards = [...new Set(parsed.state.workspaces.flatMap((item: { panes: { tabs: { thread: string | null }[] }[] }) =>
+      item.panes.flatMap((pane) => pane.tabs.map((tab) => tab.thread).filter(Boolean)),
+    ))] as string[];
+    const tooltips = parsed.state.workspaces.map((item: { id: string }) => item.id);
+    renderUi({ screen: parsed, cards, tooltips });
+    // The versions are folded into the screen; listed so a change redraws.
+  }, [screen, tabsVersion, gitVersion, configVersion]);
+
   /** What the palette's commands act on: the workspace on screen and its focused pane. */
   function paletteContext(): PaletteContext {
     const paneId =
@@ -426,7 +464,7 @@ export function App() {
         }
         return workspace?.folder ?? (desktop ? await homeDir() : "~");
       },
-      layout: () => layoutReport(latest.current, pane?.id, state.tasks),
+      layout: () => screenOf(pane?.id),
       selectWorkspace: (id) => {
         spaces.select(id);
         const item = workspaces.find((space) => space.id === id);
