@@ -152,6 +152,8 @@ export interface Config {
   chordTimeout: number | null;
   /** Heff's own agent and model; unset values use agent and model. */
   heff?: { agent: string | null; model: string | null };
+  /** Installed font families put in front of the bundled fonts, by role. */
+  fonts?: { ui: string | null; mono: string | null; terminal: string | null };
   /** The screen corner notifications stack in. */
   notifications?: NotificationCorner;
   /** How file edits in the chat show their diff. */

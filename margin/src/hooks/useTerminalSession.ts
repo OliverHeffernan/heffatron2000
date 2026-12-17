@@ -3,7 +3,7 @@ import { registerTerminalInput } from "../lib/keymap";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
-import { useTheme } from "../components/ConfigProvider";
+import { useConfig } from "../components/ConfigProvider";
 import { api, desktop } from "../lib/api";
 import { openLink } from "../lib/browser";
 import type { FileReference } from "../lib/fileReferences";
@@ -14,6 +14,17 @@ import type { TerminalEvent, TerminalRoot } from "../lib/types";
 async function loadIconFont() {
   const fonts = await document.fonts.load('12px "Margin Nerd Symbols"', "\ue0b0\uf120\u{f0001}");
   if (!fonts.length) throw new Error("Terminal icon font could not be loaded.");
+}
+
+/** The terminal's font: the stylesheet's terminal stack, with heffatron.fonts.terminal in
+ *  front once ConfigProvider applies it, at the size of chat paragraph text (the root's
+ *  13px × font scale). */
+function terminalFont() {
+  const root = getComputedStyle(document.documentElement);
+  return {
+    fontFamily: root.getPropertyValue("--terminal-mono").trim() || "monospace",
+    fontSize: parseFloat(root.fontSize) || 13,
+  };
 }
 
 function exitStatus(program: string, exitCode: number | null) {
@@ -57,12 +68,26 @@ export function useTerminalSession(
   activity.current = onActivity;
   const signals = useRef(callbacks);
   signals.current = callbacks;
-  const { theme } = useTheme();
+  const { theme, config } = useConfig();
   const palette = useRef(theme.terminal);
   palette.current = theme.terminal;
   useEffect(() => {
     if (terminalRef.current) terminalRef.current.options.theme = theme.terminal;
   }, [theme.terminal]);
+  // Fits the open terminal to its pane again and tells the shell its new size.
+  const refit = useRef(() => {});
+  // ConfigProvider has updated the root's font variables before this runs.
+  const fontScale = config?.fontScale;
+  const terminalFontName = config?.fonts?.terminal;
+  useEffect(() => {
+    const terminal = terminalRef.current;
+    if (!terminal) return;
+    const { fontFamily, fontSize } = terminalFont();
+    if (terminal.options.fontFamily === fontFamily && terminal.options.fontSize === fontSize) return;
+    terminal.options.fontFamily = fontFamily;
+    terminal.options.fontSize = fontSize;
+    refit.current();
+  }, [fontScale, terminalFontName]);
   const path = file?.path;
   const line = file?.line;
   const opening = path ? "Opening Neovim…" : "Opening local shell…";
@@ -82,10 +107,7 @@ export function useTerminalSession(
     const early: TerminalEvent[] = [];
     const terminal = new Terminal({
       cursorBlink: true,
-      fontSize: 12,
-      // FiraCode Nerd Font is used when installed; the bundled symbols cover icons otherwise.
-      fontFamily:
-        '"FiraCode Nerd Font", "FiraCode Nerd Font Mono", "Fira Code", "JetBrains Mono Variable", "Margin Nerd Symbols", monospace',
+      ...terminalFont(),
       lineHeight: 1,
       // Drawn box, block and powerline glyphs fill their cells, so rows meet without gaps.
       customGlyphs: true,
@@ -165,19 +187,20 @@ export function useTerminalSession(
     // passing widths leave copies of the prompt stacked in the scrollback.
     let settle: number | undefined;
     let sent = "";
+    const fitNow = () => {
+      if (!alive || !visible()) return;
+      fit.fit();
+      if (!session || exited) return;
+      const size = `${terminal.cols}x${terminal.rows}`;
+      if (size === sent) return;
+      sent = size;
+      void api.resizeTerminal(session, terminal.cols, terminal.rows).catch(failure);
+    };
     const resize = () => {
       cancelAnimationFrame(frame);
       window.clearTimeout(settle);
       settle = window.setTimeout(() => {
-        frame = requestAnimationFrame(() => {
-          if (!alive || !visible()) return;
-          fit.fit();
-          if (!session || exited) return;
-          const size = `${terminal.cols}x${terminal.rows}`;
-          if (size === sent) return;
-          sent = size;
-          void api.resizeTerminal(session, terminal.cols, terminal.rows).catch(failure);
-        });
+        frame = requestAnimationFrame(fitNow);
       }, 150);
     };
     const open = async () => {
@@ -212,6 +235,7 @@ export function useTerminalSession(
       if (visible()) terminal.focus();
       observer = new ResizeObserver(resize);
       observer.observe(element);
+      refit.current = fitNow;
     };
     open().catch((reason) => {
       if (alive) setStatus("");
@@ -219,6 +243,7 @@ export function useTerminalSession(
     });
     return () => {
       alive = false;
+      refit.current = () => {};
       cancelAnimationFrame(frame);
       window.clearTimeout(settle);
       observer?.disconnect();

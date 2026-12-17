@@ -14,12 +14,16 @@
   /* The chat column's width cap; heffatron.chat_full_width sets it to none. */
   --chat-width: 820px;
   /* JetBrains IDEs ship Inter for the interface and JetBrains Mono for code. */
-  --sans: "Inter Variable", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "Cascadia Code", Consolas, monospace;
+  --sans-default: "Inter Variable", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --mono-default: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "Cascadia Code", Consolas, monospace;
   /* Terminal text: Nerd Font icons, Powerline glyphs and other private-use characters come
-     from a Nerd Font when installed, else the bundled symbols. Keep in step with the xterm
-     fontFamily in hooks/useTerminalSession.ts. */
-  --terminal-mono: "FiraCode Nerd Font", "FiraCode Nerd Font Mono", "Fira Code", "JetBrains Mono Variable", "Margin Nerd Symbols", monospace;
+     from a Nerd Font when installed, else the bundled symbols. Live terminals read the
+     computed --terminal-mono, so this is their font too. */
+  --terminal-mono-default: "FiraCode Nerd Font", "FiraCode Nerd Font Mono", "Fira Code", "JetBrains Mono Variable", "Margin Nerd Symbols", monospace;
+  /* heffatron.fonts puts its font in front of these; see ConfigProvider. */
+  --sans: var(--sans-default);
+  --mono: var(--mono-default);
+  --terminal-mono: var(--terminal-mono-default);
   font-family: var(--sans);
   font-size: calc(13px * var(--font-scale));
   line-height: 1.5;

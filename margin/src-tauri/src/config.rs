@@ -178,6 +178,8 @@ pub struct Config {
     pub chord_timeout: Option<u64>,
     /// Heff's own agent and model; unset values fall back to `agent` and `model`.
     pub heff: HeffConfig,
+    /// Font families put in front of the bundled ones.
+    pub fonts: Fonts,
     /// The screen corner notifications stack in.
     pub notifications: String,
     /// Accept every approval request agents make, without asking.
@@ -192,6 +194,17 @@ pub struct Config {
 pub struct HeffConfig {
     pub agent: Option<String>,
     pub model: Option<String>,
+}
+
+/// A font family name for each role; None uses the bundled fonts alone.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Fonts {
+    /// Interface and chat text.
+    pub ui: Option<String>,
+    /// Code, paths and other monospaced text.
+    pub mono: Option<String>,
+    /// Terminals and saved terminal output.
+    pub terminal: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -304,7 +317,20 @@ pub fn read(dir: &Path) -> Loaded {
 
 const PRELUDE: &str = r##"
 local load_file, colors_keys, terminal_keys, actions, parse_keys, dir, agents, app_call, app_names, modes = ...
-local state = { scheme = "dark", sidebar = "left", font_scale = 1.1, colors = {}, terminal = {}, keymap = {}, keymap_functions = {}, executables = {}, palette = {}, heff = {}, notifications = "bottom-right", auto_approve = false, diff = "inline", chat_full_width = false, panes_mode = true }
+local state = { scheme = "dark", sidebar = "left", font_scale = 1.1, colors = {}, terminal = {}, keymap = {}, keymap_functions = {}, executables = {}, palette = {}, heff = {}, fonts = {}, notifications = "bottom-right", auto_approve = false, diff = "inline", chat_full_width = false, panes_mode = true }
+-- One font family name per role; the bundled fonts stay behind it as fallbacks.
+local font_fields = { ui = true, mono = true, terminal = true }
+local function set_font(key, value, level)
+  if not font_fields[key] then error(("unknown heffatron.fonts field %q: use ui, mono or terminal"):format(tostring(key)), level + 1) end
+  if value ~= nil then
+    local name = type(value) == "string" and value:match("^%s*(.-)%s*$")
+    if not name or name == "" or name:find("[\"'\\,;{}%c]") then
+      error(("heffatron.fonts.%s must be one font's name, such as \"Fira Code\", or nil"):format(key), level + 1)
+    end
+    value = name
+  end
+  state.fonts[key] = value
+end
 local heff_fields = {
   agent = function(v) return v == nil or agents[v], "an agent ID or nil" end,
   model = function(v) return v == nil or (type(v) == "string" and v ~= ""), "a model name or nil" end,
@@ -346,6 +372,10 @@ local api = {
   heff = setmetatable({}, {
     __index = function(_, key) return state.heff[key] end,
     __newindex = function(_, key, value) set_heff(key, value, 2) end,
+  }),
+  fonts = setmetatable({}, {
+    __index = function(_, key) return state.fonts[key] end,
+    __newindex = function(_, key, value) set_font(key, value, 2) end,
   }),
 }
 -- Palette commands: { title, description?, run? | children? }, where children is a list
@@ -528,6 +558,15 @@ heffatron = setmetatable({}, {
       end
       state.heff = {}
       for field in pairs(heff_fields) do set_heff(field, value[field], 2) end
+      return
+    end
+    if key == "fonts" then
+      if type(value) ~= "table" then error('heffatron.fonts must be a table such as { ui = "Inter", mono = "Fira Code" }', 2) end
+      for field in pairs(value) do
+        if not font_fields[field] then error(("unknown heffatron.fonts field %q: use ui, mono or terminal"):format(tostring(field)), 2) end
+      end
+      state.fonts = {}
+      for field in pairs(font_fields) do set_font(field, value[field], 2) end
       return
     end
     local check = scalars[key]
@@ -903,6 +942,14 @@ fn run(
             HeffConfig {
                 agent: heff.get("agent")?,
                 model: heff.get("model")?,
+            }
+        },
+        fonts: {
+            let fonts: Table = state.get("fonts")?;
+            Fonts {
+                ui: fonts.get("ui")?,
+                mono: fonts.get("mono")?,
+                terminal: fonts.get("terminal")?,
             }
         },
         notifications: state.get("notifications")?,

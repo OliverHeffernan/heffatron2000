@@ -67,6 +67,16 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
     root.setProperty("--font-scale", String(config.fontScale));
     if (config.chatFullWidth) root.setProperty("--chat-width", "none");
     else root.removeProperty("--chat-width");
+    // The backend allows only plain family names, so quoting one is safe.
+    for (const [role, variable] of [
+      ["ui", "--sans"],
+      ["mono", "--mono"],
+      ["terminal", "--terminal-mono"],
+    ] as const) {
+      const name = config.fonts?.[role];
+      if (name) root.setProperty(variable, `"${name}", var(${variable}-default)`);
+      else root.removeProperty(variable);
+    }
   }, [config]);
   const keymap = useMemo(() => config?.keymap ?? [], [config]);
   const value = useMemo(

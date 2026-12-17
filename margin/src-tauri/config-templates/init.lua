@@ -15,6 +15,8 @@
 --   heffatron.executables.<agent> = "path"   CLI executable when not on PATH
 --   heffatron.sidebar = "left" | "right"
 --   heffatron.font_scale = 1.1               text size multiplier, 0.5 to 2
+--   heffatron.fonts = { ui = "Inter", mono = "Fira Code", terminal = "Menlo" }
+--                                            installed fonts to use; bundled ones fill gaps
 --   heffatron.chat_full_width = true         chat fills its pane instead of 820px
 --   heffatron.heff = { agent = "claude", model = "name" }  Heff's own agent and model
 --   heffatron.notifications = "bottom-right" corner for notifications (or top-left, ...)
@@ -51,6 +53,7 @@ require("keymap")
 
 -- heffatron.sidebar = "right"
 -- heffatron.font_scale = 1.2
+-- heffatron.fonts.mono = "Fira Code"
 
 -- Command palette (cmd+shift+p). Your own commands:
 -- heffatron.palette.add({ title = "Projects", children = {

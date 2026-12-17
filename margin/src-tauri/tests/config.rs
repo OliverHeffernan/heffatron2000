@@ -427,3 +427,75 @@ fn init_lua_replaces_the_settings_panel_and_keeps_paths_saved_by_older_versions(
         assert!(error.contains(expected), "{source}: {error}");
     }
 }
+
+#[test]
+fn fonts_are_set_whole_or_one_field_at_a_time_and_bad_names_are_reported() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let run = |lua: &str| {
+        fs::write(dir.join("init.lua"), lua).unwrap();
+        config::load(dir)
+    };
+    assert_eq!(run("").unwrap().fonts, config::Fonts::default());
+
+    let whole = run(r#"heffatron.fonts = { ui = "SF Pro Text", mono = "  Fira Code ", terminal = "MesloLGS NF" }"#)
+        .unwrap()
+        .fonts;
+    assert_eq!(whole.ui.as_deref(), Some("SF Pro Text"));
+    assert_eq!(whole.mono.as_deref(), Some("Fira Code"));
+    assert_eq!(whole.terminal.as_deref(), Some("MesloLGS NF"));
+
+    // A table replaces every field; single fields change only themselves and read back.
+    let fields = run(r#"
+        heffatron.fonts = { ui = "Avenir", terminal = "Menlo" }
+        heffatron.fonts = { mono = "Iosevka" }
+        heffatron.fonts.terminal = "Hack"
+        assert(heffatron.fonts.mono == "Iosevka" and heffatron.fonts.ui == nil)
+        heffatron.fonts.mono = nil
+        "#)
+    .unwrap()
+    .fonts;
+    assert_eq!(
+        fields,
+        config::Fonts {
+            ui: None,
+            mono: None,
+            terminal: Some("Hack".into()),
+        }
+    );
+
+    for (lua, expected) in [
+        (
+            r#"heffatron.fonts = "Fira Code""#,
+            "init.lua:1: heffatron.fonts must be a table",
+        ),
+        (
+            r#"heffatron.fonts = { code = "Fira Code" }"#,
+            "init.lua:1: unknown heffatron.fonts field \"code\": use ui, mono or terminal",
+        ),
+        (
+            "\nheffatron.fonts.sans = 'Inter'",
+            "init.lua:2: unknown heffatron.fonts field \"sans\"",
+        ),
+        (
+            "heffatron.fonts.ui = 12",
+            "heffatron.fonts.ui must be one font's name",
+        ),
+        (
+            "heffatron.fonts.ui = '  '",
+            "heffatron.fonts.ui must be one font's name",
+        ),
+        // A list or anything that could end the CSS value is refused, not half-applied.
+        (
+            "heffatron.fonts.mono = 'Fira Code, Menlo'",
+            "heffatron.fonts.mono must be one font's name",
+        ),
+        (
+            r#"heffatron.fonts.terminal = 'Menlo"; color: red'"#,
+            "heffatron.fonts.terminal must be one font's name",
+        ),
+    ] {
+        let error = run(lua).unwrap_err();
+        assert!(error.contains(expected), "{lua}: {error}");
+    }
+}
