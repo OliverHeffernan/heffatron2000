@@ -2049,3 +2049,66 @@ fn inline_terminal_styled_transcripts_keep_their_colours_across_restarts() {
     assert_eq!(cleared.text, "$");
     assert_eq!(cleared.styled, None);
 }
+
+// Multi-threaded like the app, so the chat can act while the end of the turn runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_sent_while_a_finished_turn_wraps_up_starts_the_next_turn() {
+    let fixture = tempfile::tempdir().unwrap();
+    let repo = fixture.path().join("project");
+    repository(&repo);
+    let peer = fixture.path().join("codex fixture.py");
+    fs::write(&peer, include_str!("fixtures/codex.py")).unwrap();
+    fs::set_permissions(&peer, fs::Permissions::from_mode(0o755)).unwrap();
+    let service = Service::open(fixture.path().join("state"), |_| {}).unwrap();
+    service
+        .save_settings(&Settings {
+            harness: "codex".into(),
+            executables: [("codex".to_string(), peer.to_string_lossy().into())].into(),
+            model: None,
+        })
+        .unwrap();
+    let task = service
+        .create_task(repo.to_str().unwrap(), "Wrap up", None)
+        .unwrap();
+    service
+        .start(&task.id, Action::Code("LEAVE_FILES 5000".into(), vec![]))
+        .unwrap();
+    // The agent has answered, but the thread still shows as running while the app saves
+    // the turn's diff, so the chat sends the next message as a steer, as the window does.
+    // Polled with a thread sleep: the diff is saved by blocking code, which stalls Tokio timers.
+    let answered = loop {
+        let task = service.task(&task.id).unwrap();
+        if task.messages.iter().any(|m| m.text == "Left 5000 files.") {
+            break task;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(answered.status, "running");
+    let started = std::time::Instant::now();
+    service
+        .steer(&task.id, "ANSWERED".into(), vec![])
+        .await
+        .unwrap();
+    eprintln!("steer returned after {:?}", started.elapsed());
+    let finished = wait_for(&service, &task.id, |t| {
+        t.status != "running" && t.messages.iter().any(|m| m.text == "ANSWERED")
+    })
+    .await;
+    assert_eq!(finished.status, "idle", "{:?}", finished.error);
+    let texts: Vec<&str> = finished
+        .messages
+        .iter()
+        .filter(|m| m.role == "user" || m.role == "assistant")
+        .map(|m| m.text.as_str())
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "LEAVE_FILES 5000",
+            "Left 5000 files.",
+            "ANSWERED",
+            "Thanks, I will edit that one."
+        ]
+    );
+    service.shutdown().await;
+}

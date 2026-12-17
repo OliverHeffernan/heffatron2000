@@ -1,7 +1,7 @@
 use crate::model::{id, now, Branch, ChangedFile, CheckoutIdentity, Hunk, Snapshot};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fs,
     io::Read,
     path::{Path, PathBuf},
@@ -386,6 +386,19 @@ pub fn capture(root: &Path, base: &str) -> Result<Snapshot, String> {
     {
         files.insert(path, ("A".into(), true));
     }
+    // Sizes in the base, read in one call: asking Git once per file started thousands of
+    // processes when a turn left many untracked files, which took minutes on Windows.
+    let mut old_sizes = HashMap::<String, u64>::new();
+    if !files.is_empty() {
+        let tree = output(root, &["ls-tree", "-r", "-l", "-z", base])?.stdout;
+        for entry in nul_paths(&tree)? {
+            if let Some((meta, path)) = entry.split_once('\t') {
+                if let Some(size) = meta.split_whitespace().nth(3).and_then(|s| s.parse().ok()) {
+                    old_sizes.insert(path.to_string(), size);
+                }
+            }
+        }
+    }
     let mut snapshot = Snapshot {
         id: id(),
         created_at: now(),
@@ -399,10 +412,7 @@ pub fn capture(root: &Path, base: &str) -> Result<Snapshot, String> {
     for (path, (status, untracked)) in files {
         let full = root.join(&path);
         let metadata = fs::symlink_metadata(&full).ok();
-        let old_size = text(root, &["cat-file", "-s", &format!("{base}:{path}")])
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(0);
+        let old_size = old_sizes.get(&path).copied().unwrap_or(0);
         let size = metadata
             .as_ref()
             .map(|m| m.len())

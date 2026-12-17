@@ -104,6 +104,9 @@ struct Runtime {
     cancelled: AtomicBool,
     /// Set while a coding turn is running and can take steered input.
     steerable: AtomicBool,
+    /// Set once the agent ended the turn, while the app still saves its diff and closes
+    /// the agent. The thread shows as running until then, but cannot be steered.
+    ended: AtomicBool,
     /// The most hops any message that reached this turn has come since a user's message.
     hops: AtomicU32,
     /// Whether this turn messaged the thread's parent, which then replaces its result report.
@@ -390,8 +393,10 @@ impl Service {
         ))])
     }
     /// Sends a message into the thread's running coding turn, which reads it as soon as it can.
+    /// When the agent already ended the turn and the app is still wrapping it up, the
+    /// message starts the next turn once it has.
     pub async fn steer(
-        &self,
+        self: &Arc<Self>,
         task_id: &str,
         text: String,
         files: Vec<NewAttachment>,
@@ -399,6 +404,22 @@ impl Service {
         validate_input(&text, &files)?;
         let runtime = self.active.lock().unwrap().get(task_id).cloned();
         let runtime = runtime.ok_or("No turn is running to steer. Send the message instead.")?;
+        if runtime.ended.load(Ordering::Relaxed) {
+            let deadline = Instant::now() + Duration::from_secs(600);
+            loop {
+                let current = self.active.lock().unwrap().get(task_id).cloned();
+                match current {
+                    Some(current) if Arc::ptr_eq(&current, &runtime) => {}
+                    // Another message started a turn first; this one goes into it.
+                    Some(_) => return Box::pin(self.steer(task_id, text, files)).await,
+                    None => return self.start(task_id, Action::Code(text, files)),
+                }
+                if Instant::now() > deadline {
+                    return Err("The last turn is still finishing. Try again in a moment.".into());
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
         if self.task(task_id)?.status != "running" {
             return Err("Only a running coding turn can be steered.".into());
         }
@@ -986,6 +1007,7 @@ impl Service {
                 session: tokio::sync::Mutex::new(None),
                 cancelled: AtomicBool::new(false),
                 steerable: AtomicBool::new(false),
+                ended: AtomicBool::new(false),
                 hops: AtomicU32::new(match &action {
                     Action::Deliver(delivery) => delivery.hops,
                     _ => 0,
@@ -2292,6 +2314,7 @@ impl Service {
             match session.next_event().await {
                 Event::TurnEnded(end) => {
                     runtime.steerable.store(false, Ordering::Relaxed);
+                    runtime.ended.store(true, Ordering::Relaxed);
                     return match end {
                         TurnEnd::Completed(text) => Ok(text),
                         TurnEnd::Interrupted => {

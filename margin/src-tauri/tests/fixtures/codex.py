@@ -72,6 +72,13 @@ def run(params, turn, cancelled):
         answer = send_messages([{"to": sender(prompt) or prompt.split()[-1], "text": "PING_PONG"}])
     elif coding and "ASK_QUESTION" in prompt:
         answer = "I looked at both options.\n\n```text\nnot a question\n```\n\nWhich file should I edit?"
+    elif coding and "LEAVE_FILES " in prompt:
+        # Build output the checkout does not ignore, which the end of the turn has to diff.
+        count = int(prompt.split("LEAVE_FILES ", 1)[1].split()[0])
+        Path("out").mkdir(exist_ok=True)
+        for i in range(count):
+            Path(f"out/{i}.txt").write_text(f"{i}\n")
+        answer = f"Left {count} files."
     elif coding and "ANSWERED" in prompt:
         answer = "Thanks, I will edit that one."
     elif coding and "QUICK" in prompt:
