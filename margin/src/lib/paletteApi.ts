@@ -19,6 +19,8 @@ export interface LuaRun {
   /** A palette step to show once the rest is done, from heffatron.ui.input, .pick_path or
    *  .list; its answer goes back with `answer`. */
   ask: LuaAsk | null;
+  /** Text for the clipboard, from heffatron.app.copy. */
+  copy: string | null;
 }
 export type LuaAsk =
   | { kind: "input"; prompt: string; placeholder: string | null; default: string | null; callback: number }

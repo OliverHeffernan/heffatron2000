@@ -100,6 +100,7 @@ A spec is `{ title = "…", description = "…", run = function }` or, instead o
 | `split{ pane or tab, edge = "left"/"right"/"top"/"bottom", open, focus, as }` | |
 | `move_tab{ tab, pane, before }`, `swap_panes{ pane, with }`, `focus{ tab or pane }`, `resize{ pane, ratio }`, `close_tab{ tab }` | `close_tab` fails on a busy tab: a terminal with a program other than its shell in front, or a chat whose turn is working, waiting for approval or asking. Only you can close those, from the window. |
 | `type{ tab, text }` | Types into a shell's prompt without pressing Enter. |
+| `copy("text")` | Puts text on the clipboard. |
 | `command("id")` | Runs one of the command palette's built-in commands, such as `"tab.file"` or `"pane.equalize"`; one that asks for something, such as a path, opens its picker. **Command IDs for key bindings…** in the palette lists every ID. |
 | `state()` | Everything on screen, the same whatever has the keyboard. See [The window's state](#the-windows-state). |
 | `focused()` | `{ workspace, pane, tab }`: the IDs of the workspace on screen, its focused pane and that pane's open tab. |
@@ -178,7 +179,10 @@ A segment is a string, a part, or a list of parts. A part is a table of:
 | `fg`, `bg` | A theme colour name from `heffatron.colors`, such as `"accent"` or `"green"`, or `"#rrggbb"`. |
 | `style` | `"pill"`, `"badge"` (an outlined pill), `"mode"` (like the mode), `"keys"` (like a chord) or `"code"` (monospace). |
 | `bold`, `small`, `grow` | `grow` takes the free width, as a sub-thread's title does. |
-| `title`, `link`, `thread` | A hover tooltip; a web address it opens; a thread it opens when clicked. |
+| `tooltip` | What shows while the pointer rests on it: text, a list of rows (as a card's, so they can have icons, colours, pills and tooltips of their own), or a function returning either, run only when the tooltip opens. |
+| `link`, `thread` | A web address, or a thread's chat, it opens when clicked. |
+| `on_click` | A function run when it is clicked, with `{ button, shift, ctrl, alt, meta }` (`button` is `"left"`, `"middle"` or `"right"`; right clicks come here only without a `menu`). |
+| `menu` | A native menu shown on a right click: a list of `{ title, run }` items, `{ title, children }` submenus and `"separator"`, each also taking `enabled = false` and `checked = true`, or a function returning one, run when the menu opens. |
 
 A part can also list parts to run together, such as `{ { text = "+3", fg = "green" }, " ", { text = "−1", fg = "red" } }`. A segment or part that fails shows its error in red in its place.
 
@@ -200,7 +204,51 @@ heffatron.ui.chat_card = function(thread)
 end
 ```
 
-Both get one item from `state()` (a workspace, or a thread with its `tabs` and `workspaces`) and return a list of rows; no rows hides the card. A row is a segment, with these fields beside its parts: `style = "heading"` starts a section whose following `thread` rows are listed under it, as the sub-threads are; `style = "code"` sets it in monospace; `indent` lines it up with the text after the icons above; `separator` draws a line above it; and `title`, `link` and `thread` work as on a part. `defaults.git_rows(git)` gives the built-in branch, changes and pull request rows.
+Both get one item from `state()` (a workspace, or a thread with its `tabs` and `workspaces`) and return a list of rows; no rows hides the card. A row is a segment, with these fields beside its parts: `style = "heading"` starts a section whose following `thread` rows are listed under it, as the sub-threads are; `style = "code"` sets it in monospace; `indent` lines it up with the text after the icons above; `separator` draws a line above it; and `tooltip`, `link`, `thread`, `on_click` and `menu` work as on a part. `defaults.git_rows(git)` gives the built-in branch, changes and pull request rows.
+
+### Builders, clicks and menus
+
+`heffatron.ui.part`, `.row`, `.card` and `.menu` build the same tables with methods, each setting one field and returning the item, so the two forms mix freely; the built-in pieces in `heffatron.ui.defaults` are written this way.
+
+```lua
+local ui = heffatron.ui
+heffatron.statusbar.right = {
+  heffatron.ui.defaults.chord,
+  function()
+    local ws = heffatron.app.workspace(heffatron.app.focused().workspace)
+    if not (ws and ws.git) then return nil end
+    return ui.part(ws.git.branch):icon("git-branch"):style("pill")
+      :tooltip(ui.card()
+        :heading("Changes")
+        :row(ui.row(ui.part("+" .. ws.git.added):fg("green"), " ", ui.part("−" .. ws.git.removed):fg("red")))
+        :separator()
+        :row(ui.row(ui.part("Changed files"):icon("folder")):tooltip(function() return "worked out when it opens" end)))
+      :on_click(function(event)
+        heffatron.app.open_tab({ workspace = ws.id, open = { terminal = { cwd = ws.folder } } })
+      end)
+      :menu(ui.menu()
+        :item("Copy branch name", function() heffatron.app.copy(ws.git.branch) end)
+        :item("Start a chat here", function()
+          heffatron.ui.input({ prompt = "Prompt" }, function(prompt)
+            heffatron.app.open_tab({ workspace = ws.id, open = { chat = { prompt = prompt, folder = ws.folder } } })
+          end)
+        end)
+        :separator()
+        :submenu("Diffs", ui.menu()
+          :item("Inline", function() end, { checked = true })
+          :item("Side by side", function() end, { checked = false })))
+  end,
+}
+```
+
+| | |
+|---|---|
+| `ui.part(text)` | `:text :icon :fg :bg :style :bold :small :grow :tooltip :link :thread :on_click :menu`, and `:add(parts…)` to run parts after its text. |
+| `ui.row(parts…)` | `:style :indent :separator :tooltip :link :thread :on_click :menu :add(parts…)`. |
+| `ui.card(rows)` | `:row(row)`, `:rows(list)`, `:heading(parts…)` and `:separator()`, which draws a line above the next row. Return one from `workspace_tooltip` or `chat_card`, or give it to `:tooltip`. |
+| `ui.menu(items)` | `:item(title, run, { enabled, checked })`, `:submenu(title, menu, { enabled })` and `:separator()`. |
+
+`on_click`, menu items and tooltip functions run like a key binding's function: they can use `heffatron.app`, `heffatron.git` and the palette steps below, which open the palette. A click on something drawn before the bar last changed may be refused; click again.
 
 ## Commands with several steps
 

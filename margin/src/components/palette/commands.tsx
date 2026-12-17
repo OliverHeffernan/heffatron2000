@@ -713,6 +713,7 @@ export async function userCommands(context: PaletteContext, parentId: number | n
 /** Applies what a Lua function asked for in order: its app actions, with the built-in
  *  palette commands it ran with heffatron.app.command between them. */
 export async function applyLuaRun(context: PaletteContext, run: LuaRun) {
+  if (run.copy !== null) await writeText(run.copy);
   let done = 0;
   for (const step of run.commands) {
     if (step.after > done) context.applyActions(run.actions.slice(done, step.after));

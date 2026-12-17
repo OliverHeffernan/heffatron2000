@@ -30,7 +30,7 @@ import {
   selectTab,
 } from "../../lib/layout";
 import { useKeyAction, useKeymap, usePendingChord } from "../../lib/keymap";
-import { renderUi } from "../../lib/luaUi";
+import { renderUi, setUiHost } from "../../lib/luaUi";
 import { screenState } from "../../lib/screenState";
 import { useTabInfoVersion } from "../../lib/tabInfo";
 import { useThreadInfoVersion } from "../../lib/threadInfo";
@@ -432,6 +432,14 @@ export function App() {
     renderUi({ screen: parsed, cards, tooltips });
     // The versions are folded into the screen; listed so a change redraws.
   }, [screen, tabsVersion, gitVersion, configVersion]);
+
+  // Clicks, menus and tooltips in the status bar and cards run like a key binding's function.
+  setUiHost({
+    layout: () => paletteContext().layout(),
+    folder: () => workspace?.folder,
+    apply: (run) => applyLuaRun(paletteContext(), run),
+    fail: (message) => toast(errorText(message), "error"),
+  });
 
   /** What the palette's commands act on: the workspace on screen and its focused pane. */
   function paletteContext(): PaletteContext {

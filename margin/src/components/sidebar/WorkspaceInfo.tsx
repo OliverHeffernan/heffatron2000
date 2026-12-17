@@ -4,7 +4,7 @@ import { Folder } from "lucide-react";
 import { SelectThread } from "../../lib/allTasks";
 import { useRendered } from "../../lib/luaUi";
 import { useThreadInfo } from "../../lib/threadInfo";
-import { CardRows } from "../app/Segments";
+import { CardRows, TipParent } from "../app/Segments";
 import { ThreadInfoRows } from "../info/ThreadInfoPanel";
 import "../info/ThreadInfoPanel.css";
 
@@ -97,7 +97,10 @@ export function WorkspaceInfo({ id, workspaceId, folder, busy, row, enter, leave
       onPointerLeave={leave}
     >
       {rows ? (
-        <CardRows rows={rows} select={select} />
+        // A row's own tooltip keeps this card open while the pointer is on it.
+        <TipParent.Provider value={{ enter, leave }}>
+          <CardRows rows={rows} select={select} />
+        </TipParent.Provider>
       ) : (
         <>
           <div className="thread-info-row" title={folder}>

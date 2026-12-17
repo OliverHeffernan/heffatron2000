@@ -252,7 +252,7 @@ fn the_default_chat_card_and_tooltip_show_git_and_live_sub_threads() {
     );
     assert_eq!(drawn["workspaceTooltips"]["w1"][2]["indent"], true);
     assert_eq!(
-        drawn["workspaceTooltips"]["w1"][2]["title"],
+        drawn["workspaceTooltips"]["w1"][2]["tooltip"]["text"],
         "Compared with origin/main, including uncommitted changes"
     );
     assert_eq!(
@@ -307,4 +307,141 @@ fn custom_cards_get_their_thread_or_workspace_with_lookups_by_id() {
         error.contains("heffatron.git.branches: only works in palette commands"),
         "{error}"
     );
+}
+
+/// The first click ID found in rendered JSON, depth first.
+fn find(value: &Value, key: &str) -> Option<u64> {
+    match value {
+        Value::Object(map) => map
+            .get(key)
+            .and_then(Value::as_u64)
+            .or_else(|| map.values().find_map(|v| find(v, key))),
+        Value::Array(items) => items.iter().find_map(|v| find(v, key)),
+        _ => None,
+    }
+}
+
+#[test]
+fn clicks_menus_and_tooltips_run_their_lua_functions_and_stale_ones_do_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let session = session(
+        root.path(),
+        r#"
+        local ui = heffatron.ui
+        heffatron.statusbar.left = {
+          function(state)
+            return ui.part(state.mode):style("pill")
+              :on_click(function(event)
+                heffatron.app.rename_workspace({ workspace = "w1", name = event.button .. (event.shift and "+shift" or "") })
+              end)
+              :menu(function()
+                local ws = heffatron.app.workspace("w1")
+                return ui.menu()
+                  :item("Copy folder", function() heffatron.app.copy(ws.folder) end)
+                  :separator()
+                  :submenu("More", ui.menu():item("Off", nil, { enabled = false, checked = true }))
+              end)
+              :tooltip(ui.card():heading("Mode"):separator():row(ui.part("deep"):tooltip(ui.card():row("deeper"))))
+          end,
+          { text = "lazy", tooltip = function() return { { heffatron.app.focused().workspace or "none" } } end },
+        }
+        "#,
+    );
+    let drawn = render(&session, screen("PANES", &[], Some("w2")), &[], &[]);
+    let pill = &drawn["statusbar"]["left"][0]["parts"][0];
+    let tooltip = &pill["tooltip"];
+    assert_eq!(tooltip["kind"], "rows");
+    assert_eq!(tooltip["rows"][0]["style"], "heading");
+    assert_eq!(tooltip["rows"][1]["separator"], true);
+    assert_eq!(
+        tooltip["rows"][1]["parts"][0]["tooltip"]["rows"][0]["parts"][0]["text"],
+        "deeper"
+    );
+
+    // A left click with Shift runs on_click with the event.
+    let click = pill["click"].as_u64().unwrap();
+    let run = session
+        .click(
+            click,
+            Some(json!({ "button": "left", "shift": true })),
+            Some(screen("PANES", &[], None)),
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&run.actions[0]).unwrap()["name"],
+        "left+shift"
+    );
+
+    // The menu is built when it opens; its item copies.
+    let menu = session
+        .menu(
+            pill["menu"].as_u64().unwrap(),
+            Some(screen("PANES", &[], None)),
+        )
+        .unwrap();
+    let menu = serde_json::to_value(&menu).unwrap();
+    assert_eq!(menu[0]["text"], "Copy folder");
+    assert_eq!(menu[1]["kind"], "separator");
+    assert_eq!(menu[2]["items"][0]["enabled"], false);
+    assert_eq!(menu[2]["items"][0]["checked"], true);
+    assert_eq!(menu[2]["items"][0]["run"], Value::Null);
+    let copied = session
+        .click(
+            menu[0]["run"].as_u64().unwrap(),
+            None,
+            Some(screen("PANES", &[], None)),
+        )
+        .unwrap();
+    assert_eq!(copied.copy.as_deref(), Some("/code/app"));
+    assert!(copied.actions.is_empty());
+
+    // A function tooltip runs when it opens, seeing the screen then.
+    let lazy = find(&drawn["statusbar"]["left"][1], "id").unwrap();
+    let shown = serde_json::to_value(
+        session
+            .tooltip(lazy, Some(screen("PANES", &[], Some("w1"))))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(shown["rows"][0]["parts"][0]["text"], "w1");
+
+    // A click and a menu are kinds apart, and IDs from long-gone drawings are refused.
+    assert!(session.menu(click, None).is_err());
+    for _ in 0..5 {
+        render(&session, screen("PANES", &[], None), &[], &[]);
+    }
+    let error = session.click(click, None, None).unwrap_err();
+    assert!(error.contains("changed since it was drawn"), "{error}");
+}
+
+#[test]
+fn builders_draw_the_same_as_tables_and_report_mistakes() {
+    let root = tempfile::tempdir().unwrap();
+    let session = session(
+        root.path(),
+        r#"
+        local ui = heffatron.ui
+        heffatron.statusbar.left = {
+          ui.row(ui.part("a"):fg("red"):bold(), ui.part():icon("git-branch"):add("x", ui.part("y"):fg("green"))):tooltip("t"),
+          { { text = "a", fg = "red", bold = true }, { icon = "git-branch", parts = { "x", { text = "y", fg = "green" } } }, tooltip = "t" },
+          { text = "old", title = "gone" },
+          { text = "bad", on_click = "nope" },
+        }
+        "#,
+    );
+    let drawn = render(&session, screen("PANES", &[], None), &[], &[]);
+    let left = drawn["statusbar"]["left"].as_array().unwrap();
+    assert_eq!(left[0], left[1]);
+    assert_eq!(
+        shown(&json!([left[0].clone()])),
+        ["a:red | [git-branch](xy:green)"]
+    );
+    assert!(left[2]["error"]
+        .as_str()
+        .unwrap()
+        .contains("title is now tooltip"));
+    assert!(left[3]["error"]
+        .as_str()
+        .unwrap()
+        .contains("on_click must be a function"));
 }

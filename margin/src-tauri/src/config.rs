@@ -148,6 +148,8 @@ pub struct Recorded {
     /// A question for the palette to ask once the actions and commands are done, from
     /// `heffatron.ui.input`, `.pick_path` or `.list`.
     pub ask: Option<Ask>,
+    /// Text for the clipboard, from `heffatron.app.copy`; the last one wins.
+    pub copy: Option<String>,
 }
 
 /// A palette step a Lua function asked for. The answer to an input or a path goes to
@@ -558,6 +560,103 @@ function ui.list(spec)
   if problem then error("heffatron.ui.list: " .. problem, 2) end
   ask("list", { prompt = spec.prompt, placeholder = spec.placeholder }, command, 2)
 end
+-- Builders: each method sets one field of the table it returns, which is a part, row,
+-- card or menu as the table form writes it, so both forms mix freely.
+local function builder(methods)
+  local meta = { __index = methods }
+  return function(fields) return setmetatable(fields, meta) end
+end
+local function setter(key, default)
+  return function(self, value)
+    if value == nil then value = default end
+    self[key] = value
+    return self
+  end
+end
+local shared = {
+  tooltip = setter("tooltip"),
+  on_click = setter("on_click"),
+  menu = setter("menu"),
+  link = setter("link"),
+  thread = setter("thread"),
+  style = setter("style"),
+}
+local part_methods, row_methods = {}, {}
+for name, set in pairs(shared) do part_methods[name], row_methods[name] = set, set end
+for _, key in ipairs({ "text", "icon", "fg", "bg" }) do part_methods[key] = setter(key) end
+for _, key in ipairs({ "bold", "small", "grow" }) do part_methods[key] = setter(key, true) end
+for _, key in ipairs({ "indent", "separator" }) do row_methods[key] = setter(key, true) end
+-- A part's own parts, run together after its text.
+function part_methods:add(...)
+  self.parts = self.parts or {}
+  for i = 1, select("#", ...) do self.parts[#self.parts + 1] = (select(i, ...)) end
+  return self
+end
+function row_methods:add(...)
+  for i = 1, select("#", ...) do self[#self + 1] = (select(i, ...)) end
+  return self
+end
+local new_part, new_row = builder(part_methods), builder(row_methods)
+function ui.part(text) return new_part({ text = text }) end
+function ui.row(...) return new_row({}):add(...) end
+
+-- A card's rows; separator() puts a line above the next row added.
+local separate = setmetatable({}, { __mode = "k" })
+local card_methods = {}
+function card_methods:row(row)
+  if separate[self] then
+    -- A lone part becomes a row of one, since only rows have a line above them.
+    if type(row) ~= "table" or #row == 0 then row = ui.row(row) end
+    row.separator = true
+  end
+  separate[self] = nil
+  self[#self + 1] = row
+  return self
+end
+function card_methods:rows(list)
+  for _, row in ipairs(list) do self:row(row) end
+  return self
+end
+function card_methods:heading(...)
+  return self:row(ui.row(...):style("heading"))
+end
+function card_methods:separator()
+  separate[self] = true
+  return self
+end
+local new_card = builder(card_methods)
+function ui.card(rows) return new_card({}):rows(rows or {}) end
+
+-- A right-click menu, as palette commands are written: { title, run } items, submenus
+-- with children, and "separator".
+local menu_methods = {}
+local function menu_item(item, opts, level)
+  if opts ~= nil and type(opts) ~= "table" then error("the options must be a table such as { enabled = false }", level + 1) end
+  for key, value in pairs(opts or {}) do
+    if key ~= "enabled" and key ~= "checked" then error(("unknown menu option %q: use enabled or checked"):format(tostring(key)), level + 1) end
+    item[key] = value
+  end
+  return item
+end
+function menu_methods:item(title, run, opts)
+  self[#self + 1] = menu_item({ title = title, run = run }, opts, 2)
+  return self
+end
+function menu_methods:submenu(title, children, opts)
+  self[#self + 1] = menu_item({ title = title, children = children }, opts, 2)
+  return self
+end
+function menu_methods:separator()
+  self[#self + 1] = "separator"
+  return self
+end
+local new_menu = builder(menu_methods)
+function ui.menu(items)
+  local menu = new_menu({})
+  for _, item in ipairs(items or {}) do menu[#menu + 1] = item end
+  return menu
+end
+
 api.ui = setmetatable({}, {
   __index = function(_, key)
     if ui_functions[key] then return state.ui[key] end
@@ -777,6 +876,7 @@ pub fn load_session(dir: &Path) -> Result<(Config, Session), String> {
             steps,
             window,
             items: Mutex::new(Items::default()),
+            handlers: Mutex::new(Handlers::default()),
         },
     ))
 }
@@ -824,6 +924,7 @@ pub struct Session {
     steps: Arc<AtomicU64>,
     window: Arc<Mutex<Window>>,
     items: Mutex<Items>,
+    handlers: Mutex<Handlers>,
 }
 
 impl Session {
@@ -967,6 +1068,13 @@ impl Session {
     /// `screen` (`{ state, focused }`). A part that fails shows its error in its place.
     pub fn render(&self, screen: Value, cards: &[String], tooltips: &[String]) -> Rendered {
         let mut rendered = Rendered::default();
+        let mut handlers = self.handlers.lock().unwrap();
+        handlers.start_drawing(&self.lua);
+        let mut draw = Draw {
+            lua: &self.lua,
+            handlers: &mut handlers,
+            tooltips: 0,
+        };
         let result = self.call(Some(screen.clone()), false, || {
             self.window.lock().unwrap().rendering = true;
             let state = json_to_lua(&self.lua, screen_state(&screen))?;
@@ -982,7 +1090,10 @@ impl Session {
                         LuaValue::Function(draw) => draw.call::<LuaValue>(state.clone()),
                         other => Ok(other),
                     });
-                    match shown.map_err(message).and_then(|value| segment(&value, 0)) {
+                    match shown
+                        .map_err(message)
+                        .and_then(|value| segment(&value, 0, &mut draw))
+                    {
                         Ok(Some(segment)) => list.push(segment),
                         Ok(None) => {}
                         Err(error) => list.push(failed(&format!("statusbar.{side}: {error}"))),
@@ -1004,17 +1115,17 @@ impl Session {
                     &mut rendered.workspace_tooltips,
                 ),
             ] {
-                let draw: Option<Function> = ui.get(name)?;
+                let function: Option<Function> = ui.get(name)?;
                 for id in ids {
                     self.steps.store(0, Ordering::Relaxed);
-                    let (Some(draw), Some(subject)) = (&draw, find(&screen, id)) else {
+                    let (Some(function), Some(subject)) = (&function, find(&screen, id)) else {
                         out.insert(id.clone(), Vec::new());
                         continue;
                     };
                     let rows = json_to_lua(&self.lua, &subject)
-                        .and_then(|subject| draw.call::<LuaValue>(subject))
+                        .and_then(|subject| function.call::<LuaValue>(subject))
                         .map_err(message)
-                        .and_then(|value| card(&value));
+                        .and_then(|value| card(&value, &mut draw));
                     out.insert(
                         id.clone(),
                         rows.unwrap_or_else(|error| vec![failed(&format!("ui.{name}: {error}"))]),
@@ -1027,6 +1138,77 @@ impl Session {
             rendered.statusbar.left.push(failed(&error));
         }
         rendered
+    }
+
+    /// The function an item, menu item or tooltip gave, if its drawing is recent enough.
+    fn handler(&self, id: u64, kind: Handler) -> Result<LuaValue, String> {
+        let handlers = self.handlers.lock().unwrap();
+        match handlers.kept.get(&id) {
+            Some((_, found, key)) if *found == kind => {
+                self.lua.registry_value(key).map_err(message)
+            }
+            _ => Err("That item has changed since it was drawn; try again.".into()),
+        }
+    }
+
+    /// Runs an item's `on_click` function with the click (`{ button, shift, ctrl, alt,
+    /// meta }`), or a menu item's function, like [`Self::run`].
+    pub fn click(
+        &self,
+        id: u64,
+        event: Option<Value>,
+        screen: Option<Value>,
+    ) -> Result<Recorded, String> {
+        let LuaValue::Function(run) = self.handler(id, Handler::Click)? else {
+            unreachable!("only functions are kept for clicks")
+        };
+        let event = match event {
+            Some(event) => json_to_lua(&self.lua, &event).map_err(message)?,
+            None => LuaValue::Nil,
+        };
+        self.record_with(screen, || run.call::<()>(event))
+    }
+
+    /// The entries of an item's right-click menu, running its function first if it gave
+    /// one. Each item's function is kept for [`Self::click`].
+    pub fn menu(&self, id: u64, screen: Option<Value>) -> Result<Vec<MenuItem>, String> {
+        let menu = match self.handler(id, Handler::Menu)? {
+            LuaValue::Function(build) => self
+                .call(screen, false, || build.call::<LuaValue>(()))
+                .map_err(|error| format!("menu: {error}"))?,
+            list => list,
+        };
+        let mut handlers = self.handlers.lock().unwrap();
+        let mut draw = Draw {
+            lua: &self.lua,
+            handlers: &mut handlers,
+            tooltips: 0,
+        };
+        draw.menu_items(&menu, 0)
+            .map_err(|error| format!("menu: {error}"))
+    }
+
+    /// What a tooltip given as a function shows, now that it opens.
+    pub fn tooltip(&self, id: u64, screen: Option<Value>) -> Result<Tooltip, String> {
+        let LuaValue::Function(build) = self.handler(id, Handler::Tooltip)? else {
+            unreachable!("only functions are kept for tooltips")
+        };
+        let value = self
+            .call(screen, false, || build.call::<LuaValue>(()))
+            .map_err(|error| format!("tooltip: {error}"))?;
+        let mut handlers = self.handlers.lock().unwrap();
+        let mut draw = Draw {
+            lua: &self.lua,
+            handlers: &mut handlers,
+            tooltips: 1,
+        };
+        match value {
+            LuaValue::Function(_) => {
+                Err("a tooltip function must return text or rows, not another function".into())
+            }
+            LuaValue::Nil | LuaValue::Boolean(false) => Ok(Tooltip::Rows { rows: Vec::new() }),
+            value => draw.tooltip_shown(&value),
+        }
     }
 
     fn spec(&self, id: u64) -> Result<Table, String> {
@@ -1143,7 +1325,7 @@ fn run(
         })
     })?;
     let mut names: Vec<&str> = APP_FUNCTIONS.to_vec();
-    names.extend(["state", "command"]);
+    names.extend(["state", "command", "copy"]);
     names.extend(LOOKUPS);
     let (state, check): (Table, Function) = lua
         .load(PRELUDE)
@@ -1328,6 +1510,16 @@ fn app_call(
     }
     if recorded.actions.len() + recorded.commands.len() >= APP_CALLS {
         return Err(format!("a command can make at most {APP_CALLS} changes"));
+    }
+    if name == "copy" {
+        let text = match &args {
+            LuaValue::String(_) | LuaValue::Integer(_) | LuaValue::Number(_) => {
+                text_of("copy", &args)?
+            }
+            _ => return Err("takes the text to copy".into()),
+        };
+        recorded.copy = Some(text);
+        return Ok(LuaValue::Nil);
     }
     if name == "command" {
         // A built-in palette command, by the ID the "Keyboard shortcuts" list and
@@ -1542,11 +1734,44 @@ pub struct Segment {
     pub indent: bool,
     /// A card row has a line above it.
     pub separator: bool,
-    pub title: Option<String>,
+    pub tooltip: Option<Tooltip>,
     pub link: Option<String>,
     pub thread: Option<String>,
+    /// The `on_click` function to run with [`Session::click`].
+    pub click: Option<u64>,
+    /// The `menu` to list with [`Session::menu`] on a right click.
+    pub menu: Option<u64>,
     /// The Lua error drawing it raised, shown in its place.
     pub error: Option<String>,
+}
+
+/// What shows while the pointer rests on a part or row: plain text, rows drawn like a
+/// card's, or a function's rows, asked for with [`Session::tooltip`] when it opens.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Tooltip {
+    Text { text: String },
+    Rows { rows: Vec<Segment> },
+    Lazy { id: u64 },
+}
+
+/// One entry of a native right-click menu. Choosing an item runs its function with
+/// [`Session::click`].
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum MenuItem {
+    Separator,
+    Item {
+        text: String,
+        enabled: bool,
+        checked: Option<bool>,
+        run: Option<u64>,
+    },
+    Submenu {
+        text: String,
+        enabled: bool,
+        items: Vec<MenuItem>,
+    },
 }
 
 /// Text or an icon, with its colours and look. A part with `parts` runs them together.
@@ -1560,9 +1785,11 @@ pub struct Part {
     pub bold: bool,
     pub small: bool,
     pub grow: bool,
-    pub title: Option<String>,
+    pub tooltip: Option<Tooltip>,
     pub link: Option<String>,
     pub thread: Option<String>,
+    pub click: Option<u64>,
+    pub menu: Option<u64>,
     pub parts: Vec<Part>,
 }
 
@@ -1681,8 +1908,216 @@ fn link(value: &LuaValue) -> Result<String, String> {
     }
 }
 
+/// What the Lua functions an item gives are for: `on_click` and menu items run when
+/// chosen, a `menu` is listed on a right click, and a tooltip function runs when its
+/// tooltip opens.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Handler {
+    Click,
+    Menu,
+    Tooltip,
+}
+
+/// How many drawings' functions stay callable: a click can arrive just after the bar
+/// was drawn again, and an open tooltip's rows outlive the drawing that opened it.
+const KEPT_DRAWINGS: u64 = 4;
+
+/// Functions the status bar, cards, tooltips and menus gave, by the ID the window
+/// holds. Each drawing starts a generation; older ones are dropped.
+#[derive(Default)]
+struct Handlers {
+    next: u64,
+    generation: u64,
+    kept: HashMap<u64, (u64, Handler, RegistryKey)>,
+}
+
+impl Handlers {
+    fn start_drawing(&mut self, lua: &Lua) {
+        self.generation += 1;
+        let oldest = self.generation.saturating_sub(KEPT_DRAWINGS - 1);
+        self.kept
+            .retain(|_, (generation, _, _)| *generation >= oldest);
+        lua.expire_registry_values();
+    }
+}
+
+/// What turning Lua values into parts, rows and menus needs: somewhere to keep the
+/// functions they give.
+struct Draw<'a> {
+    lua: &'a Lua,
+    handlers: &'a mut Handlers,
+    /// How many tooltips deep the value being read is.
+    tooltips: usize,
+}
+
+/// Tooltips can hold rows with tooltips of their own, this many deep.
+const MAX_TOOLTIP_DEPTH: usize = 4;
+/// At most this many entries in one menu, and submenus this deep.
+const MAX_MENU_ITEMS: usize = 200;
+const MAX_MENU_DEPTH: usize = 8;
+
+impl Draw<'_> {
+    fn keep(&mut self, kind: Handler, value: LuaValue) -> Result<u64, String> {
+        let key = self.lua.create_registry_value(value).map_err(message)?;
+        self.handlers.next += 1;
+        let id = self.handlers.next;
+        self.handlers
+            .kept
+            .insert(id, (self.handlers.generation, kind, key));
+        Ok(id)
+    }
+
+    fn on_click(&mut self, value: LuaValue) -> Result<u64, String> {
+        match value {
+            LuaValue::Function(_) => self.keep(Handler::Click, value),
+            other => Err(format!(
+                "on_click must be a function, not a {}",
+                other.type_name()
+            )),
+        }
+    }
+
+    /// A menu is checked when it opens, since a function giving one runs only then.
+    fn menu(&mut self, value: LuaValue) -> Result<u64, String> {
+        match value {
+            LuaValue::Table(_) | LuaValue::Function(_) => self.keep(Handler::Menu, value),
+            other => Err(format!(
+                "menu must be a list of items, such as heffatron.ui.menu():item(\"Copy\", function() … end), or a function returning one, not a {}",
+                other.type_name()
+            )),
+        }
+    }
+
+    fn tooltip(&mut self, value: LuaValue) -> Result<Tooltip, String> {
+        match value {
+            LuaValue::Function(_) => Ok(Tooltip::Lazy {
+                id: self.keep(Handler::Tooltip, value)?,
+            }),
+            value => self.tooltip_shown(&value),
+        }
+    }
+
+    /// A tooltip as it shows: text, or rows like a card's.
+    fn tooltip_shown(&mut self, value: &LuaValue) -> Result<Tooltip, String> {
+        match value {
+            LuaValue::String(_) | LuaValue::Integer(_) | LuaValue::Number(_) => Ok(Tooltip::Text {
+                text: text_of("tooltip", value)?,
+            }),
+            LuaValue::Table(_) => {
+                if self.tooltips >= MAX_TOOLTIP_DEPTH {
+                    return Err(format!(
+                        "tooltips are nested more than {MAX_TOOLTIP_DEPTH} deep"
+                    ));
+                }
+                self.tooltips += 1;
+                let rows = card(value, self);
+                self.tooltips -= 1;
+                Ok(Tooltip::Rows {
+                    rows: rows.map_err(|error| format!("tooltip {error}"))?,
+                })
+            }
+            other => Err(format!(
+                "tooltip must be text, a list of rows such as heffatron.ui.card(), or a function returning one, not a {}",
+                other.type_name()
+            )),
+        }
+    }
+
+    /// A menu's entries: "separator", or `{ title, run?, children?, enabled?, checked? }`
+    /// as palette commands are written, with children a list of entries.
+    fn menu_items(&mut self, value: &LuaValue, depth: usize) -> Result<Vec<MenuItem>, String> {
+        if depth > MAX_MENU_DEPTH {
+            return Err("submenus are nested too deeply".into());
+        }
+        let LuaValue::Table(table) = value else {
+            return Err(format!(
+                "a menu must be a list of items, not a {}",
+                value.type_name()
+            ));
+        };
+        let (named, list) = fields(table, MAX_MENU_ITEMS)?;
+        if let Some((key, _)) = named.first() {
+            return Err(format!(
+                "a menu must be a list of items, such as {{ {{ title = \"Copy\", run = function() … end }} }}, not a table with {key:?}"
+            ));
+        }
+        let mut items = Vec::new();
+        for entry in list {
+            let table = match entry {
+                LuaValue::String(text) if text.to_string_lossy() == "separator" => {
+                    items.push(MenuItem::Separator);
+                    continue;
+                }
+                LuaValue::Table(table) => table,
+                other => {
+                    return Err(format!(
+                        "a menu item must be \"separator\" or a table such as {{ title = \"Copy\", run = function() … end }}, not {}",
+                        lua_to_json(&other, 0).map(|v| v.to_string()).unwrap_or_else(|_| other.type_name().into())
+                    ))
+                }
+            };
+            let (named, _) = fields(&table, 0)
+                .map_err(|_| "a menu item is a table of named fields, such as { title = \"Copy\", run = function() … end }".to_string())?;
+            let mut text = None;
+            let mut enabled = true;
+            let mut checked = None;
+            let mut run = None;
+            let mut children = None;
+            for (key, value) in named {
+                match key.as_str() {
+                    "title" => text = Some(text_of("title", &value)?),
+                    "enabled" => enabled = flag("enabled", &value)?,
+                    "checked" => checked = Some(flag("checked", &value)?),
+                    "run" => run = Some(value),
+                    "children" => children = Some(value),
+                    other => {
+                        return Err(format!(
+                            "unknown menu item field {other:?}; use title, run, children, enabled or checked"
+                        ))
+                    }
+                }
+            }
+            let text = text
+                .filter(|text| !text.trim().is_empty())
+                .ok_or("a menu item needs a title")?;
+            items.push(match (run, children) {
+                (Some(_), Some(_)) => {
+                    return Err(format!(
+                        "menu item {text:?} has both run and children; give it one"
+                    ))
+                }
+                (None, Some(children)) => MenuItem::Submenu {
+                    items: self
+                        .menu_items(&children, depth + 1)
+                        .map_err(|error| format!("{text}: {error}"))?,
+                    text,
+                    enabled,
+                },
+                (run, None) => MenuItem::Item {
+                    run: match run {
+                        Some(LuaValue::Function(run)) => {
+                            Some(self.keep(Handler::Click, LuaValue::Function(run))?)
+                        }
+                        Some(other) => {
+                            return Err(format!(
+                                "menu item {text:?}: run must be a function, not a {}",
+                                other.type_name()
+                            ))
+                        }
+                        None => None,
+                    },
+                    text,
+                    enabled,
+                    checked,
+                },
+            });
+        }
+        Ok(items)
+    }
+}
+
 /// A part from a string, a table of fields, or a list of parts run together.
-fn part(value: &LuaValue, depth: usize) -> Result<Option<Part>, String> {
+fn part(value: &LuaValue, depth: usize, draw: &mut Draw) -> Result<Option<Part>, String> {
     if depth > 8 {
         return Err("parts are nested too deeply".into());
     }
@@ -1705,7 +2140,7 @@ fn part(value: &LuaValue, depth: usize) -> Result<Option<Part>, String> {
     let (named, list) = fields(table, MAX_PARTS)?;
     let mut part = Part::default();
     for item in &list {
-        part.parts.extend(self::part(item, depth + 1)?);
+        part.parts.extend(self::part(item, depth + 1, draw)?);
     }
     for (key, value) in named {
         match key.as_str() {
@@ -1726,9 +2161,24 @@ fn part(value: &LuaValue, depth: usize) -> Result<Option<Part>, String> {
             "bold" => part.bold = flag("bold", &value)?,
             "small" => part.small = flag("small", &value)?,
             "grow" => part.grow = flag("grow", &value)?,
-            "title" => part.title = Some(text_of("title", &value)?),
+            "tooltip" => part.tooltip = Some(draw.tooltip(value)?),
             "link" => part.link = Some(link(&value)?),
             "thread" => part.thread = Some(text_of("thread", &value)?),
+            "on_click" => part.click = Some(draw.on_click(value)?),
+            "menu" => part.menu = Some(draw.menu(value)?),
+            // The builder keeps a part's own parts here, so it never reads as a row.
+            "parts" => {
+                let LuaValue::Table(children) = &value else {
+                    return Err("parts must be a list of parts".into());
+                };
+                let (_, children) = fields(children, MAX_PARTS)?;
+                for child in &children {
+                    part.parts.extend(self::part(child, depth + 1, draw)?);
+                }
+            }
+            "title" => {
+                return Err("title is now tooltip, as in { text = \"…\", tooltip = \"…\" }".into())
+            }
             other => return Err(format!("unknown segment field {other:?}")),
         }
     }
@@ -1736,16 +2186,35 @@ fn part(value: &LuaValue, depth: usize) -> Result<Option<Part>, String> {
     Ok((!empty || part.icon.is_some()).then_some(part))
 }
 
+/// Fields only a row has: a table with one of these and no text, icon or parts is an
+/// empty row.
+const ROW_FIELDS: &[&str] = &["indent", "separator"];
+
 /// A status bar segment or card row: a part, or a list of parts with the row's fields.
-fn segment(value: &LuaValue, depth: usize) -> Result<Option<Segment>, String> {
+fn segment(value: &LuaValue, depth: usize, draw: &mut Draw) -> Result<Option<Segment>, String> {
     let LuaValue::Table(table) = value else {
-        return Ok(part(value, depth)?.map(|part| Segment {
+        return Ok(part(value, depth, draw)?.map(|part| Segment {
             parts: vec![part],
             ..Segment::default()
         }));
     };
     if table.raw_len() == 0 {
-        return Ok(part(value, depth)?.map(|part| Segment {
+        // A builder's row with no parts shows nothing, as an empty list of parts does.
+        let has = |key: &str| table.raw_get::<LuaValue>(key).map(|value| !value.is_nil());
+        let row_field = ROW_FIELDS
+            .iter()
+            .map(|key| has(key))
+            .collect::<mlua::Result<Vec<_>>>();
+        let part_field = ["text", "icon", "parts"]
+            .iter()
+            .map(|key| has(key))
+            .collect::<mlua::Result<Vec<_>>>();
+        if row_field.map_err(message)?.contains(&true)
+            && !part_field.map_err(message)?.contains(&true)
+        {
+            return Ok(None);
+        }
+        return Ok(part(value, depth, draw)?.map(|part| Segment {
             parts: vec![part],
             ..Segment::default()
         }));
@@ -1753,19 +2222,22 @@ fn segment(value: &LuaValue, depth: usize) -> Result<Option<Segment>, String> {
     let (named, list) = fields(table, MAX_PARTS)?;
     let mut segment = Segment::default();
     for item in &list {
-        segment.parts.extend(part(item, depth + 1)?);
+        segment.parts.extend(part(item, depth + 1, draw)?);
     }
     for (key, value) in named {
         match key.as_str() {
             "style" => segment.style = Some(one_of("style", &value, ROW_STYLES)?),
             "indent" => segment.indent = flag("indent", &value)?,
             "separator" => segment.separator = flag("separator", &value)?,
-            "title" => segment.title = Some(text_of("title", &value)?),
+            "tooltip" => segment.tooltip = Some(draw.tooltip(value)?),
             "link" => segment.link = Some(link(&value)?),
             "thread" => segment.thread = Some(text_of("thread", &value)?),
+            "on_click" => segment.click = Some(draw.on_click(value)?),
+            "menu" => segment.menu = Some(draw.menu(value)?),
+            "title" => return Err("title is now tooltip, as in { \"…\", tooltip = \"…\" }".into()),
             other => {
                 return Err(format!(
-                    "unknown field {other:?} on a list of parts; use style, indent, separator, title, link or thread"
+                    "unknown field {other:?} on a list of parts; use style, indent, separator, tooltip, link, thread, on_click or menu"
                 ))
             }
         }
@@ -1774,7 +2246,7 @@ fn segment(value: &LuaValue, depth: usize) -> Result<Option<Segment>, String> {
 }
 
 /// A card's rows, from a function's list of rows; nil or an empty list hides the card.
-fn card(value: &LuaValue) -> Result<Vec<Segment>, String> {
+fn card(value: &LuaValue, draw: &mut Draw) -> Result<Vec<Segment>, String> {
     let table = match value {
         LuaValue::Nil | LuaValue::Boolean(false) => return Ok(Vec::new()),
         LuaValue::Table(table) => table,
@@ -1793,7 +2265,7 @@ fn card(value: &LuaValue) -> Result<Vec<Segment>, String> {
     }
     let mut list = Vec::new();
     for row in &rows {
-        list.extend(segment(row, 0)?);
+        list.extend(segment(row, 0, draw)?);
     }
     Ok(list)
 }

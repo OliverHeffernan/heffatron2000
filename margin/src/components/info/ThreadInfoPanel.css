@@ -104,7 +104,7 @@
 .thread-info-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding-right: 18px; color: var(--muted); font-size: calc(11px * var(--font-scale)); }
 .thread-info-row + .thread-info-subs .thread-info-heading { padding-right: 0; }
 .thread-info-subs ul { max-height: 216px; margin: 0 -4px; padding: 0; overflow: auto; list-style: none; scrollbar-width: thin; }
-.thread-info-sub { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 24px; padding: 2px 4px; border: 0; border-radius: 5px; color: var(--fg); background: none; font: inherit; text-align: left; cursor: pointer; }
+.thread-info-sub { display: flex; align-items: center; justify-content: flex-start; gap: 8px; width: 100%; min-height: 24px; padding: 2px 4px; border: 0; border-radius: 5px; color: var(--fg); background: none; font: inherit; text-align: left; cursor: pointer; }
 .thread-info-sub:hover { background: var(--hover); }
 .thread-info-sub:focus-visible { outline: 1px solid var(--focus); outline-offset: -1px; }
 .thread-info-sub-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

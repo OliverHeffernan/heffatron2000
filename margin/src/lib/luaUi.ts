@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { desktop } from "./api";
+import { showContextMenu, type MenuEntry } from "./contextMenu";
+import type { LuaRun } from "./paletteApi";
 
 /** Text or an icon with its colours and look, as init.lua's functions drew it. */
 export interface Part {
@@ -14,20 +16,37 @@ export interface Part {
   bold: boolean;
   small: boolean;
   grow: boolean;
-  title: string | null;
+  tooltip: Tooltip | null;
   link: string | null;
   thread: string | null;
+  /** The on_click function, for `clickItem`. */
+  click: number | null;
+  /** The right-click menu, for `openMenu`. */
+  menu: number | null;
   parts: Part[];
 }
+/** Plain text, rows like a card's, or a function's rows asked for when it opens. */
+export type Tooltip =
+  | { kind: "text"; text: string }
+  | { kind: "rows"; rows: Segment[] }
+  | { kind: "lazy"; id: number };
+export type LuaMenuItem =
+  | { kind: "separator" }
+  | { kind: "item"; text: string; enabled: boolean; checked: boolean | null; run: number | null }
+  | { kind: "submenu"; text: string; enabled: boolean; items: LuaMenuItem[] };
+/** Something a part or row can do when clicked, held or right-clicked. */
+export type Interactive = Pick<Part, "tooltip" | "link" | "thread" | "click" | "menu">;
 /** A status bar segment, or a row of a card. */
 export interface Segment {
   parts: Part[];
   style: "heading" | "code" | null;
   indent: boolean;
   separator: boolean;
-  title: string | null;
+  tooltip: Tooltip | null;
   link: string | null;
   thread: string | null;
+  click: number | null;
+  menu: number | null;
   /** The Lua error drawing it raised. */
   error: string | null;
 }
@@ -84,4 +103,68 @@ export function renderUi(request: Request) {
     }
     running = false;
   })();
+}
+
+/** What running a Lua function from the UI needs from the window: the screen it sees, the
+ *  folder relative paths start from, and how to apply what it asked for. */
+export interface UiHost {
+  layout: () => unknown;
+  folder: () => string | undefined;
+  apply: (run: LuaRun) => Promise<void>;
+  fail: (message: string) => void;
+}
+let host: UiHost | null = null;
+export function setUiHost(next: UiHost) {
+  host = next;
+}
+
+/** Runs an item's on_click (with the click), or a chosen menu item's function. */
+export function clickItem(id: number, event?: { button: "left" | "middle" | "right"; shift: boolean; ctrl: boolean; alt: boolean; meta: boolean }) {
+  if (!desktop || !host) return;
+  const { layout, folder, apply, fail } = host;
+  void invoke<LuaRun>("ui_click", { id, event: event ?? null, layout: layout(), folder: folder() })
+    .then(apply)
+    .catch((failure) => fail(String(failure)));
+}
+
+/** The click's button and modifiers, as on_click gets them. */
+export function clickEvent(event: { button: number; shiftKey: boolean; ctrlKey: boolean; altKey: boolean; metaKey: boolean }) {
+  return {
+    button: (["left", "middle", "right"] as const)[event.button] ?? "left",
+    shift: event.shiftKey,
+    ctrl: event.ctrlKey,
+    alt: event.altKey,
+    meta: event.metaKey,
+  };
+}
+
+function entries(items: LuaMenuItem[]): MenuEntry[] {
+  return items.map((item): MenuEntry => {
+    if (item.kind === "separator") return "separator";
+    if (item.kind === "submenu") return { text: item.text, enabled: item.enabled, items: entries(item.items) };
+    const run = item.run;
+    return {
+      text: item.text,
+      enabled: item.enabled,
+      checked: item.checked ?? undefined,
+      action: run === null ? undefined : () => clickItem(run),
+    };
+  });
+}
+
+/** Shows an item's menu as a native context menu at a point in the window. */
+export async function openMenu(id: number, x: number, y: number) {
+  if (!desktop || !host) return;
+  try {
+    const items = await invoke<LuaMenuItem[]>("ui_menu", { id, layout: host.layout() });
+    if (items.length) await showContextMenu(entries(items), x, y);
+  } catch (failure) {
+    host.fail(String(failure));
+  }
+}
+
+/** A tooltip given as a function, worked out as it opens. */
+export function lazyTooltip(id: number): Promise<Tooltip> {
+  if (!desktop || !host) return Promise.resolve({ kind: "rows", rows: [] });
+  return invoke<Tooltip>("ui_tooltip", { id, layout: host.layout() });
 }
