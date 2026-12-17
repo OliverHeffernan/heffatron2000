@@ -162,6 +162,8 @@ export interface Config {
   chatFullWidth?: boolean;
   /** Tell the OS when a chat finishes, fails or needs the user while it is off screen. */
   systemNotifications?: boolean;
+  /** Jobs from heffatron.schedule.add, by name, with how each is scheduled. */
+  jobs?: { name: string; summary: string }[];
 }
 export type NotificationCorner = "bottom-right" | "bottom-left" | "top-right" | "top-left";
 export interface LoadedConfig {

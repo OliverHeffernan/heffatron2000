@@ -17,6 +17,7 @@ import {
   PanelLeft,
   Pencil,
   RefreshCw,
+  Clock,
   Square,
   SquareTerminal,
   Sun,
@@ -566,6 +567,30 @@ export function builtinCommands(context: PaletteContext): PaletteItem[] {
         await paletteApi.reloadConfig();
         toast("Reloaded init.lua");
       },
+    },
+    {
+      id: "config.run-job",
+      title: "Run scheduled job…",
+      description: "Now, as if it fell due",
+      icon: icon(Clock),
+      keywords: "schedule cron timer",
+      open: () => ({
+        kind: "list",
+        title: "Run scheduled job",
+        empty: "No jobs; add one with heffatron.schedule.add",
+        items: (config?.jobs ?? []).map((job) => ({
+          id: job.name,
+          title: job.name,
+          description: job.summary,
+          icon: icon(Clock),
+          run: async () => {
+            const now = new Date();
+            const pad = (n: number) => String(n).padStart(2, "0");
+            const at = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+            await applyLuaRun(context, await paletteApi.runJob(job.name, at, context.layout(), context.workspace?.folder));
+          },
+        })),
+      }),
     },
     {
       id: "config.theme",

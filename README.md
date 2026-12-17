@@ -37,7 +37,7 @@ Previously called Margin. The source directory and internal protocol names still
 
 ### Configuration
 
-A command palette (`cmd+shift+p`) searches every window, thread and config command, opens terminals at any folder with a completing path picker, and runs commands you add in Lua. Themes, keyboard shortcuts, palette commands, the default agent and model, CLI paths, font size and the sidebar side come from a Lua config, `~/.config/heffatron2000/init.lua`, that reloads on save; agents can edit it for you. There is no settings panel. See [CONFIG.md](margin/CONFIG.md).
+A command palette (`cmd+shift+p`) searches every window, thread and config command, opens terminals at any folder with a completing path picker, and runs commands you add in Lua. Themes, keyboard shortcuts, palette commands, scheduled jobs, the default agent and model, CLI paths, font size and the sidebar side come from a Lua config, `~/.config/heffatron2000/init.lua`, that reloads on save; agents can edit it for you. There is no settings panel. See [CONFIG.md](margin/CONFIG.md).
 
 This is an **unsigned development build**, not a production release. There is no merge or push UI; finish integrating a chat's changes with normal Git tools in its worktree. The embedded terminal uses xterm.js; libghostty is being considered for later.
 

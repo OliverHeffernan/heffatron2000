@@ -37,6 +37,7 @@ heffatron.keymap.set("", "<C-s>h", "pane_left")  -- tmux-style chord in every mo
 | `heffatron.diff = "inline" \| "side-by-side"` | How an agent's file edits show their changes in the chat. Default `"inline"`. |
 | `heffatron.chat_full_width = true` | Lets the chat column, its composer and approval requests fill the pane instead of stopping at 820px. Default `false`. |
 | `heffatron.config_dir` | This folder. |
+| `heffatron.schedule.add(spec)` | Runs a Lua function at set times. See [Scheduled jobs](#scheduled-jobs). |
 | `heffatron.palette.add(spec)` | Adds a command to the command palette. See below. |
 | `heffatron.statusbar.left = { … }`, `.right = { … }` | What the status bar shows. See [Status bar, tooltip and chat card](#status-bar-tooltip-and-chat-card). |
 | `heffatron.ui.workspace_tooltip = function(ws) … end` | The card beside the sidebar when the pointer rests on a workspace. |
@@ -313,6 +314,34 @@ heffatron.palette.add({
   end,
 })
 ```
+
+## Scheduled jobs
+
+```lua
+-- Every weekday at 09:00, start a thread in a workspace of its own, without taking focus.
+heffatron.schedule.add({
+  name = "Morning triage",
+  at = "09:00",
+  days = "weekdays",
+  run = function(job)
+    heffatron.app.new_workspace({
+      folder = "~/code/app", name = "Triage " .. job.at:sub(1, 10), focus = false,
+      open = { chat = { prompt = "Triage the issues opened since yesterday." } },
+    })
+  end,
+})
+heffatron.schedule.add({ name = "Pull", every = "30m", run = function() … end })
+```
+
+| | |
+|---|---|
+| `name` | Shown in errors and the palette; each job needs its own. |
+| `at` | A time of day, `"09:00"`, or a list of them, `{ "09:00", "17:30" }`. |
+| `every` | Instead of `at`: minutes or hours, such as `"15m"` or `"2h"`, counted from midnight, so `"45m"` runs at 00:00, 00:45 … 23:15. |
+| `days` | `"daily"` (default), `"weekdays"`, `"weekends"`, or a list such as `{ "mon", "fri" }`. |
+| `run` | The function, called with `{ name, at }` (`at` is when it fell due, `"YYYY-MM-DD HH:MM"`). It can do anything a key binding's function can, such as `heffatron.app` changes and palette steps. |
+
+Times are local. Jobs run only while the app is open, and a run missed while the computer slept happens once when it wakes, however many it missed; runs while the app was closed are skipped. Jobs change when the config reloads. **Run scheduled job…** in the palette runs one now, to try it. An error in a job is shown with its name.
 
 ## Navigation modes
 

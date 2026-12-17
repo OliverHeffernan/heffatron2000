@@ -31,6 +31,7 @@ import {
 } from "../../lib/layout";
 import { useKeyAction, useKeymap, usePendingChord } from "../../lib/keymap";
 import { renderUi, setUiHost } from "../../lib/luaUi";
+import { listen } from "@tauri-apps/api/event";
 import { screenState } from "../../lib/screenState";
 import { useTabInfoVersion } from "../../lib/tabInfo";
 import { useThreadInfoVersion } from "../../lib/threadInfo";
@@ -152,6 +153,20 @@ export function App() {
     },
   });
   useCliRequests(loaded, handleCliRequest);
+  // Scheduled jobs from heffatron.schedule.add run like a key binding's function.
+  const runJob = useRef<(job: { name: string; at: string }) => void>(() => {});
+  runJob.current = ({ name, at }) => {
+    const context = paletteContext();
+    void paletteApi
+      .runJob(name, at, context.layout(), workspace?.folder)
+      .then((run) => applyLuaRun(context, run))
+      .catch((failure) => toast(`Scheduled job "${name}": ${errorText(failure)}`, "error"));
+  };
+  useEffect(() => {
+    if (!desktop) return;
+    const stop = listen<{ name: string; at: string }>("margin://schedule", (event) => runJob.current(event.payload));
+    return () => void stop.then((unlisten) => unlisten());
+  }, []);
   // The system hears when a thread that is off screen finishes or needs the user.
   const showThread = useRef(selectThread);
   showThread.current = selectThread;

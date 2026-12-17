@@ -224,6 +224,60 @@ pub struct Config {
     pub chat_full_width: bool,
     /// Tell the system when a chat finishes, fails or needs the user while it is not on screen.
     pub system_notifications: bool,
+    /// Jobs from `heffatron.schedule.add`, run when they fall due.
+    pub jobs: Vec<Job>,
+}
+
+/// A job from `heffatron.schedule.add`: its Lua function runs at set times of day, or
+/// every so many minutes from midnight, on the days it names.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Job {
+    pub name: String,
+    /// Minutes after midnight it runs at, from `at`.
+    pub times: Vec<u32>,
+    /// Minutes between runs, counted from midnight, from `every`.
+    pub every: Option<u32>,
+    /// The days it runs on, Sunday first.
+    pub days: [bool; 7],
+    /// How it is written, such as "weekdays at 09:00", for the palette.
+    pub summary: String,
+}
+
+/// How far back a check looks for a missed run, such as after the computer slept.
+const CATCH_UP_DAYS: i64 = 8;
+
+/// The latest time `job` falls due after `after` and up to and including `until`, local
+/// time. A job missed several times while the computer slept runs once, for the latest.
+pub fn due(
+    job: &Job,
+    after: chrono::NaiveDateTime,
+    until: chrono::NaiveDateTime,
+) -> Option<chrono::NaiveDateTime> {
+    use chrono::{Datelike, Duration, NaiveTime};
+    if until <= after {
+        return None;
+    }
+    let after = after.max(until - Duration::days(CATCH_UP_DAYS));
+    let minutes: Vec<u32> = match job.every {
+        Some(step) if step > 0 => (0..24 * 60).step_by(step as usize).collect(),
+        _ => job.times.clone(),
+    };
+    let mut day = until.date();
+    while day >= after.date() {
+        if job.days[day.weekday().num_days_from_sunday() as usize] {
+            let latest = minutes
+                .iter()
+                .filter_map(|m| NaiveTime::from_hms_opt(m / 60, m % 60, 0))
+                .map(|time| day.and_time(time))
+                .filter(|at| *at > after && *at <= until)
+                .max();
+            if latest.is_some() {
+                return latest;
+            }
+        }
+        day = day.pred_opt()?;
+    }
+    None
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -355,7 +409,7 @@ pub fn read(dir: &Path) -> Loaded {
 
 const PRELUDE: &str = r##"
 local load_file, colors_keys, terminal_keys, actions, parse_keys, dir, agents, app_call, app_names, modes, git_call = ...
-local state = { scheme = "dark", sidebar = "left", font_scale = 1.1, colors = {}, terminal = {}, keymap = {}, keymap_functions = {}, executables = {}, palette = {}, heff = {}, fonts = {}, notifications = "bottom-right", auto_approve = false, diff = "inline", chat_full_width = false, system_notifications = true, panes_mode = true, statusbar = { left = {}, right = {} }, ui = {}, asks = { next = 0, fns = {} } }
+local state = { scheme = "dark", sidebar = "left", font_scale = 1.1, colors = {}, terminal = {}, keymap = {}, keymap_functions = {}, executables = {}, palette = {}, heff = {}, fonts = {}, notifications = "bottom-right", auto_approve = false, diff = "inline", chat_full_width = false, system_notifications = true, schedule = {}, panes_mode = true, statusbar = { left = {}, right = {} }, ui = {}, asks = { next = 0, fns = {} } }
 -- One font family name per role; the bundled fonts stay behind it as fallbacks.
 local font_fields = { ui = true, mono = true, terminal = true }
 local function set_font(key, value, level)
@@ -462,6 +516,82 @@ function api.palette.add(spec)
   if problem then error("heffatron.palette.add: " .. problem, 2) end
   if #state.palette >= 500 then error("heffatron.palette.add: at most 500 top-level commands", 2) end
   state.palette[#state.palette + 1] = spec
+end
+
+-- Scheduled jobs: a function run at set times of day, or every so many minutes counted
+-- from midnight, on the days given, while the app is open.
+local day_list = { "sun", "mon", "tue", "wed", "thu", "fri", "sat" }
+local day_index = {}
+for i, name in ipairs(day_list) do day_index[name] = i end
+local day_sets = {
+  daily = { true, true, true, true, true, true, true },
+  weekdays = { false, true, true, true, true, true, false },
+  weekends = { true, false, false, false, false, false, true },
+}
+local job_fields = { name = true, at = true, every = true, days = true, run = true }
+local function clock(text)
+  if type(text) ~= "string" then return nil end
+  local h, m = text:match("^(%d%d?):(%d%d)$")
+  h, m = tonumber(h), tonumber(m)
+  if not h or h > 23 or m > 59 then return nil end
+  return h * 60 + m
+end
+api.schedule = {}
+function api.schedule.add(spec)
+  local function fail(problem) error("heffatron.schedule.add: " .. problem, 3) end
+  if type(spec) ~= "table" then fail('takes a table such as { name = "Standup", at = "09:00", run = function() end }') end
+  for key in pairs(spec) do
+    if not job_fields[key] then fail(("unknown field %q: use name, at, every, days or run"):format(tostring(key))) end
+  end
+  if type(spec.name) ~= "string" or not spec.name:match("%S") then fail("a job needs a name") end
+  local name = ("job %q"):format(spec.name)
+  for _, job in ipairs(state.schedule) do
+    if job.name == spec.name then fail(name .. " is already scheduled; give each job its own name") end
+  end
+  if type(spec.run) ~= "function" then fail(name .. ": run must be a function") end
+  if (spec.at == nil) == (spec.every == nil) then
+    fail(name .. ' needs at, such as "09:00" or { "09:00", "17:30" }, or every, such as "15m" or "2h"; give it one')
+  end
+  local job = { name = spec.name, times = {}, run = spec.run }
+  local when
+  if spec.at ~= nil then
+    local list = type(spec.at) == "table" and spec.at or { spec.at }
+    if #list == 0 then fail(name .. ": at needs a time") end
+    for _, text in ipairs(list) do
+      local minutes = clock(text)
+      if not minutes then fail(name .. (": at must be a time such as \"09:00\", not %s"):format(tostring(text))) end
+      job.times[#job.times + 1] = minutes
+    end
+    when = "at " .. table.concat(type(spec.at) == "table" and spec.at or { spec.at }, ", ")
+  else
+    local count, unit
+    if type(spec.every) == "string" then count, unit = spec.every:match("^(%d+)([mh])$") end
+    local minutes = tonumber(count) and tonumber(count) * (unit == "h" and 60 or 1)
+    if not minutes or minutes < 1 or minutes > 24 * 60 then
+      fail(name .. (': every must be minutes or hours up to a day, such as "15m" or "2h", not %s'):format(tostring(spec.every)))
+    end
+    job.every = minutes
+    when = "every " .. spec.every
+  end
+  local days = spec.days or "daily"
+  if type(days) == "string" and day_sets[days] then
+    job.days = { table.unpack(day_sets[days]) }
+    if days ~= "daily" then when = days .. " " .. when end
+  elseif type(days) == "string" or type(days) == "table" then
+    local list = type(days) == "table" and days or { days }
+    job.days = { false, false, false, false, false, false, false }
+    for _, day in ipairs(list) do
+      local index = type(day) == "string" and day_index[day:lower():sub(1, 3)]
+      if not index then fail(name .. (': days must be "daily", "weekdays", "weekends" or a list such as { "mon", "fri" }, not %s'):format(tostring(day))) end
+      job.days[index] = true
+    end
+    if #list == 0 then fail(name .. ": days names no day") end
+    when = table.concat(list, ", ") .. " " .. when
+  else
+    fail(name .. ': days must be "daily", "weekdays", "weekends" or a list such as { "mon", "fri" }')
+  end
+  job.summary = when
+  state.schedule[#state.schedule + 1] = job
 end
 
 -- heffatron.app.<action>{...} asks the window for a change, as app-actions blocks do.
@@ -1028,6 +1158,25 @@ impl Session {
         self.record_with(screen, || run.call::<()>(answer))
     }
 
+    /// Runs the scheduled job named `name`, which fell due at `at` (local time, as
+    /// "YYYY-MM-DD HH:MM"), like [`Self::run`]. Its function gets `{ name, at }`.
+    pub fn run_job(&self, name: &str, at: &str, screen: Option<Value>) -> Result<Recorded, String> {
+        let jobs: Table = self.state.get("schedule").map_err(message)?;
+        let run = jobs
+            .sequence_values::<Table>()
+            .filter_map(Result::ok)
+            .find(|job| job.get::<String>("name").is_ok_and(|n| n == name))
+            .ok_or_else(|| {
+                format!("No job is scheduled as {name:?}; the config may have changed.")
+            })?
+            .get::<Function>("run")
+            .map_err(message)?;
+        let info = self.lua.create_table().map_err(message)?;
+        info.set("name", name).map_err(message)?;
+        info.set("at", at).map_err(message)?;
+        self.record_with(screen, || run.call::<()>(info))
+    }
+
     fn record(&self, screen: Option<Value>, run: Function) -> Result<Recorded, String> {
         self.record_with(screen, || run.call::<()>(()))
     }
@@ -1419,6 +1568,21 @@ fn run(
         diff: state.get("diff")?,
         chat_full_width: state.get("chat_full_width")?,
         system_notifications: state.get("system_notifications")?,
+        jobs: state
+            .get::<Table>("schedule")?
+            .sequence_values::<Table>()
+            .map(|job| {
+                let job = job?;
+                let days: Vec<bool> = job.get("days")?;
+                Ok(Job {
+                    name: job.get("name")?,
+                    times: job.get("times")?,
+                    every: job.get("every")?,
+                    days: days.try_into().unwrap_or([true; 7]),
+                    summary: job.get("summary")?,
+                })
+            })
+            .collect::<mlua::Result<_>>()?,
     };
     Ok((config, state, check))
 }

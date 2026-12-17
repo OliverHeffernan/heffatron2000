@@ -64,6 +64,43 @@ fn config_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
 #[derive(Default)]
 struct UserPalette(Mutex<Option<config::Session>>);
 
+/// The scheduled jobs of the last config that ran without errors.
+#[derive(Default)]
+struct ScheduledJobs(Mutex<Vec<config::Job>>);
+
+/// A scheduled job that fell due, for the window to run with `schedule_run`.
+#[derive(Clone, serde::Serialize)]
+struct DueJob {
+    name: String,
+    /// Local time it fell due, as "YYYY-MM-DD HH:MM".
+    at: String,
+}
+
+/// Checks every minute, just after it starts, which jobs fell due since the last check
+/// and asks the window to run them. Jobs only run while the app is open; one missed while
+/// the computer slept runs once when it wakes.
+fn run_schedule(app: AppHandle) {
+    use chrono::{Local, Timelike};
+    let mut last = Local::now().naive_local();
+    loop {
+        let now = Local::now();
+        let wait = 61 - u64::from(now.second().min(59));
+        std::thread::sleep(std::time::Duration::from_secs(wait.min(30)));
+        let now = Local::now().naive_local();
+        let jobs = app.state::<ScheduledJobs>().0.lock().unwrap().clone();
+        for job in &jobs {
+            if let Some(at) = config::due(job, last, now) {
+                let due = DueJob {
+                    name: job.name.clone(),
+                    at: at.format("%Y-%m-%d %H:%M").to_string(),
+                };
+                let _ = app.emit("margin://schedule", due);
+            }
+        }
+        last = now;
+    }
+}
+
 /// Runs init.lua, keeps its palette commands and applies its settings. A failing run keeps
 /// the last working config and its commands.
 fn reload(app: &AppHandle, dir: &std::path::Path) -> config::Loaded {
@@ -73,6 +110,7 @@ fn reload(app: &AppHandle, dir: &std::path::Path) -> config::Loaded {
     }
     if let Some(config) = &loaded.config {
         browser::set_keymap(&config.keymap);
+        *app.state::<ScheduledJobs>().0.lock().unwrap() = config.jobs.clone();
         app.state::<Arc<Service>>().apply_config(config);
     }
     loaded
@@ -168,6 +206,24 @@ fn ui_render(
 ) -> Option<config::Rendered> {
     let session = palette.0.lock().unwrap();
     Some(session.as_ref()?.render(screen, &cards, &tooltips))
+}
+
+/// Runs a scheduled job that fell due at `at`, or one the palette runs now, like
+/// `palette_run`.
+#[tauri::command(async)]
+fn schedule_run(
+    palette: State<'_, UserPalette>,
+    service: State<'_, Arc<Service>>,
+    name: String,
+    at: String,
+    layout: Option<serde_json::Value>,
+    folder: Option<String>,
+) -> Result<LuaRun, String> {
+    let recorded = match palette.0.lock().unwrap().as_ref() {
+        Some(session) => session.run_job(&name, &at, layout)?,
+        None => return Err("The config has not loaded.".into()),
+    };
+    check_run(&service, recorded, folder)
 }
 
 /// Runs the `on_click` function of a status bar, card or tooltip item, or the function of
@@ -880,6 +936,9 @@ fn main() {
             })?;
             app.manage(service.clone());
             app.manage(UserPalette::default());
+            app.manage(ScheduledJobs::default());
+            let schedule = app.handle().clone();
+            std::thread::spawn(move || run_schedule(schedule));
             if let Ok(dir) = config_dir(app.handle()) {
                 service.set_config_dir(dir.clone());
                 let _ = config::ensure(&dir, &service.legacy_config_lines().unwrap_or_default());
@@ -916,7 +975,7 @@ fn main() {
             app.manage(terminals);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, load_config, reload_config, palette_commands, palette_run, palette_answer, ui_render, ui_click, ui_menu, ui_tooltip, keymap_run, complete_path, config_themes, set_config_theme, set_config_value, reveal_folder, new_chat, set_task_archived, rename_task, reveal_worktree, open_worktree_terminal, project_icons, pick_project_icon, reset_project_icon, thread_details, thread_info, read_attachment, read_local_image, list_harnesses, list_models, pick_project, create_task, list_project_branches, send_message, steer_message, provide_secrets, set_task_model, capture_diff, interrupt, approve, refresh_task, list_files, list_branches, compare_branch, add_inline_terminal, save_terminal_transcript, open_terminal, write_terminal, resize_terminal, terminal_state, remove_clean_worktrees, close_terminal, take_cli_requests, report_layout, app_actions_done, heff_state, send_heff, clear_heff, browser::browser_open, browser::browser_place, browser::browser_navigate, browser::browser_history, browser::browser_focus, browser::browser_close, browser::browser_snapshot, browser::open_external, update::check_for_update, update::install_update])
+        .invoke_handler(tauri::generate_handler![get_state, load_config, reload_config, palette_commands, palette_run, palette_answer, ui_render, ui_click, ui_menu, ui_tooltip, schedule_run, keymap_run, complete_path, config_themes, set_config_theme, set_config_value, reveal_folder, new_chat, set_task_archived, rename_task, reveal_worktree, open_worktree_terminal, project_icons, pick_project_icon, reset_project_icon, thread_details, thread_info, read_attachment, read_local_image, list_harnesses, list_models, pick_project, create_task, list_project_branches, send_message, steer_message, provide_secrets, set_task_model, capture_diff, interrupt, approve, refresh_task, list_files, list_branches, compare_branch, add_inline_terminal, save_terminal_transcript, open_terminal, write_terminal, resize_terminal, terminal_state, remove_clean_worktrees, close_terminal, take_cli_requests, report_layout, app_actions_done, heff_state, send_heff, clear_heff, browser::browser_open, browser::browser_place, browser::browser_navigate, browser::browser_history, browser::browser_focus, browser::browser_close, browser::browser_snapshot, browser::open_external, update::check_for_update, update::install_update])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let service = window.state::<Arc<Service>>();
