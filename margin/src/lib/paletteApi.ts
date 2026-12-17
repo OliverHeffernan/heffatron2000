@@ -59,6 +59,7 @@ export const paletteApi = {
     desktop ? invoke<void>("set_config_value", { key, value }) : unavailable(),
   reloadConfig: () => (desktop ? invoke<void>("reload_config") : unavailable()),
   revealFolder: (path: string) => (desktop ? invoke<void>("reveal_folder", { path }) : unavailable()),
-  newChat: (folder: string, harness: string) =>
+  /** Without a harness, the chat uses the default agent. */
+  newChat: (folder: string, harness?: string) =>
     desktop ? invoke<Task>("new_chat", { folder, harness }) : unavailable(),
 };

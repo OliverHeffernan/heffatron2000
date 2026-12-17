@@ -20,6 +20,7 @@ import {
   type SplitEdge,
   type WidgetTab,
 } from "./layout";
+import type { Busy } from "./closeGuard";
 import { HEFF_ID } from "./heff";
 import type { Task } from "./types";
 import { folderName, type Workspace, type Workspaces } from "./workspaces";
@@ -85,12 +86,13 @@ interface Place {
  *  reported and skipped. `focusedPane` is the pane with keyboard focus, if any. A
  *  `trusted` batch is the user's own, from a palette command: it may close any tab or
  *  workspace, and what it opens is not marked as a thread's. Heff acts for the user, so
- *  it may close any tab or workspace too. */
+ *  it may close any tab or workspace too. No batch closes a tab `busy` reports, such as a
+ *  terminal running a program: only the user can, after confirming. */
 export function applyAppActions(
   batch: AppActionBatch,
   start: Workspaces,
   focusedPane: string | undefined,
-  { trusted = false }: { trusted?: boolean } = {},
+  { trusted = false, busy = () => [] }: { trusted?: boolean; busy?: (tabs: WidgetTab[] | Layout) => Busy[] } = {},
 ): Applied {
   let { workspaces, active } = start;
   const labels = new Map<string, Place>();
@@ -229,9 +231,17 @@ export function applyAppActions(
   };
   /** A tab may be closed only by the thread that opened it, and never that thread's chat. */
   function closable(tab: WidgetTab) {
-    if (closesAnything) return;
-    if (tab.widget === "chat" && tab.taskId === owner) throw new Error("a thread cannot close its own chat");
-    if (tab.openedBy !== owner) throw new Error("only tabs this thread's app actions opened can be closed");
+    if (!closesAnything) {
+      if (tab.widget === "chat" && tab.taskId === owner) throw new Error("a thread cannot close its own chat");
+      if (tab.openedBy !== owner) throw new Error("only tabs this thread's app actions opened can be closed");
+    }
+    notBusy([tab]);
+  }
+  /** Busy tabs close only when the user closes them and confirms. */
+  function notBusy(tabs: WidgetTab[] | Layout) {
+    const reasons = busy(tabs).map((reason) => reason.text);
+    if (reasons.length)
+      throw new Error(`${reasons.join("; ")}, so only the user can close it`);
   }
 
   function run(action: AppAction): string {
@@ -270,6 +280,7 @@ export function applyAppActions(
         if (!closesAnything && item.openedBy !== owner)
           throw new Error("only workspaces this thread's app actions made can be closed");
         if (here()?.workspace === item.id) throw new Error("it holds this thread's chat");
+        notBusy(item.layout);
         const index = workspaces.indexOf(item);
         workspaces = workspaces.filter((space) => space.id !== item.id);
         if (active === item.id) active = workspaces[Math.min(index, workspaces.length - 1)]?.id ?? "";

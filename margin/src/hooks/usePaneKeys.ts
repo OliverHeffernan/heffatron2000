@@ -7,7 +7,6 @@ import {
 import { chatMotion } from "../lib/chatMotion";
 import {
   addTab,
-  closeWidget,
   equalize,
   movePane,
   moveTab,
@@ -48,6 +47,8 @@ interface PaneKeys {
   newTerminal: (from?: string | null) => Promise<WidgetTab>;
   /** Starts editing tab `tabId`'s name. */
   rename: (tabId: string) => void;
+  /** Closes tabs, once the user confirms closing any that is busy. */
+  requestClose: (tabIds: string[], then: FocusTarget) => void;
 }
 
 /** [focus, move, split, edge] for each direction in PANES mode. */
@@ -68,7 +69,7 @@ const focusWorkspace = () => window.dispatchEvent(new Event("margin:show-workspa
  *  each action comes from the keymap (lib/keymap.ts). */
 export function usePaneKeys(options: PaneKeys) {
   const { active, panesMode, panes, focused, enabled } = options;
-  const { setFocusedId, setLayout, restoreFocus, newTerminal, rename } = options;
+  const { setFocusedId, setLayout, restoreFocus, newTerminal, rename, requestClose } = options;
   /** This workspace is on screen and takes keys. */
   const live = () => active && enabled();
 
@@ -212,9 +213,7 @@ export function usePaneKeys(options: PaneKeys) {
           });
           return;
         case "close":
-          if (!pane?.activeTab) return;
-          restoreFocus.current = { paneId: pane.id };
-          setLayout((previous) => closeWidget(previous, pane.id, pane.activeTab!));
+          if (pane?.activeTab) requestClose([pane.activeTab], { paneId: pane.id });
           return;
         case "rename":
           if (pane?.activeTab) rename(pane.activeTab);

@@ -106,6 +106,15 @@ function place(context: PaletteContext, tab: WidgetTab, placement: string, folde
   runPaneCommand({ kind: "add", tab });
 }
 
+/** Starts a chat on `harness`, else the default agent, in the focused tab's folder, and
+ *  opens it in a tab in the focused pane. */
+export async function openNewChat(context: PaletteContext, harness?: string) {
+  const folder = await context.folder();
+  const created = await paletteApi.newChat(folder, harness);
+  context.update(created);
+  place(context, chatTab(created.id), "tab", folder);
+}
+
 const parent = (path: string) => path.replace(/[\\/][^\\/]*$/, "") || "/";
 const base = (path: string) => path.split(/[\\/]/).at(-1) ?? path;
 
@@ -290,12 +299,7 @@ export function builtinCommands(context: PaletteContext): PaletteItem[] {
             title: harness.name,
             description: harness.id === config?.agent ? "Default agent" : undefined,
             icon: icon(Bot),
-            run: async () => {
-              const folder = await context.folder();
-              const created = await paletteApi.newChat(folder, harness.id);
-              context.update(created);
-              place(context, chatTab(created.id), "tab", folder);
-            },
+            run: () => openNewChat(context, harness.id),
           })),
       }),
     },

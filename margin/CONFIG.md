@@ -88,10 +88,10 @@ A spec is `{ title = "…", description = "…", run = function }` or, instead o
 | | |
 |---|---|
 | `new_workspace{ folder, name, open, focus, as }` | `open` is `{ terminal = { cwd = "…" } }`, `{ chat = "thread ID" }`, `{ browser = "https://…" }` or `{ file = { path = "…", line = 1 } }` |
-| `select_workspace{ workspace }`, `rename_workspace{ workspace, name }`, `close_workspace{ workspace }` | |
+| `select_workspace{ workspace }`, `rename_workspace{ workspace, name }`, `close_workspace{ workspace }` | `close_workspace` fails while any of its tabs is busy, as `close_tab` does. |
 | `open_tab{ workspace or pane, open, focus, as }` | |
 | `split{ pane or tab, edge = "left"/"right"/"top"/"bottom", open, focus, as }` | |
-| `move_tab{ tab, pane, before }`, `swap_panes{ pane, with }`, `focus{ tab or pane }`, `resize{ pane, ratio }`, `close_tab{ tab }` | |
+| `move_tab{ tab, pane, before }`, `swap_panes{ pane, with }`, `focus{ tab or pane }`, `resize{ pane, ratio }`, `close_tab{ tab }` | `close_tab` fails on a busy tab: a terminal with a program other than its shell in front, or a chat whose turn is working, waiting for approval or asking. Only you can close those, from the window. |
 | `type{ tab, text }` | Types into a shell's prompt without pressing Enter. |
 | `command("id")` | Runs one of the command palette's built-in commands, such as `"tab.file"` or `"pane.equalize"`; one that asks for something, such as a path, opens its picker. **Command IDs for key bindings…** in the palette lists every ID. |
 | `state()` | The window: `active`, `focusedPane` and `workspaces`, each with `id`, `name`, `folder` and `panes` (`id`, `area`, `tabs`). |
@@ -144,14 +144,19 @@ Typing the start of a chord shows the keys so far at the right of the status bar
 | `command_palette` | `<D-S-p>` | All modes: open or close the command palette |
 | `heff` | `<D-;>` | All modes, terminals included: open or close Heff |
 | `new_workspace` | `<D-n>` | All modes: new workspace in your home folder |
-| `new_tab`, `close_tab` | `<D-t>`, `<D-w>` | All modes, terminals included: open a terminal tab, close the focused tab |
+| `new_tab`, `close_tab` | `<D-t>`, `<D-w>` | All modes, terminals included: open a terminal tab, close the focused tab. Closing a busy tab asks first (see below). On Windows, `<C-w>` typed in a terminal with a program running goes to that program instead |
+| `new_terminal_tab`, `new_chat_tab`, `new_browser_tab` | none | Open a tab in the focused pane: a terminal where the focused tab is (as `new_tab`), a chat on the default agent in the focused tab's folder, or a browser tab on the home page. Bind them in the modes you want, such as `set("", "<A-c>", "new_chat_tab")` |
 | `list_down`, `list_up` | `<C-j>`, `<C-k>` | LIST: move through the list |
 | `open_split_right`, `open_split_down`, `open_new_workspace` | `<D-CR>`, `<D-S-CR>`, `<A-CR>` | LIST: where a path picker opens the path |
 
 Defaults shown with `D-` (Cmd) use `C-` (Ctrl) on Windows and Linux.
 
+Closing a busy tab asks you to confirm first, whichever way you close it: `close_tab`, the tab's right-click menu, **Close Tabs to the Right**, the palette, or closing its workspace. A tab is busy when it is a terminal with a program other than the shell in front (the program the tab is named after), or a chat whose turn is working, waiting for approval or asking a question. App actions, Heff and `heffatron.app` never close a busy tab; they fail with an error saying why.
+
+On Windows only, `<C-w>` typed in a terminal whose shell has a program in front, such as Neovim, goes to that program instead of running `close_tab`; at an idle prompt it closes the tab as usual. On macOS (`<D-w>`) and Linux it always closes the tab.
+
 ## Heff
 
-Heff is a meta-agent for heffatron2000 itself. Press Cmd+; (the `heff` action) anywhere in the app to open its floating prompt, ask it to arrange workspaces, panes and tabs, open terminals, pages or files, start threads on any agent and model, or message threads; press it again or Escape to hide it. Heff can start a thread in its own worktree on a branch you name, such as one for a pull request, and put it in a new workspace in that worktree in one step; it can move a chat to another pane or workspace, and close any workspace or tab you ask it to. Heff is one conversation that survives restarts and never appears as a thread or tab. When a request only needs actions, Heff acts and its window closes by itself.
+Heff is a meta-agent for heffatron2000 itself. Press Cmd+; (the `heff` action) anywhere in the app to open its floating prompt, ask it to arrange workspaces, panes and tabs, open terminals, pages or files, start threads on any agent and model, or message threads; press it again or Escape to hide it. Heff can start a thread in its own worktree on a branch you name, such as one for a pull request, and put it in a new workspace in that worktree in one step; it can move a chat to another pane or workspace, and close any workspace or tab you ask it to, except a busy one (a terminal running a program, or a chat mid-turn), which only you can close. Heff is one conversation that survives restarts and never appears as a thread or tab. When a request only needs actions, Heff acts and its window closes by itself.
 
 Heff types into, and can run commands in, only the terminals it opened itself, never yours. Its own tool calls still need your approval, which arrives as a notification in the `heffatron.notifications` corner. Heff's context is cleared only after you confirm, whether you or Heff asked.

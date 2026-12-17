@@ -2,6 +2,8 @@
  *  terminal's tab into a chat. Terminal tabs register their session once it opens. */
 const owners = new Map<string, string>();
 const sessions = new Map<string, string>();
+/** The program in front of each terminal tab's shell, for tabs where one runs. */
+const programs = new Map<string, string>();
 
 export const terminalTabs = {
   set(session: string, tabId: string) {
@@ -20,5 +22,14 @@ export const terminalTabs = {
   /** The session open in tab `tabId`, if any. */
   sessionOf(tabId: string) {
     return sessions.get(tabId);
+  },
+  /** Records which program, if any, runs in front of tab `tabId`'s shell. */
+  setRunning(tabId: string, program: string | null) {
+    if (program) programs.set(tabId, program);
+    else programs.delete(tabId);
+  },
+  /** The program in front of tab `tabId`'s shell, such as vim; none at an idle prompt. */
+  running(tabId: string) {
+    return programs.get(tabId);
   },
 };

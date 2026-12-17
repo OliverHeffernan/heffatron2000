@@ -1,0 +1,53 @@
+.close-confirm-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1150;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--bg) 45%, transparent);
+  animation: close-confirm-fade 160ms ease-out both;
+}
+.close-confirm {
+  width: min(420px, calc(100vw - 48px));
+  padding: 18px 20px 16px;
+  border-radius: 14px;
+  background: var(--panel);
+  border: 1px solid color-mix(in srgb, var(--fg) 12%, transparent);
+  box-shadow: var(--popup-shadow);
+  animation: close-confirm-pop 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.close-confirm h2 {
+  margin: 0 0 8px;
+  font-size: 1.1em;
+}
+.close-confirm ul {
+  margin: 0 0 10px;
+  padding-left: 1.2em;
+}
+.close-confirm li + li {
+  margin-top: 2px;
+}
+.close-confirm p {
+  margin: 0 0 16px;
+  color: var(--muted);
+}
+.close-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.close-confirm-actions .danger {
+  background: var(--red);
+  border-color: var(--red);
+  color: #fff;
+}
+
+@keyframes close-confirm-fade {
+  from { opacity: 0; }
+}
+@keyframes close-confirm-pop {
+  from { opacity: 0; transform: scale(0.95); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .close-confirm { animation: close-confirm-fade 140ms ease-out both; }
+}

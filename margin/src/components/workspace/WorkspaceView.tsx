@@ -10,6 +10,7 @@ import {
 import { MessageSquareOff } from "lucide-react";
 import { api } from "../../lib/api";
 import { backgroundEvent, inBackground } from "../../lib/browser";
+import { busyReasons } from "../../lib/closeGuard";
 import { needsYou, working } from "../../lib/format";
 import {
   addTab,
@@ -202,6 +203,7 @@ export function WorkspaceView(props: WorkspaceViewProps) {
           focusRequest={props.focusRequest}
           label={label}
           status={status}
+          busy={(tabs) => busyReasons(tabs, tasks)}
           newTerminal={newTerminal}
           render={(item, openFile, close) => {
             if (item.widget === "browser") {

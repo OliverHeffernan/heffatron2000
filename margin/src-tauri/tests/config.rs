@@ -52,8 +52,14 @@ fn default_bindings_use_the_same_api_and_init_lua_can_replace_or_delete_them() {
             .find(|b| b.mode == mode && b.keys == keys)
             .and_then(|b| b.action.clone())
     };
-    // Every built-in action but rename_tab has a default binding somewhere.
-    for action in ACTIONS.iter().filter(|action| **action != "rename_tab") {
+    // Every built-in action but these has a default binding somewhere.
+    let unbound = [
+        "rename_tab",
+        "new_terminal_tab",
+        "new_chat_tab",
+        "new_browser_tab",
+    ];
+    for action in ACTIONS.iter().filter(|action| !unbound.contains(action)) {
         assert!(
             config
                 .keymap
@@ -70,6 +76,15 @@ fn default_bindings_use_the_same_api_and_init_lua_can_replace_or_delete_them() {
     assert_eq!(find(&config, "c", &["G"]).as_deref(), Some("chat_bottom"));
     assert_eq!(find(&config, "t", &["<S-Esc>"]).as_deref(), Some("back"));
     assert_eq!(find(&config, "t", &["<Esc>"]), None);
+    for action in unbound {
+        assert!(
+            !config
+                .keymap
+                .iter()
+                .any(|b| b.action.as_deref() == Some(action)),
+            "{action} is unbound by default"
+        );
+    }
     assert!(config.panes_mode);
     assert_eq!(config.chord_timeout, None);
 
@@ -89,6 +104,9 @@ fn default_bindings_use_the_same_api_and_init_lua_can_replace_or_delete_them() {
         r#"
         heffatron.keymap.set("p", "h", "pane_right")
         heffatron.keymap.set("p", "r", "rename_tab")
+        heffatron.keymap.set("", "<A-t>", "new_terminal_tab")
+        heffatron.keymap.set("", "<A-c>", "new_chat_tab")
+        heffatron.keymap.set("", "<A-b>", "new_browser_tab")
         heffatron.keymap.del("c", "gg")
         heffatron.keymap.set("c", "g", "chat_top")
         heffatron.panes_mode = false
@@ -99,6 +117,15 @@ fn default_bindings_use_the_same_api_and_init_lua_can_replace_or_delete_them() {
     let config = config::load(&dir).unwrap();
     assert_eq!(find(&config, "p", &["h"]).as_deref(), Some("pane_right"));
     assert_eq!(find(&config, "p", &["r"]).as_deref(), Some("rename_tab"));
+    for (keys, action) in [
+        ("<A-t>", "new_terminal_tab"),
+        ("<A-c>", "new_chat_tab"),
+        ("<A-b>", "new_browser_tab"),
+    ] {
+        for (mode, _) in config::MODES {
+            assert_eq!(find(&config, mode, &[keys]).as_deref(), Some(action));
+        }
+    }
     assert_eq!(find(&config, "c", &["g"]).as_deref(), Some("chat_top"));
     assert_eq!(find(&config, "c", &["g", "g"]), None);
     assert!(!config.panes_mode);

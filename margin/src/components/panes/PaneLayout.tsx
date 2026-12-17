@@ -22,6 +22,7 @@ import {
   type PaneRegion,
   type WidgetTab,
 } from "../../lib/layout";
+import { confirmClose, tabsOf, type Busy } from "../../lib/closeGuard";
 import { enterWidget } from "../../lib/keymap";
 import { navigationMode } from "../../lib/shortcuts";
 import { useConfig } from "../ConfigProvider";
@@ -48,6 +49,8 @@ interface PaneLayoutProps {
   label: (item: WidgetTab) => string;
   /** What a tab shows beside its name, if anything. */
   status: (item: WidgetTab) => TabStatus | undefined;
+  /** What closing these tabs would interrupt, such as a running program. */
+  busy: (tabs: WidgetTab[]) => Busy[];
   /** A terminal tab that starts where tab `from` is. */
   newTerminal: (from?: string | null) => Promise<WidgetTab>;
   /** Renders a tab's widget. `openFile` opens Neovim beside it; `close` closes the tab. */
@@ -105,10 +108,21 @@ export function PaneLayout(props: PaneLayoutProps) {
     setLayout((previous) => replacePane(previous, id, action));
   const select = (paneId: string, tabId: string) =>
     update(paneId, (node) => ("tabs" in node ? { ...node, activeTab: tabId } : node));
-  function closeTab(tabId: string) {
-    setLayout((previous) => {
-      const found = findTab(previous, tabId);
-      return found ? closeWidget(previous, found.pane.id, tabId) : previous;
+  const closeTabs = (previous: Layout, tabIds: string[]) =>
+    tabIds.reduce((layout, tabId) => {
+      const found = findTab(layout, tabId);
+      return found ? closeWidget(layout, found.pane.id, tabId) : layout;
+    }, previous);
+  /** Closes a tab whose program or shell ended. */
+  const closeTab = (tabId: string) => setLayout((previous) => closeTabs(previous, [tabId]));
+  /** Closes tabs the user asked to close, once they confirm closing any that is busy,
+   *  then focuses `then`. */
+  function requestClose(tabIds: string[], then: FocusTarget) {
+    const reasons = props.busy(tabsOf(layout, tabIds));
+    void confirmClose(tabIds.length > 1 ? "tabs" : "tab", reasons).then((ok) => {
+      if (!ok) return;
+      restoreFocus.current = then;
+      setLayout((previous) => closeTabs(previous, tabIds));
     });
   }
   function openFile(id: string, reference: FileReference) {
@@ -144,10 +158,7 @@ export function PaneLayout(props: PaneLayoutProps) {
       [
         {
           text: "Close Tab",
-          action: () => {
-            restoreFocus.current = { paneId };
-            closeTab(tabId);
-          },
+          action: () => requestClose([tabId], { paneId }),
         },
         {
           text: "Rename Tab…",
@@ -165,12 +176,11 @@ export function PaneLayout(props: PaneLayoutProps) {
         {
           text: "Close Tabs to the Right",
           enabled: toRight.length > 0,
-          action: () => {
-            restoreFocus.current = { tabId, paneId };
-            setLayout((previous) =>
-              toRight.reduce((layout, item) => closeWidget(layout, paneId, item.id), previous),
-            );
-          },
+          action: () =>
+            requestClose(
+              toRight.map((item) => item.id),
+              { tabId, paneId },
+            ),
         },
       ],
       x,
@@ -196,14 +206,17 @@ export function PaneLayout(props: PaneLayoutProps) {
     restoreFocus,
     newTerminal,
     rename: startRename,
+    requestClose,
   });
   useTabShortcuts({
     active,
     focused,
+    panes,
     enabled,
     addTerminal,
     setLayout,
     restoreFocus,
+    requestClose,
   });
   useEffect(() => {
     if (!focusRequest || focusRequest.nonce === focusNonce.current) return;

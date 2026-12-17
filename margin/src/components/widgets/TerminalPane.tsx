@@ -68,6 +68,7 @@ export default function TerminalPane(props: TerminalPaneProps) {
         .terminalState(id)
         .then((state) => {
           if (state.program) rename.current(state.program);
+          terminalTabs.setRunning(tabId, state.busy ? (state.program ?? "a program") : null);
           if (!file && state.cwd && state.cwd !== lastCwd.current) {
             lastCwd.current = state.cwd;
             moved.current(state.cwd);
@@ -102,6 +103,7 @@ export default function TerminalPane(props: TerminalPaneProps) {
     () => () => {
       window.clearTimeout(timer.current);
       window.clearTimeout(quietTimer.current);
+      terminalTabs.setRunning(tabId, null);
     },
     [],
   );

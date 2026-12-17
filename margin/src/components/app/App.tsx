@@ -15,6 +15,7 @@ import {
   type AppActionBatch,
 } from "../../lib/appActions";
 import { handleLinks, loadInBackground } from "../../lib/browser";
+import { busyReasons, confirmClose } from "../../lib/closeGuard";
 import { HEFF_ID, heffApplied, requestHeffClear } from "../../lib/heff";
 import { resetDemo, type DemoExample } from "../../lib/demo";
 import { errorText } from "../../lib/format";
@@ -42,10 +43,11 @@ import { WorkspaceList } from "../sidebar/WorkspaceList";
 import { openSubThreadEvent } from "../workspace/ChatWidget";
 import { WorkspaceView } from "../workspace/WorkspaceView";
 import { CommandPalette } from "../palette/CommandPalette";
-import { applyLuaRun, builtinCommands, userCommands, type PaletteContext } from "../palette/commands";
+import { applyLuaRun, builtinCommands, openNewChat, userCommands, type PaletteContext } from "../palette/commands";
 import { paletteApi } from "../../lib/paletteApi";
 import type { PaletteLevel } from "../palette/types";
 import { toast } from "./Toasts";
+import { CloseConfirm } from "./CloseConfirm";
 import { ConfigError } from "./ConfigError";
 import { ErrorBanner } from "./ErrorBanner";
 import { StatusBar } from "./StatusBar";
@@ -169,7 +171,8 @@ export function App() {
   const applyBatch = useRef<(batch: AppActionBatch) => void>(() => {});
   /** Applies app actions to the workspaces now; text to type follows once terminals run. */
   function applyNow(batch: AppActionBatch, trusted: boolean) {
-    const applied = applyAppActions(batch, latest.current, focusedPaneId(), { trusted });
+    const busy = (tabs: Parameters<typeof busyReasons>[0]) => busyReasons(tabs, state.tasks);
+    const applied = applyAppActions(batch, latest.current, focusedPaneId(), { trusted, busy });
     latest.current = applied.state;
     spaces.replace(applied.state);
     if (applied.focus) show(applied.focus.workspaceId, applied.focus.tabId);
@@ -294,9 +297,12 @@ export function App() {
     return [item.folder, ...cwds].filter((folder): folder is string => !!folder);
   }
 
-  /** Closes a workspace, then removes any Git worktree it was in that has no uncommitted
-   *  changes and that no other workspace or running thread is using. */
+  /** Closes a workspace, once the user confirms when any of its tabs is busy, then removes
+   *  any Git worktree it was in that has no uncommitted changes and that no other
+   *  workspace or running thread is using. */
   async function closeWorkspace(id: string) {
+    const layout = workspaces.find((item) => item.id === id)?.layout ?? null;
+    if (!(await confirmClose("workspace", busyReasons(layout, state.tasks)))) return;
     const [folders, keep] = await Promise.all([
       foldersOf(id),
       Promise.all(workspaces.filter((item) => item.id !== id).map((item) => foldersOf(item.id))),
@@ -337,6 +343,13 @@ export function App() {
     });
     setPaletteOpen(true);
   };
+  useKeyAction("new_chat_tab", ({ event, target }) => {
+    if (!loaded || dialogOpen()) return false;
+    if (!event.repeat && !target?.closest(".pane-modal")) {
+      openNewChat(paletteContext()).catch((failure) => toast(errorText(failure), "error"));
+    }
+    return true;
+  });
   useKeyAction("command_palette", ({ event }) => {
     if (!loaded) return false;
     if (event.repeat) return true;
@@ -667,6 +680,7 @@ export function App() {
       <StatusBar mode={navMode} workspace={workspace} />
       <CommandPalette open={paletteOpen} root={paletteRoot.current} onClose={() => setPaletteOpen(false)} />
       {loaded && <Heff />}
+      <CloseConfirm />
       <Notifications corner={config?.notifications ?? "bottom-right"} />
     </div>
   );
