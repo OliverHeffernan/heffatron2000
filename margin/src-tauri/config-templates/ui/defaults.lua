@@ -77,6 +77,20 @@ function defaults.workspace_tooltip(workspace)
     :rows(defaults.git_rows(workspace.git))
 end
 
+local dot_colors = { idle = "faint", running = "accent", needsApproval = "warning", error = "red" }
+
+-- A workspace's entry in the sidebar: its name, its folder's name, and a status line with
+-- a dot, the most urgent count and the rest.
+function defaults.workspace_row(workspace)
+  local folder = workspace.folder:match("([^/\\]+)[/\\]*$") or (workspace.folder ~= "" and workspace.folder or "Home")
+  local status = row(part():icon("dot"):fg(dot_colors[workspace.status] or "faint"), workspace.label)
+  if workspace.detail and workspace.detail ~= "" then status:add(part(workspace.detail):fg("faint"):small()) end
+  return ui.card()
+    :heading(workspace.name)
+    :row(row(folder):style("code"))
+    :row(status)
+end
+
 local status_icons = { running = "spinner", asking = "question", needsApproval = "shield-alert", error = "circle-alert" }
 local status_colors = { idle = "green", asking = "warning", needsApproval = "warning", error = "red" }
 
@@ -111,4 +125,5 @@ end
 heffatron.statusbar.left = { defaults.mode, defaults.location }
 heffatron.statusbar.right = { defaults.chord }
 ui.workspace_tooltip = defaults.workspace_tooltip
+ui.workspace_row = defaults.workspace_row
 ui.chat_card = defaults.chat_card

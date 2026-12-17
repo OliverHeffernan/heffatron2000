@@ -31,6 +31,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { openLink } from "../../lib/browser";
+import type { MenuEntry } from "../../lib/contextMenu";
 import {
   clickEvent,
   clickItem,
@@ -67,6 +68,8 @@ const icons: Record<string, LucideIcon> = {
 const color = (value: string | null) => (value ? (value.startsWith("#") ? value : `var(--${value})`) : undefined);
 
 function Icon({ name, size, fg }: { name: string; size: number; fg?: string }) {
+  // A status dot, as the sidebar's workspaces show.
+  if (name === "dot") return <span className="seg-dot" style={{ background: fg }} aria-hidden="true" />;
   const Lucide = icons[name];
   if (!Lucide) {
     return (
@@ -93,6 +96,9 @@ export interface TipHold {
   leave: () => void;
 }
 export const TipParent = createContext<TipHold | null>(null);
+/** The app's own entries, such as the sidebar's Rename and Close, that a Lua menu inside
+ *  goes under; a right click on an item without a menu shows them alone. */
+export const MenuBefore = createContext<MenuEntry[] | null>(null);
 
 /** How long the pointer rests before a tooltip opens, and is away before it closes. */
 const OPEN_DELAY = 350;
@@ -152,6 +158,7 @@ function TipCard({ tooltip, anchor, hold, select }: { tooltip: Tooltip; anchor: 
  *  as a hover card), its on_click, and its menu on a right click. */
 function useItem(item: Interactive, select: (id: string) => void) {
   const parent = useContext(TipParent);
+  const before = useContext(MenuBefore);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
@@ -205,12 +212,12 @@ function useItem(item: Interactive, select: (id: string) => void) {
           }
         : undefined,
     onContextMenu:
-      menu !== null || click !== null
+      menu !== null || (click !== null && !before)
         ? (event: MouseEvent) => {
             event.preventDefault();
             event.stopPropagation();
             setAnchor(null);
-            if (menu !== null) void openMenu(menu, event.clientX, event.clientY);
+            if (menu !== null) void openMenu(menu, event.clientX, event.clientY, before ?? []);
             else clickItem(click!, clickEvent(event));
           }
         : undefined,

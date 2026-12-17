@@ -55,6 +55,8 @@ export interface Rendered {
   /** Rows by thread ID; no rows hides the card. */
   chatCards: Record<string, Segment[]>;
   workspaceTooltips: Record<string, Segment[]>;
+  /** Each workspace's entry in the sidebar. */
+  workspaceRows: Record<string, Segment[]>;
 }
 
 /** Null until the config draws something, and always in the browser demo, where the
@@ -153,11 +155,12 @@ function entries(items: LuaMenuItem[]): MenuEntry[] {
 }
 
 /** Shows an item's menu as a native context menu at a point in the window. */
-export async function openMenu(id: number, x: number, y: number) {
+export async function openMenu(id: number, x: number, y: number, before: MenuEntry[] = []) {
   if (!desktop || !host) return;
   try {
     const items = await invoke<LuaMenuItem[]>("ui_menu", { id, layout: host.layout() });
-    if (items.length) await showContextMenu(entries(items), x, y);
+    const all: MenuEntry[] = [...before, ...(before.length && items.length ? ["separator" as const] : []), ...entries(items)];
+    if (all.length) await showContextMenu(all, x, y);
   } catch (failure) {
     host.fail(String(failure));
   }

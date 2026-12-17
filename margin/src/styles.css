@@ -1751,8 +1751,10 @@ html, body, .app-shell { background: var(--canvas); }
 .seg-code { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--fg); font-family: var(--mono); font-size: calc(11.5px * var(--font-scale)); }
 .seg-small { font-size: calc(11px * var(--font-scale)); }
 .seg-grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-/* Zero specificity, so a part's own look (a pill's padding and line height) wins. */
-:where(.seg-button) { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.seg-button { min-height: 0; font: inherit; cursor: pointer; }
+/* A plain part as a button has no padding; a pill or badge keeps its own. */
+.seg-button:not(.seg-pill):not(.seg-badge):not(.seg-mode):not(.seg-keys) { padding: 0; border: 0; background: none; color: inherit; line-height: inherit; }
+.seg-pill.seg-button { border: 0; }
 .seg-error { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--red); }
 a.seg-part { color: var(--accent); text-decoration: none; font-variant-numeric: tabular-nums; }
 a.seg-part:hover { text-decoration: underline; }
@@ -1773,3 +1775,14 @@ a.seg-part:hover { text-decoration: underline; }
 .status-bar-segment.seg-clickable { padding: 0 3px; margin: 0 -3px; border-radius: 4px; }
 .status-bar-segment.seg-clickable:hover { background: var(--hover); }
 .workspace-info.seg-tooltip { z-index: 61; width: auto; min-width: 140px; max-width: 320px; }
+/* A status dot drawn by Lua, as the sidebar's workspaces show. */
+.seg-dot { display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
+/* A sidebar entry drawn by init.lua looks like the built-in one: its heading is the name,
+   a code row the folder, and other rows the status line. */
+.task-card-lua { cursor: pointer; }
+.task-card-lua .thread-info-heading { display: block; max-width: 100%; padding: 0; overflow: hidden; color: inherit; font-size: calc(13px * var(--font-scale)); text-overflow: ellipsis; white-space: nowrap; }
+.task-card-lua .thread-info-row { gap: 6px; max-width: 100%; padding: 0; overflow: hidden; color: var(--muted); font-size: calc(11px * var(--font-scale)); white-space: nowrap; }
+.task-card-lua .thread-info-row .seg-part { white-space: nowrap; }
+.task-card-lua .thread-info-row .seg-small { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: calc(10.5px * var(--font-scale)); }
+.task-card-lua .seg-row-code { color: var(--faint); font: calc(10.5px * var(--font-scale)) var(--mono); }
+.task-card[aria-current="page"].task-card-lua .thread-info-row { color: color-mix(in srgb, var(--fg) 72%, transparent); }

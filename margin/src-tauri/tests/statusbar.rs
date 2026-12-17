@@ -20,13 +20,14 @@ fn screen(mode: &str, chord: &[&str], focused: Option<&str>) -> Value {
             "workspaces": [
                 {
                     "id": "w1", "name": "app", "folder": "/code/app",
+                    "order": 1, "status": "running", "label": "1 working", "detail": "1 terminal · 1 chat",
                     "git": { "branch": "main", "detached": false, "base": "origin/main", "ahead": 1, "files_changed": 2, "added": 10, "removed": 3, "untracked": 0, "pr": null },
                     "panes": [{ "id": "p1", "tabs": [
                         { "id": "t1", "kind": "chat", "thread": "th1", "status": "working" },
                         { "id": "t2", "kind": "terminal", "program": "nvim", "cwd": "/code/app/src" }
                     ] }]
                 },
-                { "id": "w2", "name": "docs", "folder": "/code/docs", "panes": [{ "id": "p2", "tabs": [] }] }
+                { "id": "w2", "name": "docs", "folder": "/code/docs", "status": "idle", "label": "Empty", "detail": "", "panes": [{ "id": "p2", "tabs": [] }] }
             ],
             "threads": [
                 {
@@ -444,4 +445,40 @@ fn builders_draw_the_same_as_tables_and_report_mistakes() {
         .as_str()
         .unwrap()
         .contains("on_click must be a function"));
+}
+
+#[test]
+fn the_sidebar_entry_shows_name_folder_and_status_and_init_lua_can_replace_it() {
+    let root = tempfile::tempdir().unwrap();
+    let session = session(root.path(), "");
+    let drawn = render(&session, screen("PANES", &[], None), &[], &["w1", "w2"]);
+    let rows = &drawn["workspaceRows"];
+    assert_eq!(
+        shown(&rows["w1"]),
+        [
+            "app",
+            "app",
+            "[dot]:accent | 1 working | 1 terminal · 1 chat:faint"
+        ]
+    );
+    assert_eq!(rows["w1"][0]["style"], "heading");
+    assert_eq!(rows["w1"][1]["style"], "code");
+    assert_eq!(rows["w1"][2]["parts"][2]["small"], true);
+    // Nothing after the label when there is no detail.
+    assert_eq!(shown(&rows["w2"]), ["docs", "docs", "[dot]:faint | Empty"]);
+
+    let session = self::session(
+        root.path(),
+        r#"
+        local ui = heffatron.ui
+        heffatron.ui.workspace_row = function(ws)
+          return ui.card():heading(ui.part(ws.name):bold())
+            :row(ui.row(ws.order .. "", ui.part("open"):on_click(function() end)):menu(ui.menu():item("Hi", function() end)))
+        end
+        "#,
+    );
+    let drawn = render(&session, screen("PANES", &[], None), &[], &["w1"]);
+    let rows = &drawn["workspaceRows"]["w1"];
+    assert_eq!(shown(rows), ["app", "1 | open"]);
+    assert!(rows[1]["menu"].is_u64() && rows[1]["parts"][1]["click"].is_u64());
 }

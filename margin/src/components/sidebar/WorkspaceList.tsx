@@ -1,6 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
-import { showContextMenu } from "../../lib/contextMenu";
+import { showContextMenu, type MenuEntry } from "../../lib/contextMenu";
+import { useRendered } from "../../lib/luaUi";
+import { SelectThread } from "../../lib/allTasks";
+import { CardRows, MenuBefore } from "../app/Segments";
 import { working } from "../../lib/format";
 import { request as requestThreadInfo } from "../../lib/threadInfo";
 import type { Task } from "../../lib/types";
@@ -51,8 +54,16 @@ export function WorkspaceList(props: WorkspaceListProps) {
     info && renaming !== info.id ? workspaces.find((item) => item.id === info.id) : undefined;
 
   const sections = sidebarSections(workspaces, tasks);
+  const drawn = useRendered()?.workspaceRows;
+  const selectThread = useContext(SelectThread);
   const row = (workspace: Workspace) => {
     const { status, label, detail } = workspaceSummary(workspace, tasks);
+    const lines = drawn?.[workspace.id];
+    const builtIn: MenuEntry[] = [
+      { text: "Rename…", action: () => setRenaming(workspace.id) },
+      "separator",
+      { text: "Close Workspace", action: () => close(workspace.id) },
+    ];
     return (
       <span
         key={workspace.id}
@@ -73,6 +84,43 @@ export function WorkspaceList(props: WorkspaceListProps) {
             done={() => setRenaming(null)}
             rename={(name) => rename(workspace.id, name)}
           />
+        ) : lines ? (
+          // init.lua's heffatron.ui.workspace_row draws it. Its items may be buttons, so the
+          // entry is a div acting as one; a Lua menu inside lists under Rename and Close.
+          <MenuBefore.Provider value={builtIn}>
+            <div
+              role="button"
+              tabIndex={0}
+              className="task-card task-card-lua"
+            aria-current={selected === workspace.id ? "page" : undefined}
+              aria-describedby={
+                shown?.id === workspace.id ? `workspace-info-${workspace.id}` : undefined
+              }
+              onClick={() => select(workspace.id)}
+              onDoubleClick={() => setRenaming(workspace.id)}
+              onFocus={(event) => {
+                // Only keyboard focus; a click hides it.
+                if (event.currentTarget.matches(":focus-visible"))
+                  later({ id: workspace.id, row: event.currentTarget.parentElement! }, 0);
+              }}
+              onBlur={() => later(null, 0)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") later(null, 0);
+                // A div standing in for a button opens on Enter and Space like one.
+                if (lines && event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
+                  event.preventDefault();
+                  select(workspace.id);
+                }
+              }}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                later(null, 0);
+                void showContextMenu(builtIn, event.clientX, event.clientY);
+              }}
+            >
+              <CardRows rows={lines} select={selectThread} />
+            </div>
+          </MenuBefore.Provider>
         ) : (
           <button
             className="task-card"
@@ -90,22 +138,16 @@ export function WorkspaceList(props: WorkspaceListProps) {
             onBlur={() => later(null, 0)}
             onKeyDown={(event) => {
               if (event.key === "Escape") later(null, 0);
+              // A div standing in for a button opens on Enter and Space like one.
+              if (lines && event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
+                event.preventDefault();
+                select(workspace.id);
+              }
             }}
             onContextMenu={(event) => {
               event.preventDefault();
               later(null, 0);
-              void showContextMenu(
-                [
-                  { text: "Rename…", action: () => setRenaming(workspace.id) },
-                  "separator",
-                  {
-                    text: "Close Workspace",
-                    action: () => close(workspace.id),
-                  },
-                ],
-                event.clientX,
-                event.clientY,
-              );
+              void showContextMenu(builtIn, event.clientX, event.clientY);
             }}
           >
             <span className="task-card-title">{workspace.name}</span>

@@ -157,8 +157,8 @@ fn palette_answer(
     check_run(&service, recorded, folder)
 }
 
-/// Draws the status bar, and the chat cards and workspace tooltips asked for, with
-/// init.lua's functions; None until a config has loaded.
+/// Draws the status bar, the chat cards asked for, and the tooltips and sidebar entries of
+/// the workspaces in `tooltips`, with init.lua's functions; None until a config has loaded.
 #[tauri::command(async)]
 fn ui_render(
     palette: State<'_, UserPalette>,

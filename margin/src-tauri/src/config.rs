@@ -508,7 +508,7 @@ api.statusbar = setmetatable({}, {
 
 -- heffatron.ui: the workspace tooltip and chat card, and palette steps that ask for
 -- something and call a function with the answer.
-local ui_functions = { workspace_tooltip = true, chat_card = true }
+local ui_functions = { workspace_tooltip = true, chat_card = true, workspace_row = true }
 local ui = { defaults = {} }
 local function check_ask(name, spec, allowed, level)
   if type(spec) ~= "table" then
@@ -1064,8 +1064,9 @@ impl Session {
         Ok(recorded)
     }
 
-    /// Draws the status bar, and the chat cards and workspace tooltips asked for, from
-    /// `screen` (`{ state, focused }`). A part that fails shows its error in its place.
+    /// Draws the status bar, the chat cards asked for, and the tooltips and sidebar entries
+    /// of the workspaces in `tooltips`, from `screen` (`{ state, focused }`). A part that
+    /// fails shows its error in its place.
     pub fn render(&self, screen: Value, cards: &[String], tooltips: &[String]) -> Rendered {
         let mut rendered = Rendered::default();
         let mut handlers = self.handlers.lock().unwrap();
@@ -1113,6 +1114,12 @@ impl Session {
                     tooltips,
                     lookup_workspace,
                     &mut rendered.workspace_tooltips,
+                ),
+                (
+                    "workspace_row",
+                    tooltips,
+                    lookup_workspace,
+                    &mut rendered.workspace_rows,
                 ),
             ] {
                 let function: Option<Function> = ui.get(name)?;
@@ -1714,6 +1721,8 @@ pub struct Rendered {
     pub chat_cards: BTreeMap<String, Vec<Segment>>,
     /// Rows by workspace ID.
     pub workspace_tooltips: BTreeMap<String, Vec<Segment>>,
+    /// Each workspace's entry in the sidebar, by workspace ID.
+    pub workspace_rows: BTreeMap<String, Vec<Segment>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -1812,6 +1821,7 @@ pub const ICONS: &[&str] = &[
     "check",
     "x",
     "clock",
+    "dot",
 ];
 const PART_STYLES: &[&str] = &["pill", "badge", "mode", "keys", "code"];
 const ROW_STYLES: &[&str] = &["heading", "code"];

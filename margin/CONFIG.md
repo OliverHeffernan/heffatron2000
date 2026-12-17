@@ -41,6 +41,7 @@ heffatron.keymap.set("", "<C-s>h", "pane_left")  -- tmux-style chord in every mo
 | `heffatron.statusbar.left = { … }`, `.right = { … }` | What the status bar shows. See [Status bar, tooltip and chat card](#status-bar-tooltip-and-chat-card). |
 | `heffatron.ui.workspace_tooltip = function(ws) … end` | The card beside the sidebar when the pointer rests on a workspace. |
 | `heffatron.ui.chat_card = function(thread) … end` | The card at the top right of a chat. |
+| `heffatron.ui.workspace_row = function(ws) … end` | A workspace's entry in the sidebar. |
 | `heffatron.ui.input{…}`, `.pick_path{…}`, `.list{…}` | Palette steps that ask for something. See [Commands with several steps](#commands-with-several-steps). |
 | `heffatron.git.branches(dir)`, `.worktrees(dir)` | Read-only Git lookups for palette commands and key bindings. |
 | `heffatron.app.<action>{...}` | Changes the window from a palette command or key binding. See below. |
@@ -146,7 +147,7 @@ Workspaces, panes and tabs are named by ID (from `state()`), `"active"` for what
 
 ## Status bar, tooltip and chat card
 
-The status bar, the workspace tooltip and the chat card are drawn by Lua, made with this API before `init.lua` runs. Each built-in piece is kept in `heffatron.ui.defaults`, so you can put it back or build on it.
+The status bar, the workspace tooltip, the chat card and the sidebar's workspace entries are drawn by Lua, made with this API before `init.lua` runs. Each built-in piece is kept in `heffatron.ui.defaults`, so you can put it back or build on it.
 
 ```lua
 local defaults = heffatron.ui.defaults
@@ -175,7 +176,7 @@ A segment is a string, a part, or a list of parts. A part is a table of:
 | | |
 |---|---|
 | `text` | Its text. |
-| `icon` | A Nerd Font glyph (`"\u{e0a0}"`; the symbols are bundled), or one of `chevron-right folder git-branch git-commit git-pull-request spinner question shield-alert circle-alert info terminal message globe bot check x clock`. |
+| `icon` | A Nerd Font glyph (`"\u{e0a0}"`; the symbols are bundled), or one of `chevron-right folder git-branch git-commit git-pull-request spinner question shield-alert circle-alert info terminal message globe bot check x clock dot`. |
 | `fg`, `bg` | A theme colour name from `heffatron.colors`, such as `"accent"` or `"green"`, or `"#rrggbb"`. |
 | `style` | `"pill"`, `"badge"` (an outlined pill), `"mode"` (like the mode), `"keys"` (like a chord) or `"code"` (monospace). |
 | `bold`, `small`, `grow` | `grow` takes the free width, as a sub-thread's title does. |
@@ -205,6 +206,15 @@ end
 ```
 
 Both get one item from `state()` (a workspace, or a thread with its `tabs` and `workspaces`) and return a list of rows; no rows hides the card. A row is a segment, with these fields beside its parts: `style = "heading"` starts a section whose following `thread` rows are listed under it, as the sub-threads are; `style = "code"` sets it in monospace; `indent` lines it up with the text after the icons above; `separator` draws a line above it; and `tooltip`, `link`, `thread`, `on_click` and `menu` work as on a part. `defaults.git_rows(git)` gives the built-in branch, changes and pull request rows.
+
+`heffatron.ui.workspace_row` draws each workspace's entry in the sidebar from the same workspace, as rows: by default a heading row with its name, a `code` row with its folder's name, and its status (`{ icon = "dot" }` in the status colour, `ws.label`, then `ws.detail`). Clicking the entry still shows the workspace, double-clicking renames it, and right-clicking shows Rename and Close; a `menu` on a row or part inside lists its items below those.
+
+```lua
+heffatron.ui.workspace_row = function(ws)
+  return heffatron.ui.defaults.workspace_row(ws)
+    :row(heffatron.ui.row(heffatron.ui.part("#" .. ws.order):style("pill")))
+end
+```
 
 ### Builders, clicks and menus
 
