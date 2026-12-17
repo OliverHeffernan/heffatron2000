@@ -1,7 +1,7 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { CircleAlert } from "lucide-react";
 import type { Theme } from "../../lib/themes";
-import { useTheme } from "../ConfigProvider";
+import { useConfig } from "../ConfigProvider";
 import { useStreamingReply } from "../messages/SentMessageCard";
 import "./MermaidDiagram.css";
 
@@ -18,7 +18,8 @@ async function draw(id: string, code: string, theme: Theme) {
       theme: "base",
       // Diagram text and labels come from the agent: no links that run code, no external images.
       securityLevel: "stricter",
-      fontFamily: `"Inter Variable", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`,
+      // The interface font, with heffatron.fonts.ui in front once ConfigProvider applies it.
+      fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--sans").trim() || "sans-serif",
       themeVariables: {
         darkMode: theme.scheme === "dark",
         background: colors.bg,
@@ -40,7 +41,8 @@ async function draw(id: string, code: string, theme: Theme) {
 /** A mermaid block drawn as a diagram. Bad syntax shows the code with Mermaid's first error
  *  line; while the reply streams the code is unfinished, so errors are not shown then. */
 export function MermaidDiagram({ code, fallback }: { code: string; fallback: ReactNode }) {
-  const { theme } = useTheme();
+  const { theme, config } = useConfig();
+  const uiFont = config?.fonts?.ui;
   const streaming = useStreamingReply();
   const id = `mermaid-${useId().replace(/[^\w-]/g, "")}`;
   const [result, setResult] = useState<{ svg?: string; error?: string }>({});
@@ -63,7 +65,7 @@ export function MermaidDiagram({ code, fallback }: { code: string; fallback: Rea
       current = false;
       clearTimeout(timer);
     };
-  }, [id, code, theme, streaming]);
+  }, [id, code, theme, uiFont, streaming]);
   if (result.svg)
     // Mermaid builds the SVG itself and escapes the diagram's text.
     return <div className="mermaid-diagram" role="figure" dangerouslySetInnerHTML={{ __html: result.svg }} />;
