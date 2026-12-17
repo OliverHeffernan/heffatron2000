@@ -20,6 +20,7 @@
 --   heffatron.chat_full_width = true         chat fills its pane instead of 820px
 --   heffatron.heff = { agent = "claude", model = "name" }  Heff's own agent and model
 --   heffatron.notifications = "bottom-right" corner for notifications (or top-left, ...)
+--   heffatron.system_notifications = false   no OS notifications when chats finish or need you
 --   heffatron.config_dir                     this folder
 --   heffatron.palette.add({ title, description, run | children })
 --                                            a command palette command

@@ -188,6 +188,8 @@ pub struct Config {
     pub diff: String,
     /// Let the chat column fill its pane instead of capping it at a readable width.
     pub chat_full_width: bool,
+    /// Tell the system when a chat finishes, fails or needs the user while it is not on screen.
+    pub system_notifications: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -317,7 +319,7 @@ pub fn read(dir: &Path) -> Loaded {
 
 const PRELUDE: &str = r##"
 local load_file, colors_keys, terminal_keys, actions, parse_keys, dir, agents, app_call, app_names, modes = ...
-local state = { scheme = "dark", sidebar = "left", font_scale = 1.1, colors = {}, terminal = {}, keymap = {}, keymap_functions = {}, executables = {}, palette = {}, heff = {}, fonts = {}, notifications = "bottom-right", auto_approve = false, diff = "inline", chat_full_width = false, panes_mode = true }
+local state = { scheme = "dark", sidebar = "left", font_scale = 1.1, colors = {}, terminal = {}, keymap = {}, keymap_functions = {}, executables = {}, palette = {}, heff = {}, fonts = {}, notifications = "bottom-right", auto_approve = false, diff = "inline", chat_full_width = false, system_notifications = true, panes_mode = true }
 -- One font family name per role; the bundled fonts stay behind it as fallbacks.
 local font_fields = { ui = true, mono = true, terminal = true }
 local function set_font(key, value, level)
@@ -454,6 +456,7 @@ local scalars = {
   auto_approve = function(v) return type(v) == "boolean", "true or false" end,
   diff = function(v) return v == "inline" or v == "side-by-side", '"inline" or "side-by-side"' end,
   chat_full_width = function(v) return type(v) == "boolean", "true or false" end,
+  system_notifications = function(v) return type(v) == "boolean", "true or false" end,
   panes_mode = function(v) return type(v) == "boolean", "true or false" end,
   chord_timeout = function(v)
     return v == nil or (math.type(v) == "integer" and v >= 1 and v <= 60000), "a number of milliseconds from 1 to 60000, or nil to wait for ever"
@@ -956,6 +959,7 @@ fn run(
         auto_approve: state.get("auto_approve")?,
         diff: state.get("diff")?,
         chat_full_width: state.get("chat_full_width")?,
+        system_notifications: state.get("system_notifications")?,
     };
     Ok((config, state, check))
 }

@@ -278,6 +278,7 @@ fn lua_drives_themes_keymaps_and_files_and_each_run_starts_fresh() {
         assert(require("themes.mine.ocean") == name)
         heffatron.scheme = "light"
         heffatron.terminal.brightBlue = "#123456"
+        heffatron.system_notifications = false
         for _, key in ipairs({"<A-t>", "<A-y>"}) do heffatron.keymap.set("p", key, "pane_right") end
         assert(heffatron.config_dir ~= nil and io == nil and os == nil and load == nil)
         "##,
@@ -288,6 +289,7 @@ fn lua_drives_themes_keymaps_and_files_and_each_run_starts_fresh() {
     assert_eq!(config.colors["bg"], "#0a1b2c");
     assert_eq!(config.colors["input-focus"], "#0a1b2c");
     assert_eq!(config.terminal["brightBlue"], "#123456");
+    assert!(!config.system_notifications);
     let custom = |config: &config::Config| {
         config
             .keymap
@@ -300,6 +302,7 @@ fn lua_drives_themes_keymaps_and_files_and_each_run_starts_fresh() {
     fs::write(dir.join("init.lua"), "heffatron.colors.fg = \"#ffffff\"").unwrap();
     let config = config::load(dir).unwrap();
     assert_eq!(config.scheme, "dark");
+    assert!(config.system_notifications);
     assert_eq!(config.colors.keys().collect::<Vec<_>>(), ["fg"]);
     assert_eq!(custom(&config), 0);
 }

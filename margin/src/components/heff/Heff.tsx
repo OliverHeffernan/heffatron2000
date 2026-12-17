@@ -10,6 +10,7 @@ import {
   type HeffApplied,
 } from "../../lib/heff";
 import { dismiss, notify } from "../../lib/notifications";
+import { watchThread } from "../../lib/systemNotifications";
 import { useKeyAction } from "../../lib/keymap";
 import type { Approval, Message, Task } from "../../lib/types";
 import { RichText } from "../markdown/RichText";
@@ -50,6 +51,9 @@ export function Heff() {
   const confirmingRef = useRef(confirming);
   confirmingRef.current = confirming;
   const shown = phase === "open" || phase === "closing" || phase === "exiting";
+  useEffect(() => {
+    if (task) watchThread(task);
+  }, [task]);
 
   // Heff's conversation: loaded once, then kept current by its own updates and stream.
   useEffect(() => {

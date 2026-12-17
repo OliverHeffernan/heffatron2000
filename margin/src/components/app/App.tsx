@@ -16,7 +16,7 @@ import {
 } from "../../lib/appActions";
 import { handleLinks, loadInBackground } from "../../lib/browser";
 import { busyReasons, confirmClose } from "../../lib/closeGuard";
-import { HEFF_ID, heffApplied, requestHeffClear } from "../../lib/heff";
+import { HEFF_ID, heffApplied, openHeff, requestHeffClear } from "../../lib/heff";
 import { resetDemo, type DemoExample } from "../../lib/demo";
 import { errorText } from "../../lib/format";
 import {
@@ -32,6 +32,7 @@ import {
 import { useKeyAction, useKeymap } from "../../lib/keymap";
 import { backgroundTabs, terminalTabs } from "../../lib/terminalTabs";
 import type { CliRequest } from "../../lib/types";
+import { setSystemNotifications, watchThread } from "../../lib/systemNotifications";
 import { sidebarOrder, workspaceFor } from "../../lib/workspaces";
 import { useConfig } from "../ConfigProvider";
 import { Heff } from "../heff/Heff";
@@ -145,6 +146,26 @@ export function App() {
     },
   });
   useCliRequests(loaded, handleCliRequest);
+  // The system hears when a thread that is off screen finishes or needs the user.
+  const showThread = useRef(selectThread);
+  showThread.current = selectThread;
+  const notifySystem = config?.systemNotifications ?? true;
+  useEffect(() => {
+    setSystemNotifications(notifySystem, (id) =>
+      id === HEFF_ID ? openHeff() : showThread.current(id),
+    );
+  }, [notifySystem]);
+  useEffect(() => {
+    if (!loaded) return;
+    const byId = new Map(state.tasks.map((task) => [task.id, task]));
+    for (const task of state.tasks) {
+      let root = task;
+      for (let hops = 0; root.parentId && byId.has(root.parentId) && hops < 50; hops++) {
+        root = byId.get(root.parentId)!;
+      }
+      watchThread(task, root.id);
+    }
+  }, [loaded, state.tasks]);
 
   // Agents change the window with app actions at the end of their turns, and see it
   // through the layout reported here.

@@ -160,6 +160,8 @@ export interface Config {
   diff?: "inline" | "side-by-side";
   /** The chat column fills its pane instead of stopping at 820px. */
   chatFullWidth?: boolean;
+  /** Tell the OS when a chat finishes, fails or needs the user while it is off screen. */
+  systemNotifications?: boolean;
 }
 export type NotificationCorner = "bottom-right" | "bottom-left" | "top-right" | "top-left";
 export interface LoadedConfig {
