@@ -672,10 +672,8 @@ fn palette_steps_chain_through_callbacks_and_git_lists_branches_and_worktrees() 
     let run = session.answer(callback, "Fix it", None).unwrap();
     assert_eq!(run.ask, None);
     assert_eq!(run.actions[0].name(), "new_workspace");
-    assert_eq!(
-        renamed(&run.actions),
-        format!("Fix it @ {}", tree.to_string_lossy())
-    );
+    // Git writes worktree paths with forward slashes, Windows included.
+    assert_eq!(renamed(&run.actions), format!("Fix it @ {tree_text}"));
 
     // Or a new branch, which asks once more before the prompt.
     let run = session.run(choices[2].id, None).unwrap();
