@@ -1,12 +1,17 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
-/** What a browser tab's page reported: where it is, its title, or whether it is loading. */
+/** What a browser tab's page reported: where it is, its title, whether it is loading, or a
+ *  link to open in a new tab. */
 export interface BrowserEvent {
   id: string;
   url?: string;
   title?: string;
   loading?: boolean;
+  /** A page the tab asked to open in a new tab. */
+  opened?: string;
+  /** The page's icon as a data URL; empty when it has none. */
+  icon?: string;
 }
 
 export interface Place {
@@ -43,12 +48,21 @@ export const browser = {
   snapshot: (id: string) => invoke<string>("browser_snapshot", { id }),
   listen: (listener: (event: BrowserEvent) => void) =>
     listen<BrowserEvent>("margin://browser", (event) => listener(event.payload)),
+  /** Bound keys pressed in a page, which the page never got. */
+  listenKeys: (listener: (key: { id: string; name: string; repeat: boolean }) => void) =>
+    listen<{ id: string; name: string; repeat: boolean }>("margin://browser-key", (event) =>
+      listener(event.payload),
+    ),
 };
 
-/** What was typed in the address bar as a page: an address, a bare domain, or a search. */
+/** A local file: a file:// URL, or an absolute or ~/ path, which the app turns into one. */
+export const isLocalFile = (text: string) => /^file:/i.test(text) || /^(~|\/|[A-Za-z]:[\\/])/.test(text);
+
+/** What was typed in the address bar as a page: an address, a local HTML file, a bare
+ *  domain, or a search. */
 export function addressOf(typed: string) {
   const text = typed.trim();
-  if (/^https?:\/\//i.test(text)) return text;
+  if (/^https?:\/\//i.test(text) || isLocalFile(text)) return text;
   if (/^localhost(:\d+)?(\/|$)/.test(text) || /^[\d.]+:\d+/.test(text)) return `http://${text}`;
   if (!/\s/.test(text) && /^[^/]+\.[a-z]{2,}(\/|$|:)/i.test(text)) return `https://${text}`;
   return `https://duckduckgo.com/?q=${encodeURIComponent(text)}`;
@@ -63,14 +77,19 @@ export function handleLinks(show: (url: string, paneId?: string) => void) {
   };
 }
 
+/** A file:// link to a local HTML page, which opens in a browser tab like a web link. */
+export const isLocalPage = (url: string) => /^file:\/\/[^?#]*\.x?html?([?#]|$)/i.test(url);
+
 /** Opens a web link: in a browser tab, or with Cmd (Ctrl elsewhere) held, in the user's
- *  own browser. Anything but http and https is ignored. */
+ *  own browser. A local HTML page always opens in a tab. Anything else is ignored. */
 export function openLink(
   url: string,
   event?: { metaKey?: boolean; ctrlKey?: boolean; target?: EventTarget | null },
 ) {
-  if (!/^https?:\/\//i.test(url)) return;
-  const own = navigator.platform.startsWith("Mac") ? event?.metaKey : event?.ctrlKey;
+  const local = isLocalPage(url);
+  if (!/^https?:\/\//i.test(url) && !local) return;
+  const own = !local && (navigator.platform.startsWith("Mac") ? event?.metaKey : event?.ctrlKey);
+  if (local && !showPage) return;
   if (own || !showPage) {
     void invoke("open_external", { url }).catch(() => window.open(url, "_blank", "noopener"));
     return;

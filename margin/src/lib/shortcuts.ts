@@ -1,38 +1,40 @@
-export type ShortcutName =
-  | "next_workspace"
-  | "previous_workspace"
-  | "enter"
-  | "back"
-  | "pane_left"
-  | "pane_down"
-  | "pane_up"
-  | "pane_right"
-  | "move_pane_left"
-  | "move_pane_down"
-  | "move_pane_up"
-  | "move_pane_right"
-  | "split_left"
-  | "split_down"
-  | "split_up"
-  | "split_right"
-  | "previous_tab"
-  | "next_tab"
-  | "rename_tab"
-  | "prompt_send"
-  | "terminal_back"
-  | "command_palette"
-  | "heff"
-  | "new_workspace"
-  | "new_tab"
-  | "close_tab"
-  | "list_down"
-  | "list_up"
-  | "open_split_right"
-  | "open_split_down"
-  | "open_new_workspace"
-  | "copy_message"
-  | ChatMotion;
-/** CHAT-mode motions, in the order they are matched. */
+/** A navigation mode, by the letter `heffatron.keymap.set` takes. PROMPT is `i`, as in
+ *  Vim's insert mode, since `p` is PANES. */
+export type Mode = "w" | "p" | "c" | "t" | "i" | "b" | "s" | "l";
+export const modeNames: Record<Mode, string> = {
+  w: "WORKSPACES",
+  p: "PANES",
+  c: "CHAT",
+  t: "TERMINAL",
+  i: "PROMPT",
+  b: "BROWSER",
+  s: "SEARCH",
+  l: "LIST",
+};
+const modeLetters: Record<string, Mode> = {
+  workspaces: "w",
+  panes: "p",
+  chat: "c",
+  terminal: "t",
+  prompt: "i",
+  browser: "b",
+  search: "s",
+  list: "l",
+};
+export const modeLetter = (mode: string): Mode | undefined => modeLetters[mode];
+
+/** One key binding from the config: in one mode, a chord of keys in canonical Vim
+ *  notation (such as ["<C-s>", "h"]) that runs a built-in action or a Lua function. */
+export interface Binding {
+  mode: Mode;
+  keys: string[];
+  action: string | null;
+  function: number | null;
+  desc: string | null;
+}
+export type Keymap = Binding[];
+
+/** CHAT-mode motions. */
 export const chatMotions = [
   "chat_down",
   "chat_up",
@@ -47,121 +49,115 @@ export const chatMotions = [
 ] as const;
 export type ChatMotion = (typeof chatMotions)[number];
 
-export type ShortcutMap = Record<ShortcutName, string>;
-const mac = typeof navigator !== "undefined" && /mac/i.test(navigator.platform);
-/** The command modifier: Cmd on macOS, Ctrl elsewhere. The starter keymap.lua files
- *  in src-tauri/config-templates/keymaps set the same keys. */
-const mod = mac ? "cmd" : "ctrl";
-export const defaultShortcuts: ShortcutMap = {
-  next_workspace: "j",
-  previous_workspace: "k",
-  enter: "enter",
-  back: "escape",
-  pane_left: "h",
-  pane_down: "j",
-  pane_up: "k",
-  pane_right: "l",
-  move_pane_left: "shift+h",
-  move_pane_down: "shift+j",
-  move_pane_up: "shift+k",
-  move_pane_right: "shift+l",
-  split_left: "ctrl+h",
-  split_down: "ctrl+j",
-  split_up: "ctrl+k",
-  split_right: "ctrl+l",
-  previous_tab: "y",
-  next_tab: "o",
-  // Unbound unless init.lua sets it.
-  rename_tab: "",
-  prompt_send: "enter",
-  terminal_back: "shift+escape",
-  command_palette: `${mod}+shift+p`,
-  heff: `${mod}+;`,
-  new_workspace: `${mod}+n`,
-  new_tab: `${mod}+t`,
-  close_tab: `${mod}+w`,
-  list_down: "ctrl+j",
-  list_up: "ctrl+k",
-  open_split_right: `${mod}+enter`,
-  open_split_down: `${mod}+shift+enter`,
-  open_new_workspace: "alt+enter",
-  copy_message: `${mod}+c`,
-  chat_down: "j",
-  chat_up: "k",
-  chat_half_down: "d",
-  chat_half_up: "u",
-  chat_top: "g g",
-  chat_bottom: "shift+g",
-  chat_search: "/",
-  chat_search_backward: "?",
-  chat_next_match: "n",
-  chat_previous_match: "shift+n",
-};
-
-/** The navigation mode a focused element belongs to: WORKSPACES > PANES > widget > PROMPT. */
+/** The navigation mode a focused element belongs to: WORKSPACES > PANES > widget > PROMPT,
+ *  and LIST in the command palette. */
 export function navigationMode(target: Element): string | null {
+  if (target.closest(".palette")) return "list";
   if (target.closest(".chat-search")) return "search";
   if (target.closest(".composer")) return "prompt";
+  // Text boxes in the sidebar and tab bars, such as a tab's new name, type like PROMPT.
+  if (target.closest('.sidebar, [role="tablist"]') && target.matches("input, textarea")) return "prompt";
   if (target.closest(".sidebar")) return "workspaces";
   if (target.closest('[role="tablist"]')) return "panes";
   const widget = target.closest<HTMLElement>("[data-widget]")?.dataset.widget;
-  return widget ?? null;
+  if (widget) return widget;
+  // Any other text box, such as Heff's, types text like the chat box does.
+  if (target.closest('textarea, input:not([type="checkbox"], [type="radio"], [type="button"])')) return "prompt";
+  return null;
 }
 
-export function matchesShortcut(event: KeyboardEvent, shortcut: string): boolean {
-  const parts = shortcut.toLowerCase().split("+");
-  const key = (event.key === " " ? "space" : event.key).toLowerCase();
-  const wanted = parts.pop();
-  const modifiers = new Set(
-    parts.map((part) => (part === "control" ? "ctrl" : part === "cmd" ? "meta" : part)),
+const named: Record<string, string> = {
+  Enter: "CR",
+  Escape: "Esc",
+  Tab: "Tab",
+  " ": "Space",
+  Backspace: "BS",
+  Delete: "Del",
+  ArrowUp: "Up",
+  ArrowDown: "Down",
+  ArrowLeft: "Left",
+  ArrowRight: "Right",
+  Home: "Home",
+  End: "End",
+  PageUp: "PageUp",
+  PageDown: "PageDown",
+};
+const ignored = new Set(["Shift", "Control", "Alt", "Meta", "CapsLock", "Dead", "Unidentified", "Process", "Fn"]);
+
+/** A key press's name in the canonical Vim notation the backend gives bindings in
+ *  (config.rs `parse_keys`): "g", "G", "?", "<C-s>", "<D-S-p>", "<S-Esc>". Null for a
+ *  modifier on its own. */
+export function keyName(event: KeyboardEvent): string | null {
+  if (ignored.has(event.key)) return null;
+  const { ctrlKey: ctrl, altKey: alt, metaKey: cmd } = event;
+  let shift = event.shiftKey;
+  let name = named[event.key] ?? (/^F\d{1,2}$/.test(event.key) ? event.key : null);
+  let letter = false;
+  if (!name) {
+    let char = event.key;
+    // Ctrl, Alt (Option on macOS) and Cmd can change the character; the physical key says
+    // which it was.
+    if ((ctrl || alt || cmd) && /^Key[A-Z]$/.test(event.code)) char = event.code[3];
+    else if ((ctrl || alt) && /^Digit\d$/.test(event.code)) char = event.code[5];
+    if ([...char].length !== 1) return null;
+    if (/[a-z]/i.test(char)) {
+      letter = true;
+      char = char.toLowerCase();
+    } else {
+      // A digit or symbol already says whether Shift typed it.
+      shift = false;
+    }
+    name = char === "<" ? "lt" : char;
+  }
+  if (letter && shift && !(ctrl || alt || cmd)) return name.toUpperCase();
+  const prefix = (ctrl ? "C-" : "") + (alt ? "A-" : "") + (cmd ? "D-" : "") + (shift ? "S-" : "");
+  if (!prefix && [...name].length === 1) return name;
+  return `<${prefix}${name}>`;
+}
+
+/** The keys bound to `action`, in `mode` when given. */
+export function keysFor(keymap: Keymap, action: string, mode?: Mode): string[] | undefined {
+  return keymap.find((binding) => binding.action === action && (!mode || binding.mode === mode))?.keys;
+}
+
+/** Whether a single key press is all of `action`'s binding in `mode`, for menus that
+ *  handle their own keys. */
+export function matchesAction(event: KeyboardEvent, keymap: Keymap, mode: Mode, action: string) {
+  const name = keyName(event);
+  return keymap.some(
+    (binding) => binding.mode === mode && binding.action === action && binding.keys.length === 1 && binding.keys[0] === name,
   );
-  // A symbol such as "?" already says whether Shift was needed to type it.
-  const symbol = wanted?.length === 1 && !/[a-z0-9]/.test(wanted);
-  return (
-    key === (wanted === "esc" ? "escape" : wanted) &&
-    event.ctrlKey === modifiers.has("ctrl") &&
-    event.metaKey === modifiers.has("meta") &&
-    (symbol || event.shiftKey === modifiers.has("shift")) &&
-    event.altKey === modifiers.has("alt")
-  );
 }
 
-/** A shortcut can be a sequence of keys separated by spaces, such as "g g". Given
- *  how many of its keys were already typed, says whether this key finishes it. */
-export function matchesSequence(
-  event: KeyboardEvent,
-  shortcut: string,
-  typed: number,
-): "done" | "more" | null {
-  const steps = shortcut.trim().split(/\s+/);
-  if (typed >= steps.length || !matchesShortcut(event, steps[typed])) return null;
-  return typed + 1 === steps.length ? "done" : "more";
-}
-
+const mac = typeof navigator !== "undefined" && /mac/i.test(navigator.platform);
 const symbols: Record<string, string> = mac
-  ? { ctrl: "⌃", control: "⌃", shift: "⇧", alt: "⌥", meta: "⌘", cmd: "⌘" }
-  : { ctrl: "Ctrl+", control: "Ctrl+", shift: "Shift+", alt: "Alt+", meta: "Win+", cmd: "Win+" };
+  ? { C: "⌃", A: "⌥", D: "⌘", S: "⇧" }
+  : { C: "Ctrl+", A: "Alt+", D: "Win+", S: "Shift+" };
 const keyNames: Record<string, string> = {
-  space: "Space",
-  enter: "↵",
-  escape: "Esc",
-  esc: "Esc",
-  tab: "⇥",
-  up: "↑",
-  down: "↓",
-  left: "←",
-  right: "→",
+  Space: "Space",
+  CR: "↵",
+  Esc: "Esc",
+  Tab: "⇥",
+  BS: "⌫",
+  Del: "⌦",
+  Up: "↑",
+  Down: "↓",
+  Left: "←",
+  Right: "→",
+  lt: "<",
+  gt: ">",
 };
 
-/** A shortcut as shown beside a command, such as ⌘⇧P, or G G for a sequence. */
-export function formatShortcut(shortcut: string): string {
-  return shortcut
-    .trim()
-    .split(/\s+/)
-    .map((step) => {
-      const parts = step.toLowerCase().split("+");
-      const key = parts.pop() ?? "";
-      return parts.map((part) => symbols[part] ?? part).join("") + (keyNames[key] ?? key.toUpperCase());
+/** Keys as shown beside a command, such as ⌘⇧P, or ⌃S H for a chord. */
+export function formatKeys(keys: string[] | undefined): string {
+  if (!keys) return "";
+  return keys
+    .map((key) => {
+      const match = /^<((?:[CADS]-)*)(.+)>$/.exec(key);
+      if (!match) return /^[a-z]$/.test(key) ? key.toUpperCase() : /^[A-Z]$/.test(key) ? `${symbols.S}${key}` : key;
+      const modifiers = match[1].split("-").filter(Boolean).map((letter) => symbols[letter]).join("");
+      const name = match[2];
+      return modifiers + (keyNames[name] ?? (name.length === 1 ? name.toUpperCase() : name));
     })
     .join(" ");
 }

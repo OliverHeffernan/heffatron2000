@@ -66,6 +66,7 @@ fn reload(app: &AppHandle, dir: &std::path::Path) -> config::Loaded {
         *app.state::<UserPalette>().0.lock().unwrap() = Some(session);
     }
     if let Some(config) = &loaded.config {
+        browser::set_keymap(&config.keymap);
         app.state::<Arc<Service>>().apply_config(config);
     }
     loaded
@@ -108,11 +109,44 @@ fn palette_run(
     id: u64,
     layout: Option<serde_json::Value>,
     folder: Option<String>,
-) -> Result<Vec<margin_core::app_actions::Numbered>, String> {
-    let actions = match palette.0.lock().unwrap().as_ref() {
+) -> Result<LuaRun, String> {
+    let recorded = match palette.0.lock().unwrap().as_ref() {
         Some(session) => session.run(id, layout)?,
         None => return Err("The config has no palette commands.".into()),
     };
+    check_run(&service, recorded, folder)
+}
+
+/// Runs the Lua function a key binding names, like `palette_run`.
+#[tauri::command(async)]
+fn keymap_run(
+    palette: State<'_, UserPalette>,
+    service: State<'_, Arc<Service>>,
+    function: u64,
+    layout: Option<serde_json::Value>,
+    folder: Option<String>,
+) -> Result<LuaRun, String> {
+    let recorded = match palette.0.lock().unwrap().as_ref() {
+        Some(session) => session.run_binding(function, layout)?,
+        None => return Err("The config has not loaded.".into()),
+    };
+    check_run(&service, recorded, folder)
+}
+
+/// What a Lua function asked of the window: app actions, checked, and the built-in
+/// palette commands to run between them.
+#[derive(serde::Serialize)]
+struct LuaRun {
+    actions: Vec<margin_core::app_actions::Numbered>,
+    commands: Vec<config::PaletteStep>,
+}
+
+fn check_run(
+    service: &Service,
+    recorded: config::Recorded,
+    folder: Option<String>,
+) -> Result<LuaRun, String> {
+    let actions = recorded.actions;
     let root = folder
         .map(|folder| margin_core::paths::expand(&folder, std::path::Path::new("/")))
         .or_else(margin_core::paths::home)
@@ -126,7 +160,10 @@ fn palette_run(
             .collect();
         return Err(reasons.join(" "));
     }
-    Ok(accepted)
+    Ok(LuaRun {
+        actions: accepted,
+        commands: recorded.commands,
+    })
 }
 
 /// What a partly typed path could become, for the palette's folder and file pickers.
@@ -300,6 +337,17 @@ async fn read_attachment(
     let root = service.data_dir().join("attachments");
     tauri::async_runtime::spawn_blocking(move || {
         margin_core::attachments::read_image(&root, std::path::Path::new(&path))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map(|(bytes, _)| tauri::ipc::Response::new(bytes))
+}
+/// An image file anywhere on disk, for chat messages that show one by its path. Reads
+/// only image files, raw like `read_attachment`.
+#[tauri::command]
+async fn read_local_image(path: String) -> Result<tauri::ipc::Response, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        margin_core::attachments::read_local_image(std::path::Path::new(&path))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -702,6 +750,8 @@ fn main() {
             }
         }))
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            browser::watch_keys(app.handle().clone());
             // Release builds on Windows have no console, so a panic would leave no trace.
             // It is appended to crash.log beside the thread history instead.
             let crash_log = app.path().app_data_dir()?.join("crash.log");
@@ -769,7 +819,7 @@ fn main() {
             app.manage(terminals);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, load_config, reload_config, palette_commands, palette_run, complete_path, config_themes, set_config_theme, set_config_value, reveal_folder, new_chat, set_task_archived, rename_task, reveal_worktree, open_worktree_terminal, project_icons, pick_project_icon, reset_project_icon, thread_details, thread_info, read_attachment, list_harnesses, list_models, pick_project, create_task, list_project_branches, send_message, steer_message, provide_secrets, set_task_model, capture_diff, interrupt, approve, refresh_task, list_files, list_branches, compare_branch, add_inline_terminal, save_terminal_transcript, open_terminal, write_terminal, resize_terminal, terminal_state, remove_clean_worktrees, close_terminal, take_cli_requests, report_layout, app_actions_done, heff_state, send_heff, clear_heff, browser::browser_open, browser::browser_place, browser::browser_navigate, browser::browser_history, browser::browser_focus, browser::browser_close, browser::browser_snapshot, browser::open_external, update::check_for_update, update::install_update])
+        .invoke_handler(tauri::generate_handler![get_state, load_config, reload_config, palette_commands, palette_run, keymap_run, complete_path, config_themes, set_config_theme, set_config_value, reveal_folder, new_chat, set_task_archived, rename_task, reveal_worktree, open_worktree_terminal, project_icons, pick_project_icon, reset_project_icon, thread_details, thread_info, read_attachment, read_local_image, list_harnesses, list_models, pick_project, create_task, list_project_branches, send_message, steer_message, provide_secrets, set_task_model, capture_diff, interrupt, approve, refresh_task, list_files, list_branches, compare_branch, add_inline_terminal, save_terminal_transcript, open_terminal, write_terminal, resize_terminal, terminal_state, remove_clean_worktrees, close_terminal, take_cli_requests, report_layout, app_actions_done, heff_state, send_heff, clear_heff, browser::browser_open, browser::browser_place, browser::browser_navigate, browser::browser_history, browser::browser_focus, browser::browser_close, browser::browser_snapshot, browser::open_external, update::check_for_update, update::install_update])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let service = window.state::<Arc<Service>>();

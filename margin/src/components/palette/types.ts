@@ -10,8 +10,8 @@ export interface PaletteItem {
   /** The section it belongs to, shown beside it and searched too. */
   group?: string;
   icon?: ReactNode;
-  /** A key binding to show, such as "cmd+shift+p". */
-  shortcut?: string;
+  /** Keys to show, in canonical Vim notation such as ["<D-S-p>"]. */
+  shortcut?: string[];
   /** More words to match. */
   keywords?: string;
   run?: () => void | Promise<void>;

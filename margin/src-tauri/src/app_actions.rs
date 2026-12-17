@@ -661,7 +661,7 @@ fn resolve_open(
             Open::Chat(id)
         }
         Open::Chat(id) => Open::Chat(top_level(&id, tasks)?),
-        Open::Browser(url) => Open::Browser(web_address(&url)?),
+        Open::Browser(url) => Open::Browser(web_address(&url, root)?),
         Open::File { path, line } => {
             if line == Some(0) {
                 return Err("line numbers start at 1.".into());
@@ -697,14 +697,21 @@ fn top_level(id: &str, tasks: &[Task]) -> Result<String, String> {
     Ok(thread.id.clone())
 }
 
-fn web_address(url: &str) -> Result<String, String> {
+/// An http or https address, or a local file (a file:// URL, or a path, relative ones from
+/// `root`) as its file:// address.
+fn web_address(url: &str, root: &Path) -> Result<String, String> {
+    if let Some(file) = crate::paths::local_page(url, root) {
+        return file.map_err(|e| e.trim_end_matches('.').to_string() + ".");
+    }
     let url = url.trim();
     let rest = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))
         .filter(|rest| !rest.is_empty() && !rest.starts_with('/'));
     if rest.is_none() || url.len() > 2048 || url.chars().any(|c| c.is_control() || c == ' ') {
-        return Err(format!("{url} is not an http or https address."));
+        return Err(format!(
+            "{url} is not an http or https address or a local file."
+        ));
     }
     Ok(url.into())
 }

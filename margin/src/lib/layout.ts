@@ -87,7 +87,7 @@ function readWidget(item: Record<string, unknown>, id: string): WidgetTab | unde
   const taskId = typeof item.taskId === "string" && item.taskId ? item.taskId : undefined;
   if (item.widget === "chat") return taskId ? { id, widget: "chat", taskId } : undefined;
   if (item.widget === "browser") {
-    return typeof item.url === "string" && /^https?:\/\//.test(item.url)
+    return typeof item.url === "string" && /^(https?|file):\/\//.test(item.url)
       ? { id, widget: "browser", url: item.url }
       : undefined;
   }

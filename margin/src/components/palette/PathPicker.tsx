@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { File, Folder, FolderOpen, LoaderCircle } from "lucide-react";
 import { errorText } from "../../lib/format";
-import { formatShortcut, matchesShortcut, type ShortcutMap } from "../../lib/shortcuts";
+import { formatKeys, keysFor, matchesAction, type Keymap } from "../../lib/shortcuts";
 import { useConfig } from "../ConfigProvider";
 import { paletteApi, type PathCompletion, type PathEntry } from "../../lib/paletteApi";
 import type { Placement } from "./types";
 
 /** Which placement the keys choose: Enter, or one of the open_* shortcuts. */
-function placementKeys(event: KeyboardEvent, shortcuts: ShortcutMap): Placement["keys"] | null {
+function placementKeys(event: KeyboardEvent, keymap: Keymap): Placement["keys"] | null {
   const names = ["open_split_right", "open_split_down", "open_new_workspace"] as const;
-  const named = names.find((name) => matchesShortcut(event.nativeEvent, shortcuts[name]));
+  const named = names.find((name) => matchesAction(event.nativeEvent, keymap, "l", name));
   if (named) return named;
-  return matchesShortcut(event.nativeEvent, "enter") ? "enter" : null;
+  const plain = !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey;
+  return event.key === "Enter" && plain ? "enter" : null;
 }
 
 const join = (dir: string, name: string) => `${dir.replace(/[\\/]+$/, "")}/${name}`;
@@ -44,7 +45,7 @@ export function PathPicker({
   onBack,
   autoFocus = true,
 }: PathPickerProps) {
-  const { shortcuts } = useConfig();
+  const { keymap } = useConfig();
   const [value, setValue] = useState(initial);
   const [completion, setCompletion] = useState<PathCompletion | null>(null);
   const [active, setActive] = useState(0);
@@ -117,8 +118,8 @@ export function PathPicker({
 
   function keyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (event.nativeEvent.isComposing) return;
-    const down = event.key === "ArrowDown" || matchesShortcut(event.nativeEvent, shortcuts.list_down);
-    const up = event.key === "ArrowUp" || matchesShortcut(event.nativeEvent, shortcuts.list_up);
+    const down = event.key === "ArrowDown" || matchesAction(event.nativeEvent, keymap, "l", "list_down");
+    const up = event.key === "ArrowUp" || matchesAction(event.nativeEvent, keymap, "l", "list_up");
     if (down || up) {
       event.preventDefault();
       event.stopPropagation();
@@ -130,10 +131,10 @@ export function PathPicker({
       event.stopPropagation();
       const entry = entries[active];
       if (entry && completion && !event.shiftKey) fill(entry, completion.prefix);
-    } else if (placementKeys(event, shortcuts) || event.key === "Enter") {
+    } else if (placementKeys(event, keymap) || event.key === "Enter") {
       event.preventDefault();
       event.stopPropagation();
-      const keys = placementKeys(event, shortcuts);
+      const keys = placementKeys(event, keymap);
       if (keys) void submit(keys);
     } else if (event.key === "Backspace" && !value && onBack) {
       event.preventDefault();
@@ -210,7 +211,7 @@ export function PathPicker({
       <footer className="palette-footer">
         {placements.map((placement) => (
           <span key={placement.id}>
-            <kbd>{formatShortcut(placement.keys === "enter" ? "enter" : shortcuts[placement.keys])}</kbd> {placement.label}
+            <kbd>{formatKeys(placement.keys === "enter" ? ["<CR>"] : keysFor(keymap, placement.keys, "l"))}</kbd> {placement.label}
           </span>
         ))}
         <span>

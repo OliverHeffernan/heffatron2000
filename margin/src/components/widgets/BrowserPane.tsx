@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, LoaderCircle, RotateCw } from "lucide-react";
-import { addressOf, browser, inBackground, type Place } from "../../lib/browser";
+import { addressOf, browser, inBackground, openLink, type Place } from "../../lib/browser";
+import { pressKey } from "../../lib/keymap";
+import { setFavicon } from "../panes/tabIcons";
 
 interface BrowserPaneProps {
   tabId: string;
@@ -141,17 +143,35 @@ export default function BrowserPane({ tabId, url, navigated, retitle }: BrowserP
         report.current.navigated(event.url);
       }
       if (event.title) report.current.retitle(event.title);
+      if (event.icon !== undefined) setFavicon(tabId, event.icon);
+      // In this tab's pane.
+      if (event.opened) openLink(event.opened, { target: surface.current });
+    });
+    // The page keeps keys from the window, so the backend hands over bound ones. They run
+    // from the tab, in BROWSER mode; the page gets the keyboard back unless the key moved
+    // focus elsewhere or started a chord, whose next keys the window then takes.
+    const unlistenKeys = browser.listenKeys((key) => {
+      const host = surface.current?.closest<HTMLElement>("[data-widget]");
+      if (key.id !== tabId || !host) return;
+      host.focus({ preventScroll: true });
+      if (pressKey(key.name, host, key.repeat)) return;
+      // Once what the key opened, such as the palette, has taken focus.
+      void painted().then(() => {
+        if (document.activeElement === host && !covered()) void browser.focus(tabId).catch(() => {});
+      });
     });
     return () => {
       alive = false;
       cancelAnimationFrame(frame);
       void unlisten.then((stop) => stop());
+      void unlistenKeys.then((stop) => stop());
       // Hidden at once; closed unless it mounts again straight away.
       void browser.place(tabId, { x: 0, y: 0, width: 1, height: 1 }, false).catch(() => {});
       closing.set(
         tabId,
         window.setTimeout(() => {
           closing.delete(tabId);
+          setFavicon(tabId, null);
           void browser.close(tabId);
         }, 100),
       );

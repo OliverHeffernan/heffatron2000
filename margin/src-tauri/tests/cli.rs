@@ -238,39 +238,77 @@ async fn ht2_turns_terminals_into_chats_in_their_folder() {
 #[test]
 fn browse_addresses() {
     use margin_core::cli::ipc::page_address;
-    assert_eq!(page_address("").unwrap(), "https://duckduckgo.com/");
+    let dir = tempfile::tempdir().unwrap();
+    let here = dir.path();
+    assert_eq!(page_address("", here).unwrap(), "https://duckduckgo.com/");
     assert_eq!(
-        page_address("https://example.com/a?b=c").unwrap(),
+        page_address("https://example.com/a?b=c", here).unwrap(),
         "https://example.com/a?b=c"
     );
     assert_eq!(
-        page_address("github.com/rust-lang").unwrap(),
+        page_address("github.com/rust-lang", here).unwrap(),
         "https://github.com/rust-lang"
     );
     assert_eq!(
-        page_address("localhost:3000").unwrap(),
+        page_address("localhost:3000", here).unwrap(),
         "http://localhost:3000"
     );
     assert_eq!(
-        page_address("127.0.0.1:8080/x").unwrap(),
+        page_address("127.0.0.1:8080/x", here).unwrap(),
         "http://127.0.0.1:8080/x"
     );
     assert_eq!(
-        page_address("rust borrow checker").unwrap(),
+        page_address("rust borrow checker", here).unwrap(),
         "https://duckduckgo.com/?q=rust+borrow+checker"
     );
     assert_eq!(
-        page_address("c++ & you").unwrap(),
+        page_address("c++ & you", here).unwrap(),
         "https://duckduckgo.com/?q=c%2B%2B+%26+you"
     );
     for refused in [
         "javascript:alert(1)",
-        "file:///etc/passwd",
         "ftp://example.com",
         "data:text/html,x",
     ] {
-        assert!(page_address(refused).is_err(), "{refused}");
+        assert!(page_address(refused, here).is_err(), "{refused}");
     }
+
+    // Local files open as file:// addresses: by URL, or by path, relative ones from the
+    // folder ht2 ran in. A name like a domain is a file only when the file exists.
+    fs::create_dir_all(here.join("my site")).unwrap();
+    fs::write(here.join("my site/index.html"), "<h1>hi</h1>").unwrap();
+    fs::write(here.join("page.html"), "<h1>hi</h1>").unwrap();
+    let real = fs::canonicalize(here).unwrap();
+    let url = |name: &str| {
+        format!(
+            "file://{}/{name}",
+            margin_core::terminal::plain_path(&real)
+                .to_string_lossy()
+                .replace('\\', "/")
+        )
+        .replace("file://C:", "file:///C:")
+    };
+    let site = url("my%20site/index.html");
+    assert_eq!(page_address("./my site/index.html", here).unwrap(), site);
+    assert_eq!(
+        page_address(&real.join("my site/index.html").to_string_lossy(), here).unwrap(),
+        site
+    );
+    assert_eq!(
+        page_address(&format!("{site}#intro"), here).unwrap(),
+        format!("{site}#intro")
+    );
+    assert_eq!(page_address("page.html", here).unwrap(), url("page.html"));
+    assert_eq!(
+        page_address("other.html", here).unwrap(),
+        "https://other.html"
+    );
+    assert!(page_address("./missing.html", here)
+        .unwrap_err()
+        .contains("no file"));
+    assert!(page_address("./my site", here)
+        .unwrap_err()
+        .contains("folder"));
 }
 
 fn words(line: &str) -> Vec<String> {

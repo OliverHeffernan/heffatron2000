@@ -10,7 +10,7 @@ import {
 import type { PaneDragHandlers } from "../../hooks/usePaneDrag";
 import type { Pane, WidgetTab } from "../../lib/layout";
 import type { TabStatus } from "../../lib/tabStatus";
-import { tabIcon } from "./tabIcons";
+import { tabIcon, useFavicons } from "./tabIcons";
 
 interface PaneTabProps {
   pane: Pane;
@@ -89,6 +89,7 @@ export function PaneTab({
   openMenu,
   drag,
 }: PaneTabProps) {
+  useFavicons();
   // A terminal tab is named after its program, so the name picks its icon.
   const Icon = tabIcon(item, program);
   const selected = item.id === pane.activeTab;

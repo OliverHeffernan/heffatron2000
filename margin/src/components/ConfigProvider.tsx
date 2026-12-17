@@ -10,13 +10,14 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { desktop } from "../lib/api";
-import { defaultShortcuts, type ShortcutMap } from "../lib/shortcuts";
+import type { Keymap } from "../lib/shortcuts";
 import { themeFrom, type Config, type LoadedConfig, type Theme } from "../lib/themes";
 
 interface ConfigState {
   config: Config | null;
   theme: Theme;
-  shortcuts: ShortcutMap;
+  /** Every key binding; empty until the config loads, and in the browser demo. */
+  keymap: Keymap;
   dir: string;
   error: string | null;
 }
@@ -67,13 +68,10 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
     if (config.chatFullWidth) root.setProperty("--chat-width", "none");
     else root.removeProperty("--chat-width");
   }, [config]);
-  const shortcuts = useMemo(
-    () => ({ ...defaultShortcuts, ...config?.keymap }) as ShortcutMap,
-    [config],
-  );
+  const keymap = useMemo(() => config?.keymap ?? [], [config]);
   const value = useMemo(
-    () => ({ config, theme, shortcuts, dir, error }),
-    [config, theme, shortcuts, dir, error],
+    () => ({ config, theme, keymap, dir, error }),
+    [config, theme, keymap, dir, error],
   );
   return <ConfigContext.Provider value={value}>{children}</ConfigContext.Provider>;
 }

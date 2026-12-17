@@ -22,7 +22,9 @@ import {
   type PaneRegion,
   type WidgetTab,
 } from "../../lib/layout";
-import { defaultShortcuts, navigationMode, type ShortcutMap } from "../../lib/shortcuts";
+import { enterWidget } from "../../lib/keymap";
+import { navigationMode } from "../../lib/shortcuts";
+import { useConfig } from "../ConfigProvider";
 import type { TabStatus } from "../../lib/tabStatus";
 import { EmptyWorkspace } from "./EmptyWorkspace";
 import { PaneDivider } from "./PaneDivider";
@@ -40,7 +42,6 @@ interface PaneLayoutProps {
   active?: boolean;
   mode?: string;
   setMode?: (mode: string) => void;
-  shortcuts?: ShortcutMap;
   /** A tab to focus once it is in the layout; each new nonce focuses it once. */
   focusRequest?: { tabId: string; nonce: number };
   /** A tab's name. */
@@ -56,7 +57,8 @@ interface PaneLayoutProps {
 /** A workspace's split panes of terminal and chat tabs, with keyboard modes, drag and drop
  *  and resizing. */
 export function PaneLayout(props: PaneLayoutProps) {
-  const { workspaceId, layout, setLayout, render, label, shortcuts, focusRequest } = props;
+  const { workspaceId, layout, setLayout, render, label, focusRequest } = props;
+  const panesMode = useConfig().config?.panesMode ?? true;
   const { newTerminal } = props;
   const { active = true, mode = "workspaces", setMode = () => {} } = props;
   const surface = useRef<HTMLDivElement>(null);
@@ -185,8 +187,7 @@ export function PaneLayout(props: PaneLayoutProps) {
   });
   usePaneKeys({
     active,
-    shortcuts,
-    mode,
+    panesMode,
     panes,
     focused,
     enabled,
@@ -200,7 +201,6 @@ export function PaneLayout(props: PaneLayoutProps) {
     active,
     focused,
     enabled,
-    shortcuts: shortcuts ?? defaultShortcuts,
     addTerminal,
     setLayout,
     restoreFocus,
@@ -239,6 +239,7 @@ export function PaneLayout(props: PaneLayoutProps) {
       : (byId(pending.paneId) ?? byId(focused) ?? panes[0]?.node);
     if (pending.sourceTabId && !pane) return;
     if (pane) setFocusedId(pane.id);
+    if (pending.enter && enterWidget(pending.tabId ?? pane?.activeTab)) return;
     const target =
       (pending.tabId && document.getElementById(`tab-${pending.tabId}`)) ||
       (pane?.activeTab && document.getElementById(`tab-${pane.activeTab}`));

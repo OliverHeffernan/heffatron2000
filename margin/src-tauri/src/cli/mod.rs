@@ -31,7 +31,8 @@ Usage:
   ht2 new PROMPT…         The same, for prompts that start with a command name
   ht2 resume [THREAD]     Turn this terminal tab into an existing thread's chat
   ht2 browse [ADDRESS]    Turn this terminal tab into a browser: an address, a domain,
-                          localhost:PORT, or words to search for (also ht2 b, ht2 open)
+                          localhost:PORT, a local HTML file such as ./index.html, or
+                          words to search for (also ht2 b, ht2 open)
   ht2 browser COMMAND     Read and drive the app's browser tabs: list, open, navigate,
                           read, click, type, eval, screenshot (see ht2 browser help)
 
@@ -82,7 +83,7 @@ brings the app forward, and a tab that has not been shown yet loads hidden when 
 needs its page.
 
 ADDRESS is what you would type in the address bar: an address, a domain, localhost:PORT,
-or words to search for. Only http and https pages open.
+a local file such as ./index.html or ~/notes/page.html, or words to search for.
 TARGET is an element's number from the latest read, or a CSS selector.
 SCRIPT is an expression, such as document.title, or statements ending in a return; it
 may use await. Strings print as they are, anything else as JSON.";
@@ -135,10 +136,12 @@ pub fn browser_command(args: &[String], cwd: &Path) -> Result<BrowserCommand, St
             if words.trim().is_empty() {
                 return Err(needs("an address"));
             }
-            BrowserRequest::Navigate {
-                tab,
-                address: words,
-            }
+            // A file relative to this folder, which the app does not know.
+            let address = match crate::paths::local_page(&words, cwd) {
+                Some(file) => file?,
+                None => words,
+            };
+            BrowserRequest::Navigate { tab, address }
         }
         "read" => {
             args.single()?

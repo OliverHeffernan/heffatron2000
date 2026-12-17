@@ -32,7 +32,7 @@ fn nested_lua_commands_list_lazily_and_run_into_checked_app_actions() {
     let session = session(
         dir,
         r#"
-        heffatron.keymap.set("command_palette", "cmd+k")
+        heffatron.keymap.set("", "<D-k>", "command_palette")
         heffatron.palette.add({ title = "Projects", children = { { title = "heffatron", run = function() heffatron.app.split({ edge = "right", open = { terminal = { cwd = "~/code" } } }) end } } })
         heffatron.palette.add({
           title = "Tabs here",
@@ -54,7 +54,10 @@ fn nested_lua_commands_list_lazily_and_run_into_checked_app_actions() {
         "#,
     );
     let (config, _) = config::load_session(dir).unwrap();
-    assert_eq!(config.keymap["command_palette"], "cmd+k");
+    assert!(config
+        .keymap
+        .iter()
+        .any(|b| b.keys == ["<D-k>"] && b.action.as_deref() == Some("command_palette")));
 
     let top = session.commands(None, None).unwrap();
     assert_eq!(titles(&top), ["Projects", "Tabs here"]);
@@ -64,7 +67,7 @@ fn nested_lua_commands_list_lazily_and_run_into_checked_app_actions() {
     let projects = session.commands(Some(top[0].id), None).unwrap();
     assert_eq!(titles(&projects), ["heffatron"]);
     assert!(!projects[0].has_children);
-    let actions = session.run(projects[0].id, None).unwrap();
+    let actions = session.run(projects[0].id, None).unwrap().actions;
     assert_eq!(
         actions,
         [AppAction::Split {
@@ -79,13 +82,13 @@ fn nested_lua_commands_list_lazily_and_run_into_checked_app_actions() {
         }]
     );
     // Running again starts with no changes recorded.
-    assert_eq!(session.run(projects[0].id, None).unwrap().len(), 1);
+    assert_eq!(session.run(projects[0].id, None).unwrap().actions.len(), 1);
 
     // A children function runs when its level opens, seeing the window's layout.
     let layout = json!({"workspaces": [{"id": "w1", "panes": [{"id": "p1"}, {"id": "p2"}]}]});
     let panes = session.commands(Some(top[1].id), Some(layout)).unwrap();
     assert_eq!(titles(&panes), ["p1", "p2"]);
-    let actions = session.run(panes[1].id, None).unwrap();
+    let actions = session.run(panes[1].id, None).unwrap().actions;
     let names: Vec<&str> = actions.iter().map(AppAction::name).collect();
     assert_eq!(names, ["focus", "open_tab", "type"]);
 
@@ -211,7 +214,7 @@ heffatron.palette.add({ title = "Fine", run = function() heffatron.app.close_tab
     assert_eq!(run("Half done").unwrap_err(), "init.lua:6: stopped");
     assert!(run("Forever").unwrap_err().contains("took too long"));
     // Each command gets a fresh budget.
-    assert_eq!(run("Fine").unwrap().len(), 1);
+    assert_eq!(run("Fine").unwrap().actions.len(), 1);
     assert!(list("Broken list")
         .unwrap_err()
         .contains("a palette command needs a title"));
@@ -442,4 +445,75 @@ fn switching_theme_keeps_crlf_line_endings_in_init_lua() {
     let loaded = config::load(dir).unwrap();
     assert_eq!(loaded.sidebar, "right");
     assert_eq!(loaded.font_scale, 1.5);
+}
+
+#[test]
+fn key_binding_functions_and_palette_commands_run_in_order() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    fs::write(
+        dir.join("init.lua"),
+        r#"
+        heffatron.keymap.set("", "<C-s>f", function()
+          heffatron.app.command("tab.file")
+          heffatron.app.split({ edge = "right" })
+          heffatron.app.split({ edge = "bottom" })
+          heffatron.app.command("pane.equalize")
+        end, { desc = "Open a file, then split twice" })
+        heffatron.palette.add({ title = "Picker", run = function() heffatron.app.command("tab.file") end })
+        "#,
+    )
+    .unwrap();
+    let (config, session) = config::load_session(dir).unwrap();
+    let bindings: Vec<_> = config
+        .keymap
+        .iter()
+        .filter(|b| b.keys == ["<C-s>", "f"])
+        .collect();
+    // Every mode gets the binding, and all of them run the same function.
+    assert_eq!(bindings.len(), config::MODES.len());
+    let function = bindings[0].function.unwrap();
+    assert!(bindings
+        .iter()
+        .all(|b| b.function == Some(function) && b.action.is_none()));
+    assert_eq!(
+        bindings[0].desc.as_deref(),
+        Some("Open a file, then split twice")
+    );
+
+    let run = session.run_binding(function, None).unwrap();
+    let names: Vec<&str> = run.actions.iter().map(AppAction::name).collect();
+    assert_eq!(names, ["split", "split"]);
+    let steps: Vec<(usize, &str)> = run
+        .commands
+        .iter()
+        .map(|step| (step.after, step.id.as_str()))
+        .collect();
+    assert_eq!(steps, [(0, "tab.file"), (2, "pane.equalize")]);
+    assert!(session
+        .run_binding(function + 1, None)
+        .unwrap_err()
+        .contains("gone"));
+
+    let top = session.commands(None, None).unwrap();
+    let picker = session.run(top[0].id, None).unwrap();
+    assert!(picker.actions.is_empty());
+    assert_eq!(picker.commands[0].id, "tab.file");
+
+    for (source, expected) in [
+        (
+            "heffatron.keymap.set('', 'x', function() heffatron.app.command(3) end)",
+            "takes a palette command ID",
+        ),
+        (
+            "heffatron.keymap.set('', 'x', function() heffatron.app.command('tab file') end)",
+            "is not a palette command ID",
+        ),
+    ] {
+        fs::write(dir.join("init.lua"), source).unwrap();
+        let (config, session) = config::load_session(dir).unwrap();
+        let function = config.keymap.iter().find_map(|b| b.function).unwrap();
+        let error = session.run_binding(function, None).unwrap_err();
+        assert!(error.contains(expected), "{source}: {error}");
+    }
 }

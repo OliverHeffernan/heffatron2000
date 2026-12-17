@@ -20,7 +20,7 @@ use std::{
 #[cfg(not(target_os = "macos"))]
 use tauri::Rect;
 use tauri::{
-    webview::{PageLoadEvent, WebviewBuilder},
+    webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder},
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl,
 };
 
@@ -70,6 +70,335 @@ struct BrowserEvent {
     title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     loading: Option<bool>,
+    /// A page the tab asked to open in a new tab.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    opened: Option<String>,
+    /// The page's icon as a data URL, which the app's own pages may show; empty when the
+    /// page has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    icon: Option<String>,
+}
+
+/// Finds the page's icon and reads it as a data URL: the icons it links, smallest that
+/// is at least 32 pixels first, then /favicon.ico. The page reads them, so they come with
+/// its own cookies and origin.
+const FAVICON: &str = r#"
+const size = (link) => {
+  if (/svg/i.test(link.type) || /\.svg([?#]|$)/i.test(link.href) || /any/i.test(link.sizes.value)) return 1000;
+  const sides = [...link.sizes.value.matchAll(/(\d+)x(\d+)/gi)].map((m) => Number(m[1]));
+  return sides.length ? Math.max(...sides) : 16;
+};
+const links = [...document.querySelectorAll("link[rel][href]")]
+  .filter((link) => /(^|\s)icon(\s|$)/i.test(link.rel))
+  .sort((a, b) => {
+    const [x, y] = [size(a), size(b)];
+    return (x < 32) - (y < 32) || (x < 32 ? y - x : x - y);
+  })
+  .map((link) => link.href);
+if (/^https?:$/.test(location.protocol)) links.push(new URL("/favicon.ico", location.origin).href);
+for (const href of links) {
+  try {
+    const response = await fetch(href, { credentials: "include" });
+    if (!response.ok) continue;
+    let blob = await response.blob();
+    if (!blob.size || blob.size > 512 * 1024) continue;
+    if (!blob.type.startsWith("image/")) {
+      if (!/\.ico([?#]|$)/i.test(href)) continue;
+      blob = new Blob([blob], { type: "image/x-icon" });
+    }
+    return await new Promise((done, fail) => {
+      const reader = new FileReader();
+      reader.onload = () => done(reader.result);
+      reader.onerror = () => fail(reader.error);
+      reader.readAsDataURL(blob);
+    });
+  } catch {}
+}
+return "";
+"#;
+
+/// Reads the icon of tab `id`'s page once it has loaded, and reports it.
+fn report_icon(app: AppHandle, id: String) {
+    tauri::async_runtime::spawn(async move {
+        let Ok(view) = webview(&app, &id) else { return };
+        let Ok(Value::String(icon)) = run(&view, FAVICON, false).await else {
+            return;
+        };
+        let _ = app.emit(
+            "margin://browser",
+            BrowserEvent {
+                id,
+                url: None,
+                title: None,
+                loading: None,
+                opened: None,
+                icon: Some(icon),
+            },
+        );
+    });
+}
+
+/// Run in every frame of every page: Cmd+click (Ctrl+click elsewhere) and middle-click on
+/// a link ask for a new window, as a browser's own pages would, which the tab's new-window
+/// handler turns into a new tab.
+const NEW_TAB_CLICKS: &str = r#"(() => {
+  const modifier = navigator.platform.startsWith("Mac") ? "metaKey" : "ctrlKey";
+  const linkOf = (event) => {
+    for (const node of event.composedPath()) {
+      if (!(node instanceof Element) || !node.matches("a[href], area[href]")) continue;
+      const href = typeof node.href === "string" ? node.href : node.href.baseVal;
+      try {
+        const url = new URL(href, document.baseURI);
+        return /^(https?|file):$/.test(url.protocol) ? url.href : null;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  };
+  const open = (event) => {
+    const url = linkOf(event);
+    if (!url) return;
+    event.preventDefault();
+    window.open(url, "_blank", "noopener");
+  };
+  window.addEventListener("click", (event) => {
+    if (event.button === 0 && event[modifier]) open(event);
+  }, true);
+  window.addEventListener("auxclick", (event) => {
+    if (event.button === 1) open(event);
+  }, true);
+  // No autoscroll from a middle press on a link.
+  window.addEventListener("mousedown", (event) => {
+    if (event.button === 1 && linkOf(event)) event.preventDefault();
+  }, true);
+})();"#;
+
+/// The keymap from the last config that loaded, for keys a focused page takes before the
+/// window's own key listener can see them.
+static KEYMAP: Mutex<Vec<margin_core::config::Binding>> = Mutex::new(Vec::new());
+
+pub fn set_keymap(keymap: &[margin_core::config::Binding]) {
+    *KEYMAP.lock().unwrap() = keymap.to_vec();
+}
+
+#[derive(Clone, Serialize)]
+struct PageKey {
+    id: String,
+    name: String,
+    repeat: bool,
+}
+
+/// Hands the key `name`, pressed in tab `id`'s page, to the window's keymap when it is a
+/// shortcut there; true when the page must not get it. Focus goes back to the window, so
+/// the rest of a chord is typed there.
+fn page_key(app: &AppHandle, id: &str, name: &str, repeat: bool) -> bool {
+    if !margin_core::config::page_shortcut(&KEYMAP.lock().unwrap(), name) {
+        return false;
+    }
+    if let Some(main) = app.get_webview("main") {
+        let _ = main.set_focus();
+    }
+    let _ = app.emit(
+        "margin://browser-key",
+        PageKey {
+            id: id.into(),
+            name: name.into(),
+            repeat,
+        },
+    );
+    true
+}
+
+/// Each open page's WKWebView, by its tab's ID, to tell which page has the keyboard.
+#[cfg(target_os = "macos")]
+static VIEWS: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::new());
+
+/// Watches the window's key presses for ones a page has the keyboard for.
+#[cfg(target_os = "macos")]
+pub fn watch_keys(app: AppHandle) {
+    use objc2::{runtime::AnyObject, MainThreadMarker, Message};
+    use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags, NSView};
+    use std::ptr::NonNull;
+
+    // The named keys, by macOS key code.
+    const NAMED: &[(u16, &str)] = &[
+        (53, "Esc"),
+        (36, "CR"),
+        (76, "CR"),
+        (48, "Tab"),
+        (49, "Space"),
+        (51, "BS"),
+        (117, "Del"),
+        (126, "Up"),
+        (125, "Down"),
+        (123, "Left"),
+        (124, "Right"),
+        (115, "Home"),
+        (119, "End"),
+        (116, "PageUp"),
+        (121, "PageDown"),
+        (122, "F1"),
+        (120, "F2"),
+        (99, "F3"),
+        (118, "F4"),
+        (96, "F5"),
+        (97, "F6"),
+        (98, "F7"),
+        (100, "F8"),
+        (101, "F9"),
+        (109, "F10"),
+        (103, "F11"),
+        (111, "F12"),
+    ];
+    let pressed = move |event: &NSEvent| -> Option<bool> {
+        let mtm = MainThreadMarker::new()?;
+        let responder = event.window(mtm)?.firstResponder()?;
+        let responder: &AnyObject = &responder;
+        let mut view = responder.downcast_ref::<NSView>().map(|v| v.retain());
+        let id = loop {
+            let current = view?;
+            let pointer = &*current as *const NSView as usize;
+            if let Some((_, id)) = VIEWS.lock().unwrap().iter().find(|(p, _)| *p == pointer) {
+                break id.clone();
+            }
+            // SAFETY: on the main thread, where views live.
+            view = unsafe { current.superview() };
+        };
+        let flags = event.modifierFlags();
+        let modifiers = [
+            flags.contains(NSEventModifierFlags::Control),
+            flags.contains(NSEventModifierFlags::Option),
+            flags.contains(NSEventModifierFlags::Command),
+            flags.contains(NSEventModifierFlags::Shift),
+        ];
+        let named = NAMED.iter().find(|(code, _)| *code == event.keyCode());
+        let text = event
+            .charactersIgnoringModifiers()
+            .map(|text| text.to_string())
+            .unwrap_or_default();
+        let name = margin_core::config::key_name(named.map(|(_, n)| *n), &text, modifiers)?;
+        Some(page_key(&app, &id, &name, event.isARepeat()))
+    };
+    let block = block2::RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
+        // SAFETY: AppKit passes a valid event.
+        if pressed(unsafe { event.as_ref() }) == Some(true) {
+            std::ptr::null_mut()
+        } else {
+            event.as_ptr()
+        }
+    });
+    // SAFETY: the block returns the event, or null to swallow it, as AppKit expects.
+    let monitor = unsafe {
+        NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &block)
+    };
+    // The monitor lasts as long as the app.
+    std::mem::forget(monitor);
+}
+
+/// WebView2 hands a page's shortcut keys (Ctrl, Alt, Escape, function keys) to its
+/// accelerator handler before the page; this sends bound ones to the window instead.
+#[cfg(target_os = "windows")]
+fn watch_page_keys(view: &tauri::Webview, app: AppHandle, id: String) -> Result<(), String> {
+    use ::windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
+    use webview2_com::{
+        AcceleratorKeyPressedEventHandler,
+        Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
+            COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_PHYSICAL_KEY_STATUS,
+        },
+    };
+    /// What a virtual key types, without and with Shift, on a US layout.
+    fn typed(key: u32, shift: bool) -> Option<String> {
+        let pair = match key {
+            0x41..=0x5A => {
+                let c = char::from(key as u8);
+                return Some(if shift { c } else { c.to_ascii_lowercase() }.to_string());
+            }
+            0x30..=0x39 => {
+                let c = char::from(key as u8);
+                (
+                    c,
+                    b")!@#$%^&*("
+                        .get(key as usize - 0x30)
+                        .map(|b| char::from(*b))?,
+                )
+            }
+            0xBA => (';', ':'),
+            0xBB => ('=', '+'),
+            0xBC => (',', '<'),
+            0xBD => ('-', '_'),
+            0xBE => ('.', '>'),
+            0xBF => ('/', '?'),
+            0xC0 => ('`', '~'),
+            0xDB => ('[', '{'),
+            0xDC => ('\\', '|'),
+            0xDD => (']', '}'),
+            0xDE => ('\'', '"'),
+            _ => return None,
+        };
+        Some(if shift { pair.1 } else { pair.0 }.to_string())
+    }
+    fn named(key: u32) -> Option<String> {
+        Some(match key {
+            0x1B => "Esc".into(),
+            0x0D => "CR".into(),
+            0x09 => "Tab".into(),
+            0x20 => "Space".into(),
+            0x08 => "BS".into(),
+            0x2E => "Del".into(),
+            0x26 => "Up".into(),
+            0x28 => "Down".into(),
+            0x25 => "Left".into(),
+            0x27 => "Right".into(),
+            0x24 => "Home".into(),
+            0x23 => "End".into(),
+            0x21 => "PageUp".into(),
+            0x22 => "PageDown".into(),
+            0x70..=0x7B => format!("F{}", key - 0x6F),
+            _ => return None,
+        })
+    }
+    view.with_webview(move |platform| {
+        let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+            let mut key = 0u32;
+            let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+            unsafe {
+                args.KeyEventKind(&mut kind)?;
+                args.VirtualKey(&mut key)?;
+                args.PhysicalKeyStatus(&mut status)?;
+            }
+            if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
+            {
+                return Ok(());
+            }
+            // SAFETY: GetKeyState only reads the thread's keyboard state.
+            let down = |key: i32| unsafe { GetKeyState(key) } < 0;
+            let modifiers = [down(0x11), down(0x12), down(0x5B) || down(0x5C), down(0x10)];
+            let name = match named(key) {
+                Some(name) => margin_core::config::key_name(Some(&name), "", modifiers),
+                None => typed(key, modifiers[3])
+                    .and_then(|text| margin_core::config::key_name(None, &text, modifiers)),
+            };
+            if let Some(name) = name {
+                if page_key(&app, &id, &name, status.WasKeyDown.as_bool()) {
+                    unsafe { args.SetHandled(true)? };
+                }
+            }
+            Ok(())
+        }));
+        let mut token = 0i64;
+        // SAFETY: the controller is the page's own, on its thread.
+        let _ = unsafe {
+            platform
+                .controller()
+                .add_AcceleratorKeyPressed(&handler, &mut token)
+        };
+    })
+    .map_err(|e| e.to_string())
 }
 
 fn label(id: &str) -> Result<String, String> {
@@ -79,13 +408,19 @@ fn label(id: &str) -> Result<String, String> {
     Ok(format!("browser-{id}"))
 }
 
-/// Only web pages: no file:, javascript: or app-internal schemes.
+/// Web pages and local files, given as file:// URLs or paths (`~/` included): no
+/// javascript:, data: or app-internal schemes.
 fn page(url: &str) -> Result<Url, String> {
-    let parsed = Url::parse(url).map_err(|e| format!("{url} is not an address: {e}"))?;
+    let home = margin_core::paths::home().unwrap_or_default();
+    let url = match margin_core::paths::local_page(url, &home) {
+        Some(file) => file?,
+        None => url.to_string(),
+    };
+    let parsed = Url::parse(&url).map_err(|e| format!("{url} is not an address: {e}"))?;
     match parsed.scheme() {
-        "http" | "https" => Ok(parsed),
+        "http" | "https" | "file" => Ok(parsed),
         other => Err(format!(
-            "Browser tabs open http and https pages, not {other}:"
+            "Browser tabs open http and https pages and local files, not {other}:"
         )),
     }
 }
@@ -232,8 +567,8 @@ pub fn browser_open(
     let window = app
         .get_window("main")
         .ok_or_else(|| "The main window is gone.".to_string())?;
-    let (loads, titles) = (app.clone(), app.clone());
-    let (load_id, title_id) = (id.clone(), id.clone());
+    let (loads, titles, windows) = (app.clone(), app.clone(), app.clone());
+    let (load_id, title_id, window_id) = (id.clone(), id.clone(), id.clone());
     let builder = WebviewBuilder::new(label(&id)?, WebviewUrl::External(page(&url)?))
         .on_page_load(move |_, payload| {
             let started = matches!(payload.event(), PageLoadEvent::Started);
@@ -252,8 +587,13 @@ pub fn browser_open(
                     url: Some(payload.url().to_string()),
                     title: None,
                     loading: Some(matches!(payload.event(), PageLoadEvent::Started)),
+                    opened: None,
+                    icon: None,
                 },
             );
+            if matches!(payload.event(), PageLoadEvent::Finished) {
+                report_icon(loads.clone(), load_id.clone());
+            }
         })
         .on_document_title_changed(move |_, title| {
             with_page(&title_id, |page| page.title = title.clone());
@@ -264,8 +604,26 @@ pub fn browser_open(
                     url: None,
                     title: Some(title),
                     loading: None,
+                    opened: None,
+                    icon: None,
                 },
             );
+        })
+        .initialization_script_for_all_frames(NEW_TAB_CLICKS)
+        // Links that open a new window, target="_blank" ones included, open a new tab.
+        .on_new_window(move |url, _| {
+            let _ = windows.emit(
+                "margin://browser",
+                BrowserEvent {
+                    id: window_id.clone(),
+                    url: None,
+                    title: None,
+                    loading: None,
+                    opened: Some(url.to_string()),
+                    icon: None,
+                },
+            );
+            NewWindowResponse::Deny
         });
     {
         let mut pages = PAGES.lock().unwrap();
@@ -286,8 +644,19 @@ pub fn browser_open(
         )
         .map_err(|e| e.to_string())?;
     #[cfg(target_os = "macos")]
-    view.with_webview(|platform| unsafe { native::contain(platform.inner()) })
+    {
+        let key_id = id.clone();
+        view.with_webview(move |platform| {
+            VIEWS
+                .lock()
+                .unwrap()
+                .push((platform.inner() as usize, key_id));
+            unsafe { native::contain(platform.inner()) }
+        })
         .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "windows")]
+    watch_page_keys(&view, app.clone(), id.clone())?;
     arrange(&view, x, y, width, height, visible)
 }
 
@@ -332,6 +701,8 @@ pub fn browser_focus(app: AppHandle, id: String) -> Result<(), String> {
 #[tauri::command]
 pub fn browser_close(app: AppHandle, id: String) -> Result<(), String> {
     PAGES.lock().unwrap().open.retain(|page| page.id != id);
+    #[cfg(target_os = "macos")]
+    VIEWS.lock().unwrap().retain(|(_, open)| *open != id);
     match webview(&app, &id) {
         Ok(view) => {
             #[cfg(target_os = "macos")]
@@ -346,6 +717,9 @@ pub fn browser_close(app: AppHandle, id: String) -> Result<(), String> {
 #[tauri::command]
 pub fn open_external(url: String) -> Result<(), String> {
     let url = page(&url)?;
+    if url.scheme() == "file" {
+        return Err("Only web pages open in your browser.".into());
+    }
     #[cfg(target_os = "macos")]
     let mut command = std::process::Command::new("open");
     #[cfg(target_os = "linux")]

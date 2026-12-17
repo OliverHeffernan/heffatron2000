@@ -1,3 +1,4 @@
+import type { Binding } from "./shortcuts";
 export const colorLabels = {
   bg: "Background",
   panel: "Panels",
@@ -143,7 +144,12 @@ export interface Config {
   fontScale: number;
   colors: Record<string, string>;
   terminal: Record<string, string>;
-  keymap: Record<string, string>;
+  /** Every key binding, the built-in ones included. */
+  keymap: Binding[];
+  /** False skips PANES mode between WORKSPACES and the widgets. */
+  panesMode: boolean;
+  /** Milliseconds to wait for the next key of a chord; null waits for ever. */
+  chordTimeout: number | null;
   /** Heff's own agent and model; unset values use agent and model. */
   heff?: { agent: string | null; model: string | null };
   /** The screen corner notifications stack in. */

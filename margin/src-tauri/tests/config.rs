@@ -40,57 +40,198 @@ fn starter_config_runs_the_dark_theme_and_every_shipped_theme_sets_every_colour(
 }
 
 #[test]
-fn starter_keymaps_bind_every_action_with_the_platform_modifier_and_spare_existing_configs() {
+fn default_bindings_use_the_same_api_and_init_lua_can_replace_or_delete_them() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("heffatron2000");
     let config = config::read(&dir).config.unwrap();
     assert_eq!(fs::read_to_string(dir.join("keymap.lua")).unwrap(), KEYMAP);
-    // Every action but rename_tab, which has no default binding.
-    assert_eq!(config.keymap.len(), ACTIONS.len() - 1);
-    let close = if cfg!(target_os = "macos") {
-        "cmd+w"
-    } else {
-        "ctrl+w"
+    let find = |config: &config::Config, mode: &str, keys: &[&str]| {
+        config
+            .keymap
+            .iter()
+            .find(|b| b.mode == mode && b.keys == keys)
+            .and_then(|b| b.action.clone())
     };
-    assert_eq!(config.keymap["close_tab"], close);
+    // Every built-in action but rename_tab has a default binding somewhere.
+    for action in ACTIONS.iter().filter(|action| **action != "rename_tab") {
+        assert!(
+            config
+                .keymap
+                .iter()
+                .any(|b| b.action.as_deref() == Some(*action)),
+            "{action}"
+        );
+    }
+    let close = format!("<{}-w>", config::MODIFIER);
+    for (mode, _) in config::MODES {
+        assert_eq!(find(&config, mode, &[&close]).as_deref(), Some("close_tab"));
+    }
+    assert_eq!(find(&config, "c", &["g", "g"]).as_deref(), Some("chat_top"));
+    assert_eq!(find(&config, "c", &["G"]).as_deref(), Some("chat_bottom"));
+    assert_eq!(find(&config, "t", &["<S-Esc>"]).as_deref(), Some("back"));
+    assert_eq!(find(&config, "t", &["<Esc>"]), None);
+    assert!(config.panes_mode);
+    assert_eq!(config.chord_timeout, None);
 
-    for (file, modifier) in [("mac", "cmd"), ("windows", "ctrl")] {
-        let body = fs::read_to_string(format!("config-templates/keymaps/{file}.lua")).unwrap();
-        fs::write(dir.join("keymap.lua"), body).unwrap();
-        let keymap = config::load(&dir).unwrap().keymap;
-        for action in ACTIONS.iter().filter(|action| **action != "rename_tab") {
-            assert!(keymap.contains_key(*action), "{file} {action}");
-        }
-        for action in [
-            "command_palette",
-            "heff",
-            "new_workspace",
-            "new_tab",
-            "close_tab",
-            "copy_message",
-            "open_split_right",
-        ] {
-            assert!(
-                keymap[action].starts_with(&format!("{modifier}+")),
-                "{file} {action}"
-            );
-        }
-        // Vim-style keys stay on Ctrl everywhere.
-        assert_eq!(keymap["split_down"], "ctrl+j");
-        assert_eq!(keymap["list_down"], "ctrl+j");
+    // An unedited keymap.lua from before chords is replaced, so the config still loads.
+    for old in [
+        include_str!("../config-templates/keymaps/previous/mac.lua"),
+        include_str!("../config-templates/keymaps/previous/windows-before-rename.lua"),
+    ] {
+        fs::write(dir.join("keymap.lua"), old).unwrap();
+        assert!(config::read(&dir).error.is_none());
+        assert_eq!(fs::read_to_string(dir.join("keymap.lua")).unwrap(), KEYMAP);
     }
 
-    // A config made before keymap.lua existed keeps its own init.lua and gets no keymap.
-    let old = root.path().join("old");
-    fs::create_dir_all(&old).unwrap();
+    // init.lua replaces a default with the same keys, and deletes one to free its prefix.
     fs::write(
-        old.join("init.lua"),
-        "heffatron.keymap.set(\"heff\", \"ctrl+j\")",
+        dir.join("init.lua"),
+        r#"
+        heffatron.keymap.set("p", "h", "pane_right")
+        heffatron.keymap.set("p", "r", "rename_tab")
+        heffatron.keymap.del("c", "gg")
+        heffatron.keymap.set("c", "g", "chat_top")
+        heffatron.panes_mode = false
+        heffatron.chord_timeout = 800
+        "#,
     )
     .unwrap();
-    let config = config::read(&old).config.unwrap();
-    assert!(!old.join("keymap.lua").exists());
-    assert_eq!(config.keymap.len(), 1);
+    let config = config::load(&dir).unwrap();
+    assert_eq!(find(&config, "p", &["h"]).as_deref(), Some("pane_right"));
+    assert_eq!(find(&config, "p", &["r"]).as_deref(), Some("rename_tab"));
+    assert_eq!(find(&config, "c", &["g"]).as_deref(), Some("chat_top"));
+    assert_eq!(find(&config, "c", &["g", "g"]), None);
+    assert!(!config.panes_mode);
+    assert_eq!(config.chord_timeout, Some(800));
+}
+
+#[test]
+fn vim_notation_parses_into_one_canonical_name_per_key() {
+    for (text, keys) in [
+        ("<C-s>h", &["<C-s>", "h"][..]),
+        // Ctrl ignores case, as in Vim; Ctrl+Shift needs S-.
+        ("<C-S>", &["<C-s>"]),
+        ("<c-S-s>", &["<C-S-s>"]),
+        (" ff", &["<Space>", "f", "f"]),
+        ("gG", &["g", "G"]),
+        ("<S-g>", &["G"]),
+        ("<S-A-x><D-p>", &["<A-S-x>", "<D-p>"]),
+        ("<M-x>", &["<A-x>"]),
+        ("<enter><ESC><s-esc>", &["<CR>", "<Esc>", "<S-Esc>"]),
+        ("<lt>a<", &["<lt>", "a", "<lt>"]),
+        ("<S-?>", &["?"]),
+        ("<D-;>", &["<D-;>"]),
+        ("<F5>", &["<F5>"]),
+        ("<>", &["<lt>", ">"]),
+        (
+            "abcdefghij",
+            &["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"],
+        ),
+    ] {
+        assert_eq!(config::parse_keys(text).unwrap(), keys, "{text}");
+    }
+    for text in ["", "<Hyper-j>", "<Nope>", "<X-a>", "\u{1}"] {
+        assert!(config::parse_keys(text).is_err(), "{text}");
+    }
+}
+
+/// Key presses a browser page swallows get the names their bindings were given.
+#[test]
+fn key_presses_are_named_like_bindings() {
+    const NONE: [bool; 4] = [false; 4];
+    const CMD_SHIFT: [bool; 4] = [false, false, true, true];
+    const SHIFT: [bool; 4] = [false, false, false, true];
+    const CTRL: [bool; 4] = [true, false, false, false];
+    for (named, text, modifiers, name) in [
+        (None, "g", NONE, "g"),
+        (None, "G", SHIFT, "G"),
+        (None, "P", CMD_SHIFT, "<D-S-p>"),
+        (None, "?", SHIFT, "?"),
+        (None, "?", [true, false, false, true], "<C-?>"),
+        (None, "<", SHIFT, "<lt>"),
+        (None, ">", CTRL, "<C-gt>"),
+        (None, "-", CTRL, "<C-->"),
+        (None, ";", [false, false, true, false], "<D-;>"),
+        (Some("Esc"), "", SHIFT, "<S-Esc>"),
+        (Some("Space"), "", NONE, "<Space>"),
+        (Some("CR"), "", CMD_SHIFT, "<D-S-CR>"),
+    ] {
+        let parsed = config::parse_keys(name).unwrap();
+        assert_eq!(parsed, [name], "{name} is canonical");
+        assert_eq!(
+            config::key_name(named, text, modifiers).as_deref(),
+            Some(name),
+            "{named:?} {text:?} {modifiers:?}"
+        );
+    }
+    assert_eq!(config::key_name(None, "\u{1b}", NONE), None);
+
+    // A page gives up shortcuts that start a BROWSER binding, never the keys it types.
+    let binding = |mode: &str, keys: &[&str]| config::Binding {
+        mode: mode.into(),
+        keys: keys.iter().map(|k| k.to_string()).collect(),
+        action: Some("back".into()),
+        function: None,
+        desc: None,
+    };
+    let keymap = [
+        binding("b", &["<C-s>", "h"]),
+        binding("b", &["<Esc>"]),
+        binding("b", &["<F5>"]),
+        binding("b", &["g", "g"]),
+        binding("b", &["<CR>"]),
+        binding("b", &["<C-->"]),
+        binding("t", &["<D-k>"]),
+    ];
+    for name in ["<C-s>", "<Esc>", "<F5>", "<C-->"] {
+        assert!(config::page_shortcut(&keymap, name), "{name}");
+    }
+    for name in ["h", "g", "<CR>", "<D-k>", "<C-x>", "<S-Esc>"] {
+        assert!(!config::page_shortcut(&keymap, name), "{name}");
+    }
+}
+
+#[test]
+fn bindings_form_a_tree_in_each_mode() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let load = |source: &str| {
+        fs::write(dir.join("init.lua"), source).unwrap();
+        config::load(dir)
+    };
+    // The same prefix in different modes is fine, and so are siblings under one prefix.
+    let config = load(
+        r#"
+        heffatron.keymap.set("t", "<C-s>", "back")
+        heffatron.keymap.set("p", "<C-s>h", "pane_left")
+        heffatron.keymap.set("p", "<C-s>l", "pane_right")
+        "#,
+    )
+    .unwrap();
+    assert!(config
+        .keymap
+        .iter()
+        .any(|b| b.mode == "p" && b.keys == ["<C-s>", "l"]));
+    for (source, expected) in [
+        (
+            "heffatron.keymap.set('', '<C-s>h', 'pane_left')\nheffatron.keymap.set('p', '<C-s>', 'back')",
+            "init.lua:2: <C-s> in PANES mode: \"<C-s>\" is the start of \"<C-s>h\"",
+        ),
+        // A default binding counts too: "gg" is CHAT's chat_top.
+        ("heffatron.keymap.set('c', 'g', 'chat_top')", "\"g\" is the start of \"gg\""),
+        ("heffatron.keymap.set('c', 'ggx', 'chat_top')", "\"gg\" is the start of \"ggx\""),
+        ("heffatron.keymap.set('x', 'a', 'back')", "init.lua:1: unknown mode \"x\""),
+        ("heffatron.keymap.set('p', 'a', 'fly')", "unknown keymap action \"fly\""),
+        ("heffatron.keymap.set('p', 'a')", "needs an action name or a function"),
+        ("heffatron.keymap.set('back', 'a')", "takes a mode, the keys and the action"),
+        ("heffatron.keymap.set('p', 'a', 'back', { silent = true })", "unknown keymap option \"silent\""),
+        ("heffatron.keymap.del('p', 'zz')", "no binding for \"zz\""),
+        ("heffatron.chord_timeout = 0", "heffatron.chord_timeout must be"),
+        ("heffatron.panes_mode = 'no'", "heffatron.panes_mode must be true or false"),
+    ] {
+        let error = load(source).unwrap_err();
+        assert!(error.contains(expected), "{source}: {error}");
+    }
 }
 
 #[test]
@@ -110,13 +251,7 @@ fn lua_drives_themes_keymaps_and_files_and_each_run_starts_fresh() {
         assert(require("themes.mine.ocean") == name)
         heffatron.scheme = "light"
         heffatron.terminal.brightBlue = "#123456"
-        heffatron.keymap.set("terminal_back", "Ctrl+G")
-        heffatron.keymap.set("chat_top", "Shift+K  g")
-        heffatron.keymap.set("chat_search", "?")
-        heffatron.keymap.set("rename_tab", "cmd+r")
-        heffatron.keymap.set("next_workspace", "n")
-        heffatron.keymap.set("previous_thread", "p")
-        for _, action in ipairs({"pane_left", "pane_right"}) do heffatron.keymap.set(action, "alt+" .. action:sub(-1)) end
+        for _, key in ipairs({"<A-t>", "<A-y>"}) do heffatron.keymap.set("p", key, "pane_right") end
         assert(heffatron.config_dir ~= nil and io == nil and os == nil and load == nil)
         "##,
     )
@@ -126,21 +261,20 @@ fn lua_drives_themes_keymaps_and_files_and_each_run_starts_fresh() {
     assert_eq!(config.colors["bg"], "#0a1b2c");
     assert_eq!(config.colors["input-focus"], "#0a1b2c");
     assert_eq!(config.terminal["brightBlue"], "#123456");
-    assert_eq!(config.keymap["terminal_back"], "ctrl+g");
-    assert_eq!(config.keymap["pane_right"], "alt+t");
-    assert_eq!(config.keymap["chat_top"], "shift+k  g");
-    assert_eq!(config.keymap["chat_search"], "?");
-    assert_eq!(config.keymap["rename_tab"], "cmd+r");
-    // The names from before workspaces replaced threads still work.
-    assert_eq!(config.keymap["next_workspace"], "n");
-    assert_eq!(config.keymap["previous_workspace"], "p");
-    assert!(!config.keymap.contains_key("previous_thread"));
+    let custom = |config: &config::Config| {
+        config
+            .keymap
+            .iter()
+            .filter(|b| b.keys == ["<A-t>"] || b.keys == ["<A-y>"])
+            .count()
+    };
+    assert_eq!(custom(&config), 2);
     // Removing a line removes the setting on the next run.
     fs::write(dir.join("init.lua"), "heffatron.colors.fg = \"#ffffff\"").unwrap();
     let config = config::load(dir).unwrap();
     assert_eq!(config.scheme, "dark");
     assert_eq!(config.colors.keys().collect::<Vec<_>>(), ["fg"]);
-    assert!(config.keymap.is_empty());
+    assert_eq!(custom(&config), 0);
 }
 
 #[test]
@@ -184,16 +318,12 @@ fn mistakes_are_reported_with_their_file_and_line_and_files_stay_in_the_folder()
             "init.lua:2: heffatron.colors.bg must be a colour",
         ),
         (
-            "heffatron.keymap.set('fly', 'f')",
+            "heffatron.keymap.set('', 'f', 'fly')",
             "init.lua:1: unknown keymap action \"fly\"",
         ),
         (
-            "heffatron.keymap.set('back', 'hyper+q')",
-            "invalid key \"hyper+q\" for back",
-        ),
-        (
-            "heffatron.keymap.set('chat_top', 'g hyper+g')",
-            "invalid key \"g hyper+g\" for chat_top",
+            "heffatron.keymap.set('p', '<Hyper-q>', 'back')",
+            "invalid keys \"<Hyper-q>\": unknown key <Hyper-q>",
         ),
         ("heffatron.scheme = 'blue'", "must be \"dark\" or \"light\""),
         ("heffatron.colors = {}", "heffatron.colors cannot be set"),

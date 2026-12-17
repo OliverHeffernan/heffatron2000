@@ -10,9 +10,8 @@ import {
   type HeffApplied,
 } from "../../lib/heff";
 import { dismiss, notify } from "../../lib/notifications";
-import { matchesShortcut } from "../../lib/shortcuts";
+import { useKeyAction } from "../../lib/keymap";
 import type { Approval, Message, Task } from "../../lib/types";
-import { useConfig } from "../ConfigProvider";
 import { RichText } from "../markdown/RichText";
 import { HeffClearConfirm } from "./HeffClearConfirm";
 import { cancelHeffExit, playHeffExit } from "./heffExit";
@@ -33,7 +32,6 @@ const MAX_SHOWN = 40;
  *  tab or listed thread. Always mounted, so its approval requests and the clear
  *  confirmation work while its window is closed. */
 export function Heff() {
-  const { shortcuts } = useConfig();
   const [task, setTask] = useState<Task | null>(null);
   const [phase, setPhase] = useState<Phase>("closed");
   const [draft, setDraft] = useState("");
@@ -109,21 +107,21 @@ export function Heff() {
     void playHeffExit(rect, [...turn.current.panes], nextPhrase());
   }
 
-  // The shortcut, before terminals and editors see it: the window's own capture phase
-  // runs ahead of every element's handlers.
+  // The `heff` action toggles the window from any mode, terminals included. Escape is
+  // caught in the window's capture phase, ahead of terminals and editors.
   const keys = useRef({ toggle: () => {}, escape: () => {} });
   keys.current = {
     toggle: () => (phaseRef.current === "open" ? close() : open()),
     escape: () => !confirming && close(),
   };
+  useKeyAction("heff", ({ event }) => {
+    if (!event.repeat) keys.current.toggle();
+    return true;
+  });
   useEffect(() => {
     const keydown = (event: globalThis.KeyboardEvent) => {
       if (event.isComposing) return;
-      if (matchesShortcut(event, shortcuts.heff)) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        if (!event.repeat) keys.current.toggle();
-      } else if (event.key === "Escape" && phaseRef.current === "open" && !confirmingRef.current) {
+      if (event.key === "Escape" && phaseRef.current === "open" && !confirmingRef.current) {
         event.preventDefault();
         event.stopImmediatePropagation();
         keys.current.escape();
@@ -131,7 +129,7 @@ export function Heff() {
     };
     window.addEventListener("keydown", keydown, true);
     return () => window.removeEventListener("keydown", keydown, true);
-  }, [shortcuts.heff]);
+  }, []);
 
   // Entry points for the rest of the app, such as command palette commands.
   useEffect(() => {

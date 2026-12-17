@@ -221,6 +221,15 @@
 /* Tabs that are not open are a little quieter. */
 .tabbed-pane-layout .pane-tabs > button[aria-selected="false"] .program-tile { opacity: 0.82; }
 .tabbed-pane-layout .pane-tabs > button:hover .program-tile { opacity: 1; }
+/* A browser tab's page icon, in the box a tile takes so the label does not move. */
+.tab-favicon {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: var(--tile-size, 18px);
+  height: var(--tile-size, 18px);
+}
+.tab-favicon img { display: block; object-fit: contain; border-radius: 3px; }
 
 /* A tab group lifted by its tab bar floats above the others while it follows the pointer. */
 .tabbed-pane-layout .pane-toolbar { cursor: grab; user-select: none; -webkit-user-select: none; }

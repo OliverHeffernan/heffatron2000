@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
+import { registerTerminalInput } from "../lib/keymap";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
@@ -152,6 +153,8 @@ export function useTerminalSession(
         exit.current?.();
       }
     };
+    // Keys a chord held back, and then let go, are typed here as if typed directly.
+    const unregister = registerTerminalInput(element, (data) => terminal.input(data, true));
     const input = terminal.onData((data) => {
       if (session && !exited) void api.writeTerminal(session, data).catch(failure);
       signals.current.onInput?.();
@@ -220,6 +223,7 @@ export function useTerminalSession(
       window.clearTimeout(settle);
       observer?.disconnect();
       input.dispose();
+      unregister();
       unsubscribe?.();
       // The host also reaps exited sessions, so a failed close needs no handling.
       if (session) void api.closeTerminal(session).catch(() => undefined);

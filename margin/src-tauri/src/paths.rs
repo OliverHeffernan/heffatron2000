@@ -38,6 +38,106 @@ fn expand_with(path: &str, base: &Path, home: Option<&Path>) -> PathBuf {
     }
 }
 
+/// The file:// address of a local HTML file a browser tab can open, when `text` names one: a
+/// file:// URL, an absolute or `~/` path, a `./` or `../` path, or a path to a file that
+/// exists relative to `base`, such as `index.html`. None when `text` is something else,
+/// such as a web address; an error when it names a file that is not there.
+pub fn local_page(text: &str, base: &Path) -> Option<Result<String, String>> {
+    let text = text.trim();
+    let lower = text.to_ascii_lowercase();
+    let (path, suffix) = if lower.starts_with("file:") {
+        // file:///a/b.html#part: the path, then the query or fragment as typed.
+        let rest = &text[5..];
+        let rest = rest
+            .strip_prefix("//localhost")
+            .or_else(|| rest.strip_prefix("//"))
+            .unwrap_or(rest);
+        let end = rest.find(['?', '#']).unwrap_or(rest.len());
+        let mut path = decode(&rest[..end]);
+        // file:///C:/x.html names C:/x.html.
+        if cfg!(windows) && path.len() > 2 && path.as_bytes()[2] == b':' {
+            path.remove(0);
+        }
+        (PathBuf::from(path), &rest[end..])
+    } else {
+        let windows_drive = text.len() > 2
+            && text.as_bytes()[1] == b':'
+            && text.as_bytes()[0].is_ascii_alphabetic();
+        let pathlike = text.starts_with('/')
+            || text.starts_with('~')
+            || text.starts_with("./")
+            || text.starts_with("../")
+            || (cfg!(windows) && (windows_drive || text.starts_with(".\\")));
+        let existing = !text.contains("://")
+            && !text.contains(char::is_whitespace)
+            && base.join(text).is_file();
+        if !pathlike && !existing {
+            return None;
+        }
+        (expand(text, base), "")
+    };
+    let html = |file: &Path| {
+        file.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| ["html", "htm", "xhtml"].contains(&e.to_ascii_lowercase().as_str()))
+    };
+    Some(match fs::canonicalize(&path) {
+        // Only pages: other files, such as keys or configs, are not shown in a tab.
+        Ok(file) if file.is_file() && !html(&file) => Err(format!(
+            "Browser tabs open http and https pages and local HTML files, not {}.",
+            path.display()
+        )),
+        Ok(file) if file.is_file() => Ok(format!("{}{suffix}", file_url(&file))),
+        Ok(_) => Err(format!("{} is a folder, not a file.", path.display())),
+        Err(_) => Err(format!("There is no file at {}.", path.display())),
+    })
+}
+
+/// A file's file:// address, with the characters a URL cannot hold escaped.
+fn file_url(path: &Path) -> String {
+    let path = crate::terminal::plain_path(path)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let mut url = String::from("file://");
+    if !path.starts_with('/') {
+        url.push('/');
+    }
+    for byte in path.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' | b':' => {
+                url.push(byte as char)
+            }
+            _ => url.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    url
+}
+
+/// Undoes %XX escapes; anything else is kept as it is.
+fn decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        match (
+            bytes[i],
+            bytes.get(i + 1).and_then(|b| hex(*b)),
+            bytes.get(i + 2).and_then(|b| hex(*b)),
+        ) {
+            (b'%', Some(high), Some(low)) => {
+                out.push((high * 16 + low) as u8);
+                i += 3;
+            }
+            (byte, _, _) => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {

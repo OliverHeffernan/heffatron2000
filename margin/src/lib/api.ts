@@ -140,6 +140,51 @@ export function attachmentImageUrl(path: string, mimeType: string): Promise<stri
   }
   return url;
 }
+const imageTypes: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  svg: "image/svg+xml",
+};
+/** The local file an image source in a message names: a file:// URL or an absolute path
+ *  to an image the app shows, else null, such as for a web address. */
+export function localImagePath(src: string): string | null {
+  let path = src;
+  if (/^file:\/\//i.test(src)) {
+    try {
+      path = decodeURIComponent(new URL(src).pathname);
+    } catch {
+      return null;
+    }
+    // file:///C:/x.png has the path /C:/x.png.
+    if (/^\/[A-Za-z]:\//.test(path)) path = path.slice(1);
+  } else if (!src.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(src)) {
+    return null;
+  }
+  const extension = path.split(".").pop()?.toLowerCase() ?? "";
+  return imageTypes[extension] ? path : null;
+}
+const localUrls = new Map<string, Promise<string | null>>();
+/** A blob URL for an image file anywhere on disk, read once per path and kept for the
+ *  session. Null in the browser demo, or when it is gone or not an image. */
+export function localImageUrl(path: string): Promise<string | null> {
+  if (!desktop) return Promise.resolve(null);
+  let url = localUrls.get(path);
+  if (!url) {
+    const type = imageTypes[path.split(".").pop()?.toLowerCase() ?? ""];
+    url = invoke<ArrayBuffer>("read_local_image", { path }).then(
+      (bytes) => URL.createObjectURL(new Blob([bytes], { type })),
+      () => {
+        localUrls.delete(path);
+        return null;
+      },
+    );
+    localUrls.set(path, url);
+  }
+  return url;
+}
 /** Tells the backend how a batch of app actions went. */
 export const appActionsDone = (batchId: string, results: ActionResult[]) =>
   desktop ? invoke("app_actions_done", { batchId, results }) : Promise.resolve();

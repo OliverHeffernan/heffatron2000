@@ -136,18 +136,27 @@ fn config_sets_heffs_agent_and_the_notification_corner_and_reports_mistakes() {
         run("heffatron.diff = 'side-by-side'").unwrap().diff,
         "side-by-side"
     );
-    assert_eq!(defaults.keymap.get("heff"), None);
+    let heff = |config: &config::Config| -> Vec<String> {
+        config
+            .keymap
+            .iter()
+            .filter(|b| b.action.as_deref() == Some("heff"))
+            .map(|b| b.keys.concat())
+            .collect()
+    };
+    let default_key = format!("<{}-;>", config::MODIFIER);
+    assert_eq!(heff(&defaults), vec![default_key; config::MODES.len()]);
 
     let set = run(r#"
         heffatron.heff = { agent = "claude", model = "opus" }
         heffatron.notifications = "top-left"
-        heffatron.keymap.set("heff", "Cmd+J")
+        heffatron.keymap.set("", "<D-j>", "heff")
         "#)
     .unwrap();
     assert_eq!(set.heff.agent.as_deref(), Some("claude"));
     assert_eq!(set.heff.model.as_deref(), Some("opus"));
     assert_eq!(set.notifications, "top-left");
-    assert_eq!(set.keymap["heff"], "cmd+j");
+    assert!(heff(&set).contains(&"<D-j>".to_string()));
     // Fields can be set one at a time, and read back.
     let fields = run(r#"
         heffatron.heff.model = "gpt-fast"
@@ -158,7 +167,7 @@ fn config_sets_heffs_agent_and_the_notification_corner_and_reports_mistakes() {
     assert_eq!(fields.heff.model.as_deref(), Some("gpt-fast"));
     assert_eq!(fields.heff.agent, None);
     // The default key is the app's; a key that cannot be typed is refused.
-    assert!(run(r#"heffatron.keymap.set("heff", "cmd+;")"#).is_ok());
+    assert!(run(r#"heffatron.keymap.set("", "<D-;>", "heff")"#).is_ok());
 
     for (lua, expected) in [
         (
@@ -194,8 +203,8 @@ fn config_sets_heffs_agent_and_the_notification_corner_and_reports_mistakes() {
             "init.lua:1: heffatron.notifications must be \"bottom-right\"",
         ),
         (
-            r#"heffatron.keymap.set("heff", "cmd+not a key")"#,
-            "init.lua:1: invalid key",
+            r#"heffatron.keymap.set("", "<Hyper-j>", "heff")"#,
+            "init.lua:1: invalid keys",
         ),
     ] {
         let error = run(lua).unwrap_err();

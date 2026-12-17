@@ -1,6 +1,5 @@
 import {
   useEffect,
-  useRef,
   type Dispatch,
   type MutableRefObject,
   type SetStateAction,
@@ -22,25 +21,22 @@ import {
   type WidgetTab,
 } from "../lib/layout";
 import { paneCommandEvent, type PaneCommand } from "../lib/paneCommands";
-import {
-  chatMotions,
-  matchesSequence,
-  matchesShortcut,
-  type ShortcutMap,
-  type ShortcutName,
-} from "../lib/shortcuts";
+import { enterWidget, useKeyActions, type KeyHandler } from "../lib/keymap";
+import { chatMotions, type Mode } from "../lib/shortcuts";
 
 /** Where focus goes after the layout changes: a tab, a pane, or the pane holding a tab. */
 export interface FocusTarget {
   tabId?: string;
   paneId?: string;
   sourceTabId?: string;
+  /** Go into the tab's widget, not only onto its tab. */
+  enter?: boolean;
 }
 
 interface PaneKeys {
   active: boolean;
-  shortcuts?: ShortcutMap;
-  mode: string;
+  /** False skips PANES mode: moving between panes goes straight into their widgets. */
+  panesMode: boolean;
   panes: PaneRegion[];
   focused?: string;
   /** False while the workspace is hidden or a dialog is open. */
@@ -67,178 +63,136 @@ const focusTab = (tabId?: string | null) => document.getElementById(`tab-${tabId
  *  selected workspace. */
 const focusWorkspace = () => window.dispatchEvent(new Event("margin:show-workspaces"));
 
-/** Modal keyboard navigation inside a workspace: PANES, then the widget modes (CHAT,
- *  TERMINAL) and PROMPT. WORKSPACES mode is handled by the app. */
+/** Keyboard navigation inside a workspace: the PANES actions, going down into a widget
+ *  and back up, and CHAT motions. WORKSPACES mode is handled by the app; which keys run
+ *  each action comes from the keymap (lib/keymap.ts). */
 export function usePaneKeys(options: PaneKeys) {
-  const { active, shortcuts, mode, panes, focused, enabled } = options;
+  const { active, panesMode, panes, focused, enabled } = options;
   const { setFocusedId, setLayout, restoreFocus, newTerminal, rename } = options;
-  // How much of a key sequence such as "g g" has been typed, and when.
-  const sequence = useRef({ typed: 0, at: 0 });
-  useEffect(() => {
-    if (!active || !shortcuts) return;
-    const keys = shortcuts;
-    const match = (event: KeyboardEvent, name: ShortcutName) => matchesShortcut(event, keys[name]);
-    const stop = (event: KeyboardEvent) => {
-      event.preventDefault();
-      event.stopPropagation();
-    };
+  /** This workspace is on screen and takes keys. */
+  const live = () => active && enabled();
 
-    /** Focuses, moves the tab, splits or swaps towards `edge` from the focused pane. */
-    function towards(kind: "focus" | "move" | "split" | "swap", edge: SplitEdge, opened?: WidgetTab) {
-      const region = panes.find((item) => item.node.id === focused);
-      const pane = region?.node;
-      if (!region || !pane) return;
-      if (kind === "split") {
+  /** Focuses, moves the tab, splits or swaps towards `edge` from the focused pane. */
+  function towards(kind: "focus" | "move" | "split" | "swap", edge: SplitEdge, opened?: WidgetTab, into = false) {
+    const region = panes.find((item) => item.node.id === focused);
+    const pane = region?.node;
+    if (!region || !pane) return;
+    if (kind === "split") {
+      const newPaneId = crypto.randomUUID();
+      void (opened ? Promise.resolve(opened) : newTerminal(pane.activeTab)).then((item) => {
+        restoreFocus.current = { paneId: newPaneId, ...(into ? { enter: true } : {}) };
+        setFocusedId(newPaneId);
+        setLayout((previous) => splitPane(previous, pane.id, edge, newPaneId, item));
+      });
+    } else if (kind === "move") {
+      const tabId = pane.activeTab;
+      const target = nearestPane(panes, region, edge);
+      if (tabId && pane.tabs.length > 1) {
+        // A tab with siblings splits off in that direction, like dropping it on that edge.
         const newPaneId = crypto.randomUUID();
-        void (opened ? Promise.resolve(opened) : newTerminal(pane.activeTab)).then((item) => {
-          restoreFocus.current = { paneId: newPaneId };
-          setFocusedId(newPaneId);
-          setLayout((previous) => splitPane(previous, pane.id, edge, newPaneId, item));
-        });
-      } else if (kind === "move") {
-        const tabId = pane.activeTab;
-        const target = nearestPane(panes, region, edge);
-        if (tabId && pane.tabs.length > 1) {
-          // A tab with siblings splits off in that direction, like dropping it on that edge.
-          const newPaneId = crypto.randomUUID();
-          restoreFocus.current = { paneId: newPaneId, tabId };
-          setFocusedId(newPaneId);
-          setLayout((previous) => splitTab(previous, tabId, pane.id, edge, newPaneId));
-        } else if (tabId && target) {
-          restoreFocus.current = { paneId: target.id, tabId };
-          setFocusedId(target.id);
-          setLayout((previous) => moveTab(previous, tabId, target.id));
-        }
-      } else if (kind === "swap") {
-        const target = nearestPane(panes, region, edge);
-        if (!target) return;
-        restoreFocus.current = { paneId: pane.id };
-        setLayout((previous) => movePane(previous, pane.id, target.id));
-      } else {
-        const next = nearestPane(panes, region, edge);
-        if (next) {
-          setFocusedId(next.id);
-          focusTab(next.activeTab);
-        }
+        restoreFocus.current = { paneId: newPaneId, tabId, ...(into ? { enter: true } : {}) };
+        setFocusedId(newPaneId);
+        setLayout((previous) => splitTab(previous, tabId, pane.id, edge, newPaneId));
+      } else if (tabId && target) {
+        restoreFocus.current = { paneId: target.id, tabId, ...(into ? { enter: true } : {}) };
+        setFocusedId(target.id);
+        setLayout((previous) => moveTab(previous, tabId, target.id));
       }
-    }
-
-    function cycle(step: number) {
-      const pane = panes.find((item) => item.node.id === focused)?.node;
-      if (!pane) return;
-      const current = pane.tabs.findIndex((item) => item.id === pane.activeTab);
-      const next = pane.tabs[(current + step + pane.tabs.length) % pane.tabs.length];
+    } else if (kind === "swap") {
+      const target = nearestPane(panes, region, edge);
+      if (!target) return;
+      restoreFocus.current = { paneId: pane.id };
+      setLayout((previous) => movePane(previous, pane.id, target.id));
+    } else {
+      const next = nearestPane(panes, region, edge);
       if (!next) return;
-      setLayout((previous) =>
-        replacePane(previous, pane.id, (node) =>
-          "tabs" in node ? { ...node, activeTab: next.id } : node,
-        ),
-      );
-      focusTab(next.id);
+      setFocusedId(next.id);
+      // From inside a widget, or without PANES mode, go straight into the next one.
+      if (into) enterWidget(next.activeTab);
+      else focusTab(next.activeTab);
     }
+  }
 
-    function panesKey(event: KeyboardEvent, control: boolean) {
-      const region = panes.find((item) => item.node.id === focused);
-      const pane = region?.node;
-      const direction = directions.find(
-        ([focus, move, split]) => match(event, focus) || match(event, move) || match(event, split),
-      );
-      if (direction && region && pane) {
-        stop(event);
-        const [, move, split, edge] = direction;
-        towards(match(event, split) ? "split" : match(event, move) ? "move" : "focus", edge);
-      } else if (match(event, "previous_tab") || match(event, "next_tab")) {
-        if (!pane) return;
-        stop(event);
-        cycle(match(event, "previous_tab") ? -1 : 1);
-      } else if (match(event, "enter") && !control) {
-        // Down: into the focused pane's active widget.
-        const host = pane?.activeTab ? document.getElementById(`widget-${pane.activeTab}`) : null;
-        if (!host) return;
-        stop(event);
-        // Without preventScroll the browser scrolls the tall message log to its top.
-        const target = host.querySelector<HTMLElement>(".messages, .xterm textarea") ?? host;
-        target.focus({ preventScroll: true });
-      } else if (match(event, "back")) {
-        stop(event);
-        focusWorkspace();
-      }
+  function cycle(step: number, into = false) {
+    const pane = panes.find((item) => item.node.id === focused)?.node;
+    if (!pane) return;
+    const current = pane.tabs.findIndex((item) => item.id === pane.activeTab);
+    const next = pane.tabs[(current + step + pane.tabs.length) % pane.tabs.length];
+    if (!next) return;
+    setLayout((previous) =>
+      replacePane(previous, pane.id, (node) =>
+        "tabs" in node ? { ...node, activeTab: next.id } : node,
+      ),
+    );
+    if (into) requestAnimationFrame(() => enterWidget(next.id));
+    else focusTab(next.id);
+  }
+
+  /** This workspace takes the keys; a modal over a pane keeps its own. */
+  const here = (target: Element | null) => live() && !target?.closest(".pane-modal");
+  const into = (mode: Mode) => mode !== "p" || !panesMode;
+
+  const actions: Record<string, KeyHandler> = {};
+  for (const [focus, move, split, edge] of directions) {
+    actions[focus] = ({ target, mode }) => here(target) && (towards("focus", edge, undefined, into(mode)), true);
+    actions[move] = ({ target, mode }) => here(target) && (towards("move", edge, undefined, into(mode)), true);
+    actions[split] = ({ target, mode }) => here(target) && (towards("split", edge, undefined, into(mode)), true);
+  }
+  actions.previous_tab = ({ target, mode }) => here(target) && (cycle(-1, into(mode)), true);
+  // Unbound by default; bound in a mode, it renames the focused pane's open tab from there.
+  actions.rename_tab = ({ target }) => {
+    if (!here(target)) return false;
+    const pane = panes.find((item) => item.node.id === focused)?.node;
+    if (pane?.activeTab) rename(pane.activeTab);
+    return true;
+  };
+  actions.next_tab = ({ target, mode }) => here(target) && (cycle(1, into(mode)), true);
+  actions.enter = ({ target, mode }) => {
+    if (!here(target)) return false;
+    // Enter on a button, link or field keeps its own meaning; tabs and the log descend.
+    if (target?.closest('button:not([role="tab"]), a, summary, input, select, textarea')) return false;
+    if (mode === "p") {
+      const pane = panes.find((item) => item.node.id === focused)?.node;
+      return enterWidget(pane?.activeTab);
     }
-
-    function chatMotionKey(event: KeyboardEvent, target: Element | null) {
+    if (mode === "c") {
+      const textarea = target?.closest(".pane-widget-host")?.querySelector<HTMLElement>(".composer textarea");
+      textarea?.focus();
+      return !!textarea;
+    }
+    return false;
+  };
+  actions.back = ({ target, mode }) => {
+    if (!here(target)) return false;
+    if (mode === "p") {
+      focusWorkspace();
+      return true;
+    }
+    const host = target?.closest(".pane-widget-host");
+    if (mode === "i" && host) {
+      // Focusing the log must not scroll it: the reader stays where they were.
+      host.querySelector<HTMLElement>(".messages")?.focus({ preventScroll: true });
+      return true;
+    }
+    if (!host) return false;
+    if (panesMode) focusTab(panes.find((item) => item.node.id === focused)?.node.activeTab);
+    else focusWorkspace();
+    return true;
+  };
+  for (const motion of chatMotions) {
+    actions[motion] = ({ target }) => {
+      if (!here(target)) return false;
       const host = target?.closest<HTMLElement>(".pane-widget-host");
       const scroll = host?.querySelector<HTMLElement>(".workspace-scroll");
-      if (!host || !scroll) return;
-      // Sequences such as "g g" must be finished within a second.
-      const now = Date.now();
-      const typed = now - sequence.current.at < 1000 ? sequence.current.typed : 0;
-      sequence.current = { typed: 0, at: 0 };
-      const find = (count: number) => {
-        const results = chatMotions.map(
-          (name) => [name, matchesSequence(event, keys[name], count), count] as const,
-        );
-        const done = results.find(([, result]) => result === "done");
-        return done ?? results.find(([, result]) => result === "more");
-      };
-      const found = (typed ? find(typed) : undefined) ?? find(0);
-      if (!found) return;
-      stop(event);
-      const [motion, result, count] = found;
-      if (result === "more") sequence.current = { typed: count + 1, at: now };
-      else chatMotion(motion, host, scroll);
-    }
-
-    function widgetKey(event: KeyboardEvent, target: Element | null, control: boolean) {
-      const host = target?.closest(".pane-widget-host");
-      // Escape stays with the terminal (Neovim, shells); terminal_back leaves it.
-      const up = mode === "terminal" ? match(event, "terminal_back") : match(event, "back");
-      if (mode === "prompt" && up) {
-        stop(event);
-        // Focusing the log must not scroll it: the reader stays where they were.
-        host?.querySelector<HTMLElement>(".messages")?.focus({ preventScroll: true });
-      } else if (mode === "prompt" && match(event, "prompt_send")) {
-        const composer = target?.closest<HTMLFormElement>(".composer");
-        if (!composer) return;
-        stop(event);
-        composer.requestSubmit();
-      } else if (mode !== "prompt" && up) {
-        stop(event);
-        focusTab(panes.find((item) => item.node.id === focused)?.node.activeTab);
-      } else if (mode === "chat" && match(event, "enter") && !control) {
-        const textarea = host?.querySelector<HTMLElement>(".composer textarea");
-        if (!textarea) return;
-        stop(event);
-        textarea.focus();
-      } else if (mode === "chat" && !control) {
-        chatMotionKey(event, target);
-      }
-    }
-
-    const keydown = (event: KeyboardEvent) => {
-      // The chat search box handles its own keys, including Escape.
-      const ignored = event.defaultPrevented || event.isComposing || mode === "search";
-      if (ignored || !enabled()) return;
-      const target = event.target instanceof Element ? event.target : null;
-      if (target?.closest('[role="menu"], [role="listbox"], [role="combobox"]')) return;
-      // A modal over a pane keeps its keys, including Escape, from that pane.
-      if (target?.closest(".pane-modal, .pane-tab-rename")) return;
-      // rename_tab has no default. Bound with a modifier it works from every mode; a plain
-      // key only renames from PANES, so it can still be typed elsewhere.
-      const anywhere = /(ctrl|control|cmd|meta|alt)\+/i.test(keys.rename_tab);
-      if (match(event, "rename_tab") && (mode === "panes" || anywhere)) {
-        const pane = panes.find((item) => item.node.id === focused)?.node;
-        if (!pane?.activeTab) return;
-        stop(event);
-        rename(pane.activeTab);
-        return;
-      }
-      // Enter on a button, link or field keeps its own meaning; tabs and the log descend.
-      const control = !!target?.closest(
-        'button:not([role="tab"]), a, summary, input, select, textarea',
-      );
-      if (mode === "panes") panesKey(event, control);
-      else widgetKey(event, target, control);
+      if (!host || !scroll) return false;
+      chatMotion(motion, host, scroll);
+      return true;
     };
+  }
+  useKeyActions(actions);
+
+  useEffect(() => {
+    if (!active) return;
     /** What the palette asks of this workspace's focused pane. */
     function command(event: Event) {
       const detail = (event as CustomEvent<PaneCommand>).detail;
@@ -269,11 +223,7 @@ export function usePaneKeys(options: PaneKeys) {
           setLayout((previous) => equalize(previous));
       }
     }
-    document.addEventListener("keydown", keydown, true);
     window.addEventListener(paneCommandEvent, command);
-    return () => {
-      document.removeEventListener("keydown", keydown, true);
-      window.removeEventListener(paneCommandEvent, command);
-    };
-  }, [active, shortcuts, mode, focused, panes]);
+    return () => window.removeEventListener(paneCommandEvent, command);
+  }, [active, focused, panes]);
 }

@@ -10,7 +10,7 @@ import {
 } from "react";
 import { Paperclip, Send, Square } from "lucide-react";
 import type { DraftAttachment } from "../../hooks/useAttachments";
-import { matchesShortcut } from "../../lib/shortcuts";
+import { useKeyAction } from "../../lib/keymap";
 import { ComposerAttachment } from "./ComposerAttachment";
 
 interface ComposerProps {
@@ -19,7 +19,6 @@ interface ComposerProps {
   submit: () => void;
   disabled: boolean;
   label: string;
-  sendShortcut?: string;
   attachments: DraftAttachment[];
   attach: (files: File[]) => void;
   detach: (id: string) => void;
@@ -38,13 +37,19 @@ const hasFiles = (event: DragEvent) => event.dataTransfer.types.includes("Files"
 /** The chat box pinned under a conversation. Files attach with the paperclip button, by
  *  dropping them on the box, or by pasting images. */
 export function Composer(props: ComposerProps) {
-  const { value, change, submit, disabled, label, sendShortcut = "enter" } = props;
+  const { value, change, submit, disabled, label } = props;
   const { attachments, attach, detach, attachmentError, tools, interrupt } = props;
   const inputId = useId();
   const picker = useRef<HTMLInputElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const [dropping, setDropping] = useState(false);
   const ready = !disabled && (!!value.trim() || attachments.length > 0);
+  // `prompt_send` sends from this box's text field.
+  useKeyAction("prompt_send", ({ event, target }) => {
+    if (!input.current || target !== input.current) return false;
+    if (!event.repeat && ready) submit();
+    return true;
+  });
 
   // Fit the box to its text, up to a share of the conversation's height.
   const fit = () => {
@@ -113,12 +118,6 @@ export function Composer(props: ComposerProps) {
         value={value}
         onChange={(event) => change(event.target.value)}
         onPaste={paste}
-        onKeyDown={(event) => {
-          const send = matchesShortcut(event.nativeEvent, sendShortcut);
-          if (!send || event.nativeEvent.isComposing) return;
-          event.preventDefault();
-          if (!event.repeat && ready) submit();
-        }}
         rows={1}
       />
       {attachments.length > 0 && (

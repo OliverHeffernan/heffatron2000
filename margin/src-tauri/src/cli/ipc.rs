@@ -4,6 +4,7 @@
 use crate::{
     git,
     model::{id, Task},
+    paths,
     service::{Action, Service},
 };
 use serde::{Deserialize, Serialize};
@@ -249,7 +250,7 @@ async fn handle(
                 BrowserRequest::Open {
                     address, folder, ..
                 } => {
-                    let url = page_address(&address)?;
+                    let url = page_address(&address, Path::new(&folder))?;
                     let folder = workspace_folder(&folder)?;
                     let tab = id();
                     ui(UiRequest::ShowBrowser {
@@ -266,7 +267,7 @@ async fn handle(
                 }
                 BrowserRequest::Navigate { tab, address } => BrowserRequest::Navigate {
                     tab,
-                    address: page_address(&address)?,
+                    address: page_address(&address, &paths::home().unwrap_or_default())?,
                 },
                 other => other,
             };
@@ -302,7 +303,7 @@ async fn handle(
             folder,
             terminal,
         } => {
-            let url = page_address(&address)?;
+            let url = page_address(&address, Path::new(&folder))?;
             ui(UiRequest::ShowBrowser {
                 url: url.clone(),
                 folder: workspace_folder(&folder)?,
@@ -350,13 +351,17 @@ async fn handle(
 }
 
 /// The folder a workspace for `folder` would open: its Git project, or the folder itself.
-/// The page for what was typed: an http or https address as it is, `localhost` and IP
-/// addresses over http, a bare domain over https, nothing as the home page, and anything
-/// else as a search. Other schemes, such as file: or javascript:, are refused.
-pub fn page_address(typed: &str) -> Result<String, String> {
+/// The page for what was typed: an http or https address as it is, a local file (a
+/// file:// URL, or a path, relative ones from `base`) as its file:// address, `localhost`
+/// and IP addresses over http, a bare domain over https, nothing as the home page, and
+/// anything else as a search. Other schemes, such as javascript:, are refused.
+pub fn page_address(typed: &str, base: &Path) -> Result<String, String> {
     let text = typed.trim();
     if text.chars().any(char::is_control) {
         return Err("A web address cannot contain control characters.".into());
+    }
+    if let Some(file) = paths::local_page(text, base) {
+        return file;
     }
     if text.is_empty() {
         return Ok("https://duckduckgo.com/".into());
@@ -370,9 +375,9 @@ pub fn page_address(typed: &str) -> Result<String, String> {
     }
     // Any other scheme, such as ftp:// or file:, and the script ones without slashes.
     let scheme = lower.split(':').next().unwrap_or("");
-    if text.contains("://") || ["javascript", "file", "data", "about", "blob"].contains(&scheme) {
+    if text.contains("://") || ["javascript", "data", "about", "blob"].contains(&scheme) {
         return Err(format!(
-            "Browser tabs open http and https pages, not {scheme}: ones."
+            "Browser tabs open http and https pages and local files, not {scheme}: ones."
         ));
     }
     if !text.contains(char::is_whitespace) {

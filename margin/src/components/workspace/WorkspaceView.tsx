@@ -26,7 +26,6 @@ import {
 import type { TabMark, TabStatus } from "../../lib/tabStatus";
 import { rememberShell, shellName } from "../../lib/shellName";
 import { terminalTabs } from "../../lib/terminalTabs";
-import type { ShortcutMap } from "../../lib/shortcuts";
 import type { Task } from "../../lib/types";
 import type { Workspace } from "../../lib/workspaces";
 import { ArchivedNotice } from "../app/ArchivedNotice";
@@ -49,14 +48,13 @@ interface WorkspaceViewProps {
   restore: (taskId: string) => void;
   mode: string;
   setMode: (mode: string) => void;
-  shortcuts?: ShortcutMap;
   focusRequest?: { tabId: string; nonce: number };
 }
 
 /** One workspace's panes of terminal and chat tabs. It mounts on first view and stays
  *  mounted, so its terminals keep running while another workspace is on screen. */
 export function WorkspaceView(props: WorkspaceViewProps) {
-  const { workspace, setLayout, tasks, active, update, restore, shortcuts } = props;
+  const { workspace, setLayout, tasks, active, update, restore } = props;
   const [visited, setVisited] = useState(active);
   useEffect(() => {
     if (active) setVisited(true);
@@ -201,7 +199,6 @@ export function WorkspaceView(props: WorkspaceViewProps) {
           active={active}
           mode={props.mode}
           setMode={props.setMode}
-          shortcuts={shortcuts}
           focusRequest={props.focusRequest}
           label={label}
           status={status}
@@ -284,7 +281,6 @@ export function WorkspaceView(props: WorkspaceViewProps) {
                   task={task}
                   update={update}
                   openReference={openFile}
-                  shortcuts={shortcuts}
                   openThread={openThreadFrom(item.id)}
                 />
               </div>

@@ -32,10 +32,13 @@ import type { AppAction } from "../../lib/appActions";
 import { interruptible } from "../../lib/format";
 import { loadHarnesses } from "../../lib/harnesses";
 import { openHeff, requestHeffClear } from "../../lib/heff";
+import { isLocalFile } from "../../lib/browser";
 import { browserTab, chatTab, panesOf, terminalTab, type Pane, type SplitEdge, type WidgetTab } from "../../lib/layout";
 import { paletteApi, type UserCommand } from "../../lib/paletteApi";
 import { runPaneCommand } from "../../lib/paneCommands";
-import type { ShortcutMap, ShortcutName } from "../../lib/shortcuts";
+import { keysFor, modeNames, type Keymap } from "../../lib/shortcuts";
+import type { LuaRun } from "../../lib/paletteApi";
+import { errorText } from "../../lib/format";
 import type { Config } from "../../lib/themes";
 import type { Task } from "../../lib/types";
 import type { Workspace } from "../../lib/workspaces";
@@ -44,7 +47,7 @@ import type { PaletteItem, PaletteLevel, Placement } from "./types";
 
 /** What the palette's built-in commands can see and do, captured as it opens. */
 export interface PaletteContext {
-  shortcuts: ShortcutMap;
+  keymap: Keymap;
   config: Config | null;
   configDir: string;
   workspaces: Workspace[];
@@ -66,6 +69,8 @@ export interface PaletteContext {
   toggleSidebar: () => void;
   selectThread: (id: string) => void;
   update: (task: Task) => void;
+  /** Opens the palette at a level, such as a command's picker. */
+  openLevel: (level: PaletteLevel) => void;
   /** Applies window changes a palette command from init.lua asked for. */
   applyActions: (actions: AppAction[]) => void;
 }
@@ -104,8 +109,10 @@ function place(context: PaletteContext, tab: WidgetTab, placement: string, folde
 const parent = (path: string) => path.replace(/[\\/][^\\/]*$/, "") || "/";
 const base = (path: string) => path.split(/[\\/]/).at(-1) ?? path;
 
-/** A web address from what was typed: `example.com` becomes `https://example.com`. */
+/** A web address from what was typed: `example.com` becomes `https://example.com`. A local
+ *  HTML file, by file:// URL or path, is left for the app to open. */
 function webAddress(text: string) {
+  if (isLocalFile(text)) return text;
   const url = /^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `https://${text}`;
   const parsed = new URL(url);
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error("Only http and https pages open in a browser tab.");
@@ -132,8 +139,8 @@ function threadItems(context: PaletteContext, action: (task: Task) => void, topL
 
 /** The palette's own commands, for what the window and the app can do now. */
 export function builtinCommands(context: PaletteContext): PaletteItem[] {
-  const { shortcuts, workspace, workspaces, config } = context;
-  const keys = (name: ShortcutName) => shortcuts[name];
+  const { keymap, workspace, workspaces, config } = context;
+  const keys = (name: string) => keysFor(keymap, name);
   const task = context.tab?.widget === "chat" ? context.tasks.find((item) => item.id === context.tab?.taskId) : undefined;
   const items: PaletteItem[] = [];
   const add = (group: string, list: PaletteItem[]) => items.push(...list.map((item) => ({ group, ...item })));
@@ -147,7 +154,7 @@ export function builtinCommands(context: PaletteContext): PaletteItem[] {
       title: "New workspace…",
       description: "Choose its folder",
       icon: icon(FolderPlus),
-      shortcut: "cmd+n",
+      shortcut: keys("new_workspace"),
       open: async () => ({
         kind: "path",
         title: "New workspace",
@@ -250,7 +257,7 @@ export function builtinCommands(context: PaletteContext): PaletteItem[] {
       title: "New terminal",
       description: "Where the focused tab is",
       icon: icon(SquareTerminal),
-      shortcut: "cmd+t",
+      shortcut: keys("new_tab"),
       run: () => (workspace ? runPaneCommand({ kind: "add" }) : context.createWorkspace("~")),
     },
     {
@@ -300,7 +307,7 @@ export function builtinCommands(context: PaletteContext): PaletteItem[] {
       open: () => ({
         kind: "input",
         title: "Open URL",
-        placeholder: "example.com or https://…",
+        placeholder: "example.com, https://… or ~/page.html",
         hint: "Opens a browser tab in the focused pane.",
         submit: (text) => place(context, browserTab(webAddress(text)), "tab", workspace?.folder ?? "~"),
       }),
@@ -331,7 +338,7 @@ export function builtinCommands(context: PaletteContext): PaletteItem[] {
             id: "tab.close",
             title: "Close tab",
             icon: icon(X),
-            shortcut: "cmd+w",
+            shortcut: keys("close_tab"),
             run: () => runPaneCommand({ kind: "close" }),
           },
           {
@@ -631,7 +638,28 @@ export function builtinCommands(context: PaletteContext): PaletteItem[] {
       title: "Keyboard shortcuts",
       icon: icon(Keyboard),
       keywords: "keys keymap bindings help",
-      open: () => ({ kind: "list", title: "Keyboard shortcuts", placeholder: "Action or key", items: shortcutItems(shortcuts) }),
+      open: () => ({ kind: "list", title: "Keyboard shortcuts", placeholder: "Action or key", items: shortcutItems(keymap) }),
+    },
+    {
+      id: "view.command-ids",
+      title: "Command IDs for key bindings…",
+      description: "Choose one to copy heffatron.app.command(\"…\")",
+      icon: icon(Keyboard),
+      keywords: "keymap lua heffatron.app.command",
+      open: () => ({
+        kind: "list",
+        title: "Command IDs",
+        placeholder: "Command",
+        // The commands available now; some, such as next tab, need more than one tab.
+        items: items.map((item) => ({
+          id: item.id,
+          title: item.title,
+          description: item.id,
+          keywords: item.id,
+          icon: icon(Command),
+          run: () => copy(`heffatron.app.command("${item.id}")`, "the call"),
+        })),
+      }),
     },
   ]);
   add("Folder", [
@@ -673,39 +701,47 @@ export async function userCommands(context: PaletteContext, parentId: number | n
           }),
         }
       : {
-          run: async () => context.applyActions(await paletteApi.run(command.id, layout, context.workspace?.folder)),
+          run: async () => applyLuaRun(context, await paletteApi.run(command.id, layout, context.workspace?.folder)),
         }),
   }));
 }
 
-const shortcutLabels: Partial<Record<ShortcutName, string>> = {
-  command_palette: "Command palette (all modes)",
-  heff: "Open or close Heff (all modes)",
-  rename_tab: "Rename the open tab (all modes with a modifier, else PANES)",
-  next_workspace: "Next workspace (WORKSPACES)",
-  previous_workspace: "Previous workspace (WORKSPACES)",
-  enter: "Go down a level",
-  back: "Go up a level",
-  terminal_back: "Leave the terminal",
-  prompt_send: "Send the prompt (PROMPT)",
-  new_workspace: "New workspace (all modes)",
-  new_tab: "New terminal tab (all modes)",
-  close_tab: "Close tab (all modes)",
-  list_down: "Move down a list (palette)",
-  list_up: "Move up a list (palette)",
-  open_split_right: "Open a path in a split to the right (palette)",
-  open_split_down: "Open a path in a split below (palette)",
-  open_new_workspace: "Open a path in a new workspace (palette)",
-  copy_message: "Copy a message (message menu)",
-};
-
-function shortcutItems(shortcuts: ShortcutMap): PaletteItem[] {
-  const mode = (name: string) =>
-    name.startsWith("chat_") ? "CHAT" : /^(pane|move_pane|split|previous_tab|next_tab)/.test(name) ? "PANES" : "";
-  return (Object.entries(shortcuts) as [ShortcutName, string][]).map(([name, key]) => {
-    const words = name.replace(/_/g, " ");
-    const label = shortcutLabels[name] ?? `${words[0].toUpperCase()}${words.slice(1)}${mode(name) ? ` (${mode(name)})` : ""}`;
-    return { id: name, title: label, description: `heffatron.keymap.set("${name}", …)`, keywords: name, icon: icon(Keyboard), shortcut: key };
-  });
+/** Applies what a Lua function asked for in order: its app actions, with the built-in
+ *  palette commands it ran with heffatron.app.command between them. */
+export async function applyLuaRun(context: PaletteContext, run: LuaRun) {
+  let done = 0;
+  for (const step of run.commands) {
+    if (step.after > done) context.applyActions(run.actions.slice(done, step.after));
+    done = step.after;
+    await runCommand(context, step.id);
+  }
+  if (run.actions.length > done) context.applyActions(run.actions.slice(done));
 }
 
+/** Runs a built-in palette command by its ID, or opens its picker in the palette. */
+async function runCommand(context: PaletteContext, id: string) {
+  const item = builtinCommands(context).find((command) => command.id === id);
+  try {
+    if (!item) throw new Error(`There is no palette command "${id}" here now.`);
+    if (item.run) await item.run();
+    else if (item.open) context.openLevel(await item.open());
+  } catch (failure) {
+    toast(errorText(failure), "error");
+  }
+}
+
+/** Every key binding, by mode, with what it runs. */
+function shortcutItems(keymap: Keymap): PaletteItem[] {
+  return keymap.map((binding) => {
+    const what = binding.action ?? "Lua function";
+    const title = binding.desc ?? `${what[0].toUpperCase()}${what.slice(1).replace(/_/g, " ")}`;
+    return {
+      id: `${binding.mode}:${binding.keys.join("")}`,
+      title,
+      description: `${modeNames[binding.mode]} · ${binding.action ?? "function"}`,
+      keywords: `${what} ${modeNames[binding.mode]}`,
+      icon: icon(Keyboard),
+      shortcut: binding.keys,
+    };
+  });
+}

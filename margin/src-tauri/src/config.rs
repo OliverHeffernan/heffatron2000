@@ -94,7 +94,6 @@ pub const ACTIONS: &[&str] = &[
     "chat_next_match",
     "chat_previous_match",
     "prompt_send",
-    "terminal_back",
     "command_palette",
     "heff",
     "new_workspace",
@@ -109,6 +108,48 @@ pub const ACTIONS: &[&str] = &[
 ];
 /// Corners notifications can stack in, such as Heff's approval requests.
 pub const CORNERS: &[&str] = &["bottom-right", "bottom-left", "top-right", "top-left"];
+/// The navigation modes a binding can apply in, by the letter `heffatron.keymap.set`
+/// takes. PROMPT is `i`, as in Vim's insert mode, since `p` is PANES.
+pub const MODES: &[(&str, &str)] = &[
+    ("w", "WORKSPACES"),
+    ("p", "PANES"),
+    ("c", "CHAT"),
+    ("t", "TERMINAL"),
+    ("i", "PROMPT"),
+    ("b", "BROWSER"),
+    ("s", "SEARCH"),
+    ("l", "LIST"),
+];
+
+/// One key binding: in one mode, a chord of keys in canonical Vim notation (such as
+/// `["<C-s>", "h"]`) that runs a built-in action or a Lua function.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Binding {
+    pub mode: String,
+    pub keys: Vec<String>,
+    /// A built-in action's name; None when the binding runs a Lua function.
+    pub action: Option<String>,
+    /// The Lua function to run with [`Session::run_binding`].
+    pub function: Option<u64>,
+    pub desc: Option<String>,
+}
+
+/// What a Lua function asked of the window, in order: app actions, and built-in palette
+/// commands from `heffatron.app.command`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Recorded {
+    pub actions: Vec<AppAction>,
+    /// Each command with how many of `actions` came before it.
+    pub commands: Vec<PaletteStep>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaletteStep {
+    pub after: usize,
+    pub id: String,
+}
 
 /// What init.lua set. Anything unset keeps the app's default for `scheme`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -126,7 +167,12 @@ pub struct Config {
     pub font_scale: f64,
     pub colors: BTreeMap<String, String>,
     pub terminal: BTreeMap<String, String>,
-    pub keymap: BTreeMap<String, String>,
+    /// The built-in bindings with init.lua's changes, by mode, then keys.
+    pub keymap: Vec<Binding>,
+    /// False removes PANES mode: going down from a workspace or up from a widget skips it.
+    pub panes_mode: bool,
+    /// Milliseconds to wait for the next key of a chord; None waits until it comes.
+    pub chord_timeout: Option<u64>,
     /// Heff's own agent and model; unset values fall back to `agent` and `model`.
     pub heff: HeffConfig,
     /// The screen corner notifications stack in.
@@ -170,15 +216,32 @@ const TEMPLATES: [(&str, &str); 5] = [
     ),
 ];
 
-/// The starter keymap: Cmd shortcuts on macOS, Ctrl everywhere else.
-#[cfg(target_os = "macos")]
-pub const KEYMAP: &str = include_str!("../config-templates/keymaps/mac.lua");
-#[cfg(not(target_os = "macos"))]
-pub const KEYMAP: &str = include_str!("../config-templates/keymaps/windows.lua");
+/// The starter keymap.lua: how to change the bindings, with examples.
+pub const KEYMAP: &str = include_str!("../config-templates/keymaps/keymap.lua");
+/// The built-in bindings, run before init.lua with the platform's command modifier.
+const DEFAULT_KEYMAP: &str = include_str!("../config-templates/keymaps/defaults.lua");
+/// The command modifier in Vim notation: Cmd on macOS, Ctrl everywhere else.
+pub const MODIFIER: &str = if cfg!(target_os = "macos") { "D" } else { "C" };
 
-/// Earlier versions of built-in themes, replaced by the current template only while
-/// the user's copy is still exactly what an older version wrote.
-const PREVIOUS_THEMES: [(&str, &str); 2] = [
+/// Earlier versions of built-in files, replaced by the current template only while the
+/// user's copy is still exactly what an older version wrote.
+const PREVIOUS_THEMES: [(&str, &str); 6] = [
+    (
+        "keymap.lua",
+        include_str!("../config-templates/keymaps/previous/mac.lua"),
+    ),
+    (
+        "keymap.lua",
+        include_str!("../config-templates/keymaps/previous/windows.lua"),
+    ),
+    (
+        "keymap.lua",
+        include_str!("../config-templates/keymaps/previous/mac-before-rename.lua"),
+    ),
+    (
+        "keymap.lua",
+        include_str!("../config-templates/keymaps/previous/windows-before-rename.lua"),
+    ),
     (
         "themes/dark.lua",
         include_str!("../config-templates/themes/previous/dark.lua"),
@@ -237,8 +300,8 @@ pub fn read(dir: &Path) -> Loaded {
 }
 
 const PRELUDE: &str = r##"
-local load_file, colors_keys, terminal_keys, actions, valid_key, dir, agents, app_call, app_names = ...
-local state = { scheme = "dark", sidebar = "left", font_scale = 1.1, colors = {}, terminal = {}, keymap = {}, executables = {}, palette = {}, heff = {}, notifications = "bottom-right", auto_approve = false, diff = "inline", chat_full_width = false }
+local load_file, colors_keys, terminal_keys, actions, parse_keys, dir, agents, app_call, app_names, modes = ...
+local state = { scheme = "dark", sidebar = "left", font_scale = 1.1, colors = {}, terminal = {}, keymap = {}, keymap_functions = {}, executables = {}, palette = {}, heff = {}, notifications = "bottom-right", auto_approve = false, diff = "inline", chat_full_width = false, panes_mode = true }
 local heff_fields = {
   agent = function(v) return v == nil or agents[v], "an agent ID or nil" end,
   model = function(v) return v == nil or (type(v) == "string" and v ~= ""), "a model name or nil" end,
@@ -358,16 +421,95 @@ local scalars = {
   auto_approve = function(v) return type(v) == "boolean", "true or false" end,
   diff = function(v) return v == "inline" or v == "side-by-side", '"inline" or "side-by-side"' end,
   chat_full_width = function(v) return type(v) == "boolean", "true or false" end,
+  panes_mode = function(v) return type(v) == "boolean", "true or false" end,
+  chord_timeout = function(v)
+    return v == nil or (math.type(v) == "integer" and v >= 1 and v <= 60000), "a number of milliseconds from 1 to 60000, or nil to wait for ever"
+  end,
 }
--- Names from before workspaces replaced threads.
-local renamed = { next_thread = "next_workspace", previous_thread = "previous_workspace" }
-function api.keymap.set(action, key)
-  action = renamed[action] or action
-  if not actions[action] then error(("unknown keymap action %q"):format(tostring(action)), 2) end
-  if type(key) ~= "string" or not valid_key(key) then
-    error(("invalid key %q for %s"):format(tostring(key), action), 2)
+
+-- Key bindings: in each mode, a tree of chords. Only whole chords run something, so no
+-- chord may be the start of another in the same mode.
+local mode_letters, mode_names = {}, {}
+for i, pair in ipairs(modes) do
+  mode_letters[i] = pair[1]
+  mode_names[pair[1]] = pair[2]
+  state.keymap[pair[1]] = {}
+end
+local mode_help = 'a mode letter (w p c t i b s l), a list of them, or "" for every mode'
+local function resolve_modes(mode, level)
+  if mode == nil or mode == "" then return mode_letters end
+  local list = {}
+  if type(mode) == "string" then
+    for letter in mode:gmatch(".") do list[#list + 1] = letter end
+  elseif type(mode) == "table" then
+    for _, letter in ipairs(mode) do list[#list + 1] = letter end
+    if #list == 0 then return mode_letters end
+  else
+    error(("the mode must be %s"):format(mode_help), level + 1)
   end
-  state.keymap[action] = key:lower()
+  for _, letter in ipairs(list) do
+    if not mode_names[letter] then
+      error(("unknown mode %q: use %s"):format(tostring(letter), mode_help), level + 1)
+    end
+  end
+  return list
+end
+local function keys_of(lhs, level)
+  if type(lhs) ~= "string" then error("the keys must be a string such as \"<C-s>h\"", level + 1) end
+  local keys, problem = parse_keys(lhs)
+  if not keys then error(("invalid keys %q: %s"):format(lhs, problem), level + 1) end
+  return keys, table.concat(keys)
+end
+local function starts(long, short)
+  for i = 1, #short do
+    if long[i] ~= short[i] then return false end
+  end
+  return true
+end
+local opt_fields = { desc = true }
+function api.keymap.set(mode, lhs, rhs, opts)
+  if type(mode) == "string" and actions[mode] and type(lhs) == "string" and rhs == nil then
+    error(("heffatron.keymap.set takes a mode, the keys and the action, such as heffatron.keymap.set(\"p\", \"h\", \"pane_left\"); for %s use heffatron.keymap.set(mode, keys, %q)"):format(mode, mode), 2)
+  end
+  local list = resolve_modes(mode, 2)
+  local keys, lhs_key = keys_of(lhs, 2)
+  if type(rhs) == "string" then
+    if not actions[rhs] then error(("unknown keymap action %q"):format(rhs), 2) end
+  elseif type(rhs) ~= "function" then
+    error(("%s needs an action name or a function to run"):format(lhs), 2)
+  end
+  if opts ~= nil and type(opts) ~= "table" then error("the options must be a table such as { desc = \"...\" }", 2) end
+  for key in pairs(opts or {}) do
+    if not opt_fields[key] then error(("unknown keymap option %q: use desc"):format(tostring(key)), 2) end
+  end
+  local desc = opts and opts.desc
+  if desc ~= nil and type(desc) ~= "string" then error("desc must be a string", 2) end
+  for _, letter in ipairs(list) do
+    for other, binding in pairs(state.keymap[letter]) do
+      if other ~= lhs_key and (starts(binding.keys, keys) or starts(keys, binding.keys)) then
+        local short, long = other, lhs_key
+        if #binding.keys > #keys then short, long = lhs_key, other end
+        error(("%s in %s mode: %q is the start of %q, and only whole chords can run something; remove %q first with heffatron.keymap.del(%q, %q)"):format(
+          lhs, mode_names[letter], short, long, other, letter, other), 2)
+      end
+    end
+  end
+  local entry = { keys = keys, action = type(rhs) == "string" and rhs or nil, desc = desc }
+  if type(rhs) == "function" then
+    state.keymap_functions[#state.keymap_functions + 1] = rhs
+    entry["function"] = #state.keymap_functions
+  end
+  for _, letter in ipairs(list) do state.keymap[letter][lhs_key] = entry end
+end
+function api.keymap.del(mode, lhs)
+  local list = resolve_modes(mode, 2)
+  local _, lhs_key = keys_of(lhs, 2)
+  local found = false
+  for _, letter in ipairs(list) do
+    if state.keymap[letter][lhs_key] then found = true end
+    state.keymap[letter][lhs_key] = nil
+  end
+  if not found then error(("no binding for %q to delete"):format(lhs), 2) end
 end
 
 heffatron = setmetatable({}, {
@@ -468,7 +610,7 @@ const APP_CALLS: usize = 100;
 #[derive(Default)]
 struct Window {
     /// None outside a command, where changes to the window are refused.
-    actions: Option<Vec<AppAction>>,
+    actions: Option<Recorded>,
     /// The window's layout, as `heffatron.app.state()` returns it.
     layout: Option<Value>,
 }
@@ -560,12 +702,25 @@ impl Session {
     /// Runs a listed command's function and returns the window changes it asked for with
     /// `heffatron.app`, in order. An error in the function returns its message, with its
     /// file and line, and no changes.
-    pub fn run(&self, id: u64, layout: Option<Value>) -> Result<Vec<AppAction>, String> {
+    pub fn run(&self, id: u64, layout: Option<Value>) -> Result<Recorded, String> {
         let spec = self.spec(id)?;
         let run = match spec.get::<LuaValue>("run").map_err(message)? {
             LuaValue::Function(run) => run,
             _ => return Err("That palette command has sub-commands and nothing to run.".into()),
         };
+        self.record(layout, run)
+    }
+
+    /// Runs the function a key binding names ([`Binding::function`]), like [`Self::run`].
+    pub fn run_binding(&self, function: u64, layout: Option<Value>) -> Result<Recorded, String> {
+        let functions: Table = self.state.get("keymap_functions").map_err(message)?;
+        match functions.get::<LuaValue>(function).map_err(message)? {
+            LuaValue::Function(run) => self.record(layout, run),
+            _ => Err("That key binding is gone; the config may have been reloaded.".into()),
+        }
+    }
+
+    fn record(&self, layout: Option<Value>, run: Function) -> Result<Recorded, String> {
         self.call(layout, true, || run.call::<()>(()))?;
         Ok(self
             .window
@@ -593,7 +748,7 @@ impl Session {
         body: impl FnOnce() -> mlua::Result<T>,
     ) -> Result<T, String> {
         *self.window.lock().unwrap() = Window {
-            actions: record.then(Vec::new),
+            actions: record.then(Recorded::default),
             layout,
         };
         self.steps.store(0, Ordering::Relaxed);
@@ -657,7 +812,18 @@ fn run(
         }
         Ok(table)
     };
-    let valid_key = lua.create_function(|_, key: String| Ok(valid_key(&key)))?;
+    let parse_keys = lua.create_function(|lua, keys: String| {
+        Ok(match parse_keys(&keys) {
+            Ok(keys) => (LuaValue::Table(lua.create_sequence_from(keys)?), None),
+            Err(problem) => (LuaValue::Nil, Some(problem)),
+        })
+    })?;
+    let modes = lua.create_sequence_from(
+        MODES
+            .iter()
+            .map(|(letter, name)| lua.create_sequence_from([*letter, *name]))
+            .collect::<mlua::Result<Vec<_>>>()?,
+    )?;
     let shared = window.clone();
     let app_call = lua.create_function(move |lua, (name, args): (String, LuaValue)| {
         let mut window = shared.lock().unwrap();
@@ -668,7 +834,7 @@ fn run(
         })
     })?;
     let mut names: Vec<&str> = APP_FUNCTIONS.to_vec();
-    names.push("state");
+    names.extend(["state", "command"]);
     let (state, check): (Table, Function) = lua
         .load(PRELUDE)
         .set_name("=heffatron")
@@ -678,7 +844,7 @@ fn run(
             set(COLORS)?,
             set(TERMINAL)?,
             set(ACTIONS)?,
-            valid_key,
+            parse_keys,
             root.to_string_lossy().to_string(),
             set(&crate::harness::all()
                 .map(|h| h.info().id)
@@ -687,7 +853,12 @@ fn run(
                 .collect::<Vec<_>>())?,
             app_call,
             set(&names)?,
+            modes,
         ))?;
+    lua.load(DEFAULT_KEYMAP)
+        .set_name("=default keymap")
+        .into_function()?
+        .call::<()>(MODIFIER)?;
     load_file.call::<Function>("init.lua")?.call::<()>(())?;
     let map = |name: &str| -> mlua::Result<BTreeMap<String, String>> {
         state
@@ -695,6 +866,23 @@ fn run(
             .pairs::<String, String>()
             .collect()
     };
+    let mut keymap = Vec::new();
+    let modes: Table = state.get("keymap")?;
+    for (letter, _) in MODES {
+        let bindings: BTreeMap<String, Table> = modes
+            .get::<Table>(*letter)?
+            .pairs::<String, Table>()
+            .collect::<mlua::Result<_>>()?;
+        for binding in bindings.into_values() {
+            keymap.push(Binding {
+                mode: letter.to_string(),
+                keys: binding.get("keys")?,
+                action: binding.get("action")?,
+                function: binding.get("function")?,
+                desc: binding.get("desc")?,
+            });
+        }
+    }
     let config = Config {
         scheme: state.get("scheme")?,
         agent: state.get("agent")?,
@@ -704,7 +892,9 @@ fn run(
         font_scale: state.get("font_scale")?,
         colors: map("colors")?,
         terminal: map("terminal")?,
-        keymap: map("keymap")?,
+        keymap,
+        panes_mode: state.get("panes_mode")?,
+        chord_timeout: state.get("chord_timeout")?,
         heff: {
             let heff: Table = state.get("heff")?;
             HeffConfig {
@@ -747,10 +937,31 @@ fn app_call(
         let layout = window.layout.as_ref().ok_or(outside)?;
         return json_to_lua(lua, layout).map_err(|e| e.to_string());
     }
-    let actions = window.actions.as_mut().ok_or(outside)?;
-    if actions.len() >= APP_CALLS {
+    let recorded = window.actions.as_mut().ok_or(outside)?;
+    if recorded.actions.len() + recorded.commands.len() >= APP_CALLS {
         return Err(format!("a command can make at most {APP_CALLS} changes"));
     }
+    if name == "command" {
+        // A built-in palette command, by the ID the "Keyboard shortcuts" list and
+        // CONFIG.md give; the window checks that it exists when it runs it.
+        let id = match &args {
+            LuaValue::String(id) => id.to_str().map_err(|e| e.to_string())?.to_string(),
+            _ => return Err("takes a palette command ID, such as \"tab.file\"".into()),
+        };
+        if id.is_empty()
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c))
+        {
+            return Err(format!(
+                "{id:?} is not a palette command ID, such as \"tab.file\""
+            ));
+        }
+        let after = recorded.actions.len();
+        recorded.commands.push(PaletteStep { after, id });
+        return Ok(LuaValue::Nil);
+    }
+    let actions = &mut recorded.actions;
     let mut fields = match args {
         LuaValue::Nil => serde_json::Map::new(),
         LuaValue::Table(_) => match lua_to_json(&args, 0)? {
@@ -840,30 +1051,208 @@ fn json_to_lua(lua: &Lua, value: &Value) -> mlua::Result<LuaValue> {
     })
 }
 
-/// A key such as "ctrl+shift+l": modifiers joined with +, then one key.
-/// One key, or a sequence of keys separated by spaces such as "g g".
-fn valid_key(key: &str) -> bool {
-    let key = key.to_lowercase();
-    let steps: Vec<&str> = key.split_whitespace().collect();
-    !steps.is_empty() && steps.iter().all(|step| valid_step(step))
+/// Named keys in Vim notation, as `<Name>`, with the aliases each also accepts.
+const NAMED_KEYS: &[(&str, &[&str])] = &[
+    ("CR", &["cr", "enter", "return"]),
+    ("Esc", &["esc", "escape"]),
+    ("Tab", &["tab"]),
+    ("Space", &["space"]),
+    ("BS", &["bs", "backspace"]),
+    ("Del", &["del", "delete"]),
+    ("Up", &["up"]),
+    ("Down", &["down"]),
+    ("Left", &["left"]),
+    ("Right", &["right"]),
+    ("Home", &["home"]),
+    ("End", &["end"]),
+    ("PageUp", &["pageup"]),
+    ("PageDown", &["pagedown"]),
+    ("F1", &["f1"]),
+    ("F2", &["f2"]),
+    ("F3", &["f3"]),
+    ("F4", &["f4"]),
+    ("F5", &["f5"]),
+    ("F6", &["f6"]),
+    ("F7", &["f7"]),
+    ("F8", &["f8"]),
+    ("F9", &["f9"]),
+    ("F10", &["f10"]),
+    ("F11", &["f11"]),
+    ("F12", &["f12"]),
+];
+
+/// A key press's name as [`parse_keys`] names keys in bindings, for presses the window's
+/// own key listener never sees. `named` is a named key such as `"Esc"` or `"F5"`; otherwise
+/// `text` is the character the key types with Shift but no other modifier. Modifiers are
+/// Ctrl, Alt, Cmd and Shift. None for a key no binding can name.
+pub fn key_name(named: Option<&str>, text: &str, modifiers: [bool; 4]) -> Option<String> {
+    let [ctrl, alt, cmd, shift] = modifiers;
+    let mut prefix = String::new();
+    for (on, letter) in [(ctrl, "C-"), (alt, "A-"), (cmd, "D-"), (shift, "S-")] {
+        if on {
+            prefix.push_str(letter);
+        }
+    }
+    let mut chars = text.chars();
+    let notation = match (named, chars.next(), chars.next()) {
+        (Some(name), _, _) => format!("<{prefix}{name}>"),
+        (None, Some(c), None) if c.is_control() => return None,
+        (None, Some('<'), None) => format!("<{prefix}lt>"),
+        (None, Some('>'), None) if ctrl || alt || cmd => format!("<{prefix}gt>"),
+        // Shift is already in the character's case.
+        (None, Some(c), None) if !(ctrl || alt || cmd) => c.to_string(),
+        (None, Some(c), None) => format!("<{prefix}{c}>"),
+        _ => return None,
+    };
+    parse_keys(&notation).ok()?.pop()
 }
 
-fn valid_step(step: &str) -> bool {
-    let mut parts: Vec<&str> = step.split('+').collect();
-    let Some(last) = parts.pop() else {
-        return false;
+/// Whether a browser tab's page gives the key `name` up to the keymap: it starts a BROWSER
+/// binding and is a shortcut rather than typing, so it has Ctrl, Alt or Cmd, or is Escape
+/// or a function key. The rest of the chord is typed in the window, as focus leaves the page.
+pub fn page_shortcut(keymap: &[Binding], name: &str) -> bool {
+    let inner = name.strip_prefix('<').and_then(|n| n.strip_suffix('>'));
+    let shortcut = inner.is_some_and(|inner| {
+        let key = inner.rsplit('-').next().unwrap_or(inner);
+        let modifiers = &inner[..inner.len() - key.len()];
+        modifiers.contains(['C', 'A', 'D'])
+            || key == "Esc"
+            || (key.len() > 1 && key.starts_with('F') && key[1..].parse::<u8>().is_ok())
+    });
+    shortcut
+        && keymap
+            .iter()
+            .any(|binding| binding.mode == "b" && binding.keys.first().is_some_and(|k| k == name))
+}
+
+/// Splits keys in Vim notation, such as `"<C-s>h"` or `" ff"`, into one canonical name
+/// per key, the form the window matches key presses against:
+///
+/// - A character is that key; an upper-case letter is Shift and the letter, so `"G"`
+///   and `"<S-g>"` are both `"G"`. A space is `"<Space>"` and `<` is `"<lt>"`.
+/// - `<…>` is a named key, such as `<CR>` or `<Esc>`, or a key with modifiers: `C-`
+///   Ctrl, `A-` or `M-` Alt, `D-` Cmd and `S-` Shift, in any order and either case.
+///   Letters after a modifier ignore their case, as in Vim (`<C-S>` is Ctrl+S; Ctrl+Shift+S
+///   is `<C-S-s>`), and Shift is dropped from other characters, which already say
+///   whether Shift typed them.
+/// - Canonical names put the modifiers in the order C, A, D, S: `"<C-A-x>"`.
+pub fn parse_keys(text: &str) -> Result<Vec<String>, String> {
+    let mut keys = Vec::new();
+    let mut rest = text;
+    while let Some(first) = rest.chars().next() {
+        let bracket = (first == '<')
+            .then(|| rest.find('>'))
+            .flatten()
+            .filter(|end| *end > 1);
+        let key = match bracket {
+            Some(end) => {
+                let key = bracketed(&rest[1..end])?;
+                rest = &rest[end + 1..];
+                key
+            }
+            None => {
+                rest = &rest[first.len_utf8()..];
+                if first.is_control() {
+                    return Err("control characters are not keys; write them as <C-x>".into());
+                }
+                canonical(&mut [false; 4], first.to_string())
+            }
+        };
+        keys.push(key);
+    }
+    if keys.is_empty() {
+        return Err("no keys".into());
+    }
+    Ok(keys)
+}
+
+/// The key a `<…>` names.
+fn bracketed(inner: &str) -> Result<String, String> {
+    let mut modifiers = [false; 4];
+    let mut rest = inner;
+    // A modifier is one letter and a dash, as long as a key follows it.
+    while rest.len() > 2 && rest.as_bytes()[1] == b'-' {
+        let index = match rest.as_bytes()[0].to_ascii_lowercase() {
+            b'c' => 0,
+            b'a' | b'm' => 1,
+            b'd' => 2,
+            b's' => 3,
+            _ => {
+                return Err(format!(
+                    "unknown modifier in <{inner}>: use C-, A-, M-, D- or S-"
+                ))
+            }
+        };
+        modifiers[index] = true;
+        rest = &rest[2..];
+    }
+    let lower = rest.to_ascii_lowercase();
+    let name = match lower.as_str() {
+        "lt" => "<".to_string(),
+        "gt" => ">".to_string(),
+        "bar" => "|".to_string(),
+        "bslash" => "\\".to_string(),
+        _ if rest.chars().count() == 1 && modifiers.iter().any(|m| *m) => {
+            // Vim ignores a letter's case after a modifier: <C-S> is Ctrl+S.
+            rest.to_lowercase()
+        }
+        _ => match NAMED_KEYS
+            .iter()
+            .find(|(_, names)| names.contains(&lower.as_str()))
+        {
+            Some((name, _)) => format!("<{name}>"),
+            None => return Err(format!("unknown key <{inner}>")),
+        },
     };
-    let named = [
-        "space", "enter", "escape", "esc", "tab", "up", "down", "left", "right",
-    ];
-    parts
-        .iter()
-        .all(|m| ["ctrl", "control", "shift", "alt", "meta", "cmd"].contains(m))
-        && (named.contains(&last)
-            || (last.chars().count() == 1
-                && last
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c.is_ascii_punctuation())))
+    Ok(canonical(&mut modifiers, name))
+}
+
+/// The canonical name for a key with `modifiers` (Ctrl, Alt, Cmd, Shift): a character, or
+/// a named key in angle brackets such as `"<CR>"`.
+fn canonical(modifiers: &mut [bool; 4], key: String) -> String {
+    let mut chars = key.chars();
+    let single = match (chars.next(), chars.next()) {
+        (Some(c), None) => Some(c),
+        _ => None,
+    };
+    let mut name = match single {
+        Some(c) if c.is_ascii_uppercase() => {
+            modifiers[3] = true;
+            c.to_ascii_lowercase().to_string()
+        }
+        Some(c) if c.is_ascii_lowercase() => key,
+        Some(' ') => "Space".into(),
+        Some('<') => {
+            modifiers[3] = false;
+            "lt".into()
+        }
+        Some('>') if modifiers.iter().any(|m| *m) => {
+            modifiers[3] = false;
+            "gt".into()
+        }
+        Some(_) => {
+            // A symbol or digit already says whether Shift typed it.
+            modifiers[3] = false;
+            key
+        }
+        None => key.trim_matches(|c| c == '<' || c == '>').to_string(),
+    };
+    let letter = single.is_some_and(|c| c.is_ascii_alphabetic());
+    let [ctrl, alt, cmd, shift] = *modifiers;
+    if letter && shift && !(ctrl || alt || cmd) {
+        return name.to_ascii_uppercase();
+    }
+    if name.chars().count() == 1 && !(ctrl || alt || cmd || shift) {
+        return name;
+    }
+    let mut prefix = String::new();
+    for (on, letter) in [(ctrl, "C-"), (alt, "A-"), (cmd, "D-"), (shift, "S-")] {
+        if on {
+            prefix.push_str(letter);
+        }
+    }
+    name.insert_str(0, &prefix);
+    format!("<{name}>")
 }
 
 /// The Lua error with its file and line, without Rust wrappers or the traceback.

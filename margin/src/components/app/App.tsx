@@ -4,7 +4,6 @@ import { FolderPlus, LoaderCircle, Minus, PanelLeft } from "lucide-react";
 import { useAppState } from "../../hooks/useAppState";
 import { useEntering } from "../../hooks/useEntering";
 import { useCliRequests } from "../../hooks/useCliRequests";
-import { useNewWorkspaceShortcut } from "../../hooks/useNewWorkspaceShortcut";
 import { useWorkspaceNavigation } from "../../hooks/useWorkspaceNavigation";
 import { useWorkspaces } from "../../hooks/useWorkspaces";
 import { AllTasks, SelectThread } from "../../lib/allTasks";
@@ -29,7 +28,7 @@ import {
   replaceTab,
   selectTab,
 } from "../../lib/layout";
-import { matchesShortcut } from "../../lib/shortcuts";
+import { useKeyAction, useKeymap } from "../../lib/keymap";
 import { terminalTabs } from "../../lib/terminalTabs";
 import type { CliRequest } from "../../lib/types";
 import { sidebarOrder, workspaceFor } from "../../lib/workspaces";
@@ -43,7 +42,8 @@ import { WorkspaceList } from "../sidebar/WorkspaceList";
 import { openSubThreadEvent } from "../workspace/ChatWidget";
 import { WorkspaceView } from "../workspace/WorkspaceView";
 import { CommandPalette } from "../palette/CommandPalette";
-import { builtinCommands, userCommands, type PaletteContext } from "../palette/commands";
+import { applyLuaRun, builtinCommands, userCommands, type PaletteContext } from "../palette/commands";
+import { paletteApi } from "../../lib/paletteApi";
 import type { PaletteLevel } from "../palette/types";
 import { toast } from "./Toasts";
 import { ConfigError } from "./ConfigError";
@@ -93,9 +93,11 @@ interface FocusRequest {
   nonce: number;
 }
 
+const dialogOpen = () => !!document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]');
+
 export function App() {
   const { state, setState, update, loaded, error, setError, reconnect } = useAppState();
-  const { shortcuts, error: configError, config, dir: configDir } = useConfig();
+  const { keymap, error: configError, config, dir: configDir } = useConfig();
   const spaces = useWorkspaces();
   const { workspaces, active } = spaces;
   const workspace = workspaces.find((item) => item.id === active);
@@ -114,15 +116,32 @@ export function App() {
   const sidebarRight = config?.sidebar === "right";
 
   useWorkspaceNavigation({
-    shortcuts,
     enabled: loaded,
-    mode: navMode,
+    panesMode: config?.panesMode ?? true,
     // In the sidebar's order, so next and previous go down and up the list.
     ids: sidebarOrder(workspaces, state.tasks).map((item) => item.id),
     selected: active,
     select: spaces.select,
   });
-  useNewWorkspaceShortcut(loaded, shortcuts.new_workspace, () => void newWorkspace());
+  useKeyAction("new_workspace", ({ event }) => {
+    if (!loaded || dialogOpen()) return false;
+    if (!event.repeat) void newWorkspace();
+    return true;
+  });
+  // Every key press goes through the keymap; chords in progress show in the status bar.
+  useKeymap({
+    keymap,
+    timeout: config?.chordTimeout ?? null,
+    fallbackMode: () => navMode,
+    runFunction: (binding) => {
+      if (binding.function === null) return;
+      const context = paletteContext();
+      void paletteApi
+        .runBinding(binding.function, context.layout(), workspace?.folder)
+        .then((run) => applyLuaRun(context, run))
+        .catch((failure) => toast(errorText(failure), "error"));
+    },
+  });
   useCliRequests(loaded, handleCliRequest);
 
   // Agents change the window with app actions at the end of their turns, and see it
@@ -318,19 +337,18 @@ export function App() {
     });
     setPaletteOpen(true);
   };
-  useEffect(() => {
-    if (!loaded) return;
-    const keydown = (event: KeyboardEvent) => {
-      if (event.isComposing || !matchesShortcut(event, shortcuts.command_palette)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (event.repeat) return;
-      if (paletteOpenRef.current) setPaletteOpen(false);
-      else openPalette.current();
-    };
-    window.addEventListener("keydown", keydown, true);
-    return () => window.removeEventListener("keydown", keydown, true);
-  }, [loaded, shortcuts]);
+  useKeyAction("command_palette", ({ event }) => {
+    if (!loaded) return false;
+    if (event.repeat) return true;
+    if (paletteOpenRef.current) setPaletteOpen(false);
+    else openPalette.current();
+    return true;
+  });
+  /** Opens the palette at one level, such as a command's picker, for heffatron.app.command. */
+  const openPaletteAt = (level: PaletteLevel) => {
+    paletteRoot.current = () => level;
+    setPaletteOpen(true);
+  };
   const paletteOpenRef = useRef(paletteOpen);
   paletteOpenRef.current = paletteOpen;
 
@@ -344,7 +362,7 @@ export function App() {
     const pane = all.find((item) => item.id === paneId) ?? all[0];
     const tab = pane?.tabs.find((item) => item.id === pane.activeTab);
     return {
-      shortcuts,
+      keymap,
       config,
       configDir,
       workspaces: sidebarOrder(workspaces, state.tasks),
@@ -384,6 +402,7 @@ export function App() {
       toggleSidebar,
       selectThread,
       update,
+      openLevel: openPaletteAt,
       applyActions(actions) {
         const applied = applyNow({ id: crypto.randomUUID(), taskId: "", actions }, true);
         for (const result of applied.results) if (!result.ok) toast(result.summary, "error");
@@ -638,7 +657,6 @@ export function App() {
                     restore={(taskId) => void restore(taskId)}
                     mode={navMode}
                     setMode={setNavMode}
-                    shortcuts={shortcuts}
                     focusRequest={focusRequest?.workspaceId === item.id ? focusRequest : undefined}
                   />
                 ))}

@@ -2,7 +2,9 @@
 //!
 //! Attachments live under `<data dir>/attachments/<thread id>/<id>/<file>`. The app asks
 //! for one by the path stored on its message; this only ever reads image files inside
-//! that folder, so a crafted path cannot reach anything else on disk.
+//! that folder, so a crafted path cannot reach anything else on disk. Images that chat
+//! messages show from elsewhere on disk go through [`read_local_image`], which reads
+//! image files only.
 
 use std::{fs, path::Path};
 
@@ -33,7 +35,19 @@ pub fn read_image(root: &Path, path: &Path) -> Result<(Vec<u8>, &'static str), S
     if file == root || !file.starts_with(&root) {
         return Err("Only attachments can be read.".into());
     }
-    let mime = image_mime(&file).ok_or("The attachment is not an image.")?;
+    read_local_image(&file)
+}
+
+/// Reads any image file on this computer, such as one a chat message shows with
+/// `![](/path/to/shot.png)`. Fails unless the path is absolute and, with symlinks
+/// resolved, a regular image file of at most 20 MB; nothing that is not an image is read.
+pub fn read_local_image(path: &Path) -> Result<(Vec<u8>, &'static str), String> {
+    let missing = || "The image is missing.".to_string();
+    if !path.is_absolute() {
+        return Err("Only images at an absolute path can be shown.".into());
+    }
+    let file = fs::canonicalize(path).map_err(|_| missing())?;
+    let mime = image_mime(&file).ok_or("The file is not an image.")?;
     let metadata = fs::metadata(&file).map_err(|_| missing())?;
     if !metadata.is_file() {
         return Err(missing());

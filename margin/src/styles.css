@@ -722,6 +722,14 @@ main {
   max-width: 100%;
   max-height: none;
 }
+/* Screenshots in a reply get more room than attachment thumbnails. */
+.markdown-image {
+  margin: 6px 0;
+}
+.markdown-image img {
+  max-width: min(560px, 100%);
+  max-height: 420px;
+}
 .message-image.placeholder {
   width: 120px;
   height: 80px;
@@ -769,6 +777,10 @@ main {
 }
 .message.user .markdown {
   color: var(--muted);
+}
+/* Markdown turns a single newline into a space; keep the lines the user typed. */
+.message.user .markdown p {
+  white-space: pre-wrap;
 }
 .message.system {
   color: var(--muted);
@@ -1313,6 +1325,7 @@ html, body, #root { height: 100%; overflow: hidden; }
 .status-bar-branch { display: inline-flex; align-items: center; gap: 4px; }
 .status-bar-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--fg); }
 .status-bar-space { flex: 1; }
+.status-bar-chord { flex-shrink: 0; color: var(--fg); font: 600 calc(11px * var(--font-scale)) / 18px var(--mono); letter-spacing: 0.06em; }
 .status-bar-effort { text-transform: capitalize; }
 .status-bar-state { display: inline-flex; align-items: center; gap: 6px; }
 .status-bar-state.needsApproval { color: var(--warning); }

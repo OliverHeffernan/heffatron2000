@@ -1,4 +1,4 @@
-use margin_core::attachments::{image_mime, read_image, MAX_IMAGE_BYTES};
+use margin_core::attachments::{image_mime, read_image, read_local_image, MAX_IMAGE_BYTES};
 use std::{fs, path::Path};
 
 fn setup() -> (tempfile::TempDir, std::path::PathBuf) {
@@ -70,7 +70,7 @@ fn rejects_non_images_folders_and_missing_files() {
     fs::write(&text, b"hello").unwrap();
     assert_eq!(
         read_image(&root, &text).unwrap_err(),
-        "The attachment is not an image."
+        "The file is not an image."
     );
     let folder = root.join("thread/id/folder.png");
     fs::create_dir_all(&folder).unwrap();
@@ -96,4 +96,31 @@ fn a_missing_attachments_folder_reads_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("attachments");
     assert!(read_image(&root, &root.join("a.png")).is_err());
+}
+
+#[test]
+fn local_images_read_from_anywhere_but_only_image_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let shot = dir.path().join("shot.png");
+    fs::write(&shot, b"png bytes").unwrap();
+    assert_eq!(
+        read_local_image(&shot).unwrap(),
+        (b"png bytes".to_vec(), "image/png")
+    );
+
+    let secret = dir.path().join("id_rsa");
+    fs::write(&secret, b"secret").unwrap();
+    assert!(read_local_image(&secret).is_err());
+    // A link named like an image is judged by the file it points to.
+    #[cfg(unix)]
+    {
+        let disguised = dir.path().join("disguised.png");
+        std::os::unix::fs::symlink(&secret, &disguised).unwrap();
+        assert_eq!(
+            read_local_image(&disguised).unwrap_err(),
+            "The file is not an image."
+        );
+    }
+    assert!(read_local_image(Path::new("shot.png")).is_err());
+    assert!(read_local_image(&dir.path().join("gone.png")).is_err());
 }

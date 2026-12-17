@@ -3,7 +3,7 @@ import { flushSync } from "react-dom";
 import { ChevronRight, Command, CornerDownLeft, LoaderCircle } from "lucide-react";
 import { errorText } from "../../lib/format";
 import { fuzzyMatch } from "../../lib/fuzzy";
-import { formatShortcut, matchesShortcut } from "../../lib/shortcuts";
+import { formatKeys, keysFor, matchesAction } from "../../lib/shortcuts";
 import { useConfig } from "../ConfigProvider";
 import { toast } from "../app/Toasts";
 import { PathPicker } from "./PathPicker";
@@ -91,7 +91,7 @@ interface CommandPaletteProps {
 /** A searchable list of commands over the window, opened with `command_palette`. Items
  *  can open nested lists, text fields or a path picker in the same box. */
 export function CommandPalette({ open, root, onClose }: CommandPaletteProps) {
-  const { shortcuts } = useConfig();
+  const { keymap } = useConfig();
   const [stack, setStack] = useState<Frame[]>([]);
   const [mounted, setMounted] = useState(false);
   const previousFocus = useRef<HTMLElement | null>(null);
@@ -178,8 +178,8 @@ export function CommandPalette({ open, root, onClose }: CommandPaletteProps) {
 
   function keyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (!frame || event.nativeEvent.isComposing) return;
-    const down = event.key === "ArrowDown" || matchesShortcut(event.nativeEvent, shortcuts.list_down);
-    const up = event.key === "ArrowUp" || matchesShortcut(event.nativeEvent, shortcuts.list_up);
+    const down = event.key === "ArrowDown" || matchesAction(event.nativeEvent, keymap, "l", "list_down");
+    const up = event.key === "ArrowUp" || matchesAction(event.nativeEvent, keymap, "l", "list_up");
     if (frame.level.kind === "list" && (down || up)) {
       event.preventDefault();
       if (rows.length) setFrame({ active: (active + (down ? 1 : -1) + rows.length) % rows.length });
@@ -217,8 +217,8 @@ export function CommandPalette({ open, root, onClose }: CommandPaletteProps) {
             </span>
           )}
           <span>
-            <kbd>{formatShortcut(shortcuts.list_down)}</kbd>
-            <kbd>{formatShortcut(shortcuts.list_up)}</kbd> Move
+            <kbd>{formatKeys(keysFor(keymap, "list_down", "l"))}</kbd>
+            <kbd>{formatKeys(keysFor(keymap, "list_up", "l"))}</kbd> Move
           </span>
         </>
       ) : (
@@ -366,7 +366,7 @@ function PaletteRow(props: { row: Row; index: number; active: boolean; hover: ()
       </span>
       {row.recent && <span className="palette-badge">Recent</span>}
       {item.group && !row.recent && <span className="palette-row-group">{item.group}</span>}
-      {item.shortcut && <kbd className="palette-shortcut">{formatShortcut(item.shortcut)}</kbd>}
+      {item.shortcut && <kbd className="palette-shortcut">{formatKeys(item.shortcut)}</kbd>}
       {item.open && <ChevronRight size={14} aria-hidden="true" className="palette-row-more" />}
     </div>
   );

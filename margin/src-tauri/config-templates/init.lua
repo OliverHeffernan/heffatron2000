@@ -6,7 +6,10 @@
 --   heffatron.scheme = "dark" | "light"      base for any colour left unset
 --   heffatron.colors.<name> = "#rrggbb"      interface and syntax colours
 --   heffatron.terminal.<name> = "#rrggbb"    terminal palette
---   heffatron.keymap.set(action, key)        e.g. heffatron.keymap.set("terminal_back", "shift+escape")
+--   heffatron.keymap.set(mode, keys, action) e.g. heffatron.keymap.set("", "<C-s>h", "pane_left")
+--   heffatron.keymap.del(mode, keys)         remove a binding, built-in ones included
+--   heffatron.chord_timeout = 1000           give up on an unfinished chord (default: wait)
+--   heffatron.panes_mode = false             no PANES mode between workspaces and widgets
 --   heffatron.agent = "codex" | "claude" | "amp"  default agent for new threads
 --   heffatron.model = "name"                 default model for that agent
 --   heffatron.executables.<agent> = "path"   CLI executable when not on PATH
@@ -31,15 +34,13 @@
 -- Terminal: background foreground cursor selectionBackground black red green
 --   yellow blue magenta cyan white brightBlack brightRed brightGreen brightYellow
 --   brightBlue brightMagenta brightCyan brightWhite
--- Keymap actions: every action and its key are listed in keymap.lua.
--- Keys: modifiers ctrl, shift, alt, meta (cmd) joined with +, then a letter,
---   digit, symbol, space, enter, escape, tab, up, down, left or right. Separate
---   keys with spaces for a sequence, such as "g g".
+-- Key bindings: keymap.lua explains modes, Vim key notation and chords; the command
+--   palette's "Keyboard shortcuts" lists every binding.
 
 -- Active theme. Other themes are in themes/; copy one to make your own.
 require("themes.dark")
 
--- Keyboard shortcuts: every action and its key.
+-- Keyboard shortcuts: your own bindings and changes to the built-in ones.
 require("keymap")
 
 -- Agents. heffatron.agent and heffatron.model are the defaults for new threads;

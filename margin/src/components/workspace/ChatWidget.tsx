@@ -7,7 +7,6 @@ import { api } from "../../lib/api";
 import type { FileReference } from "../../lib/fileReferences";
 import { errorText, inTurn, interruptible } from "../../lib/format";
 import { useHarnessName } from "../../lib/harnesses";
-import type { ShortcutMap } from "../../lib/shortcuts";
 import { openSecretRequests } from "../../lib/secrets";
 import type { Task } from "../../lib/types";
 import { SubThreadModal } from "../modal/SubThreadModal";
@@ -24,7 +23,6 @@ interface ChatWidgetProps {
   task: Task;
   update: (task: Task) => void;
   openReference: (reference: FileReference) => void;
-  shortcuts?: ShortcutMap;
   /** Set inside a sub-thread modal: its sub-thread cards show in that modal. */
   openSubThread?: (id: string) => void;
   /** Places a thread in its workspace's panes; missing outside a workspace. */
@@ -43,7 +41,7 @@ export const openSubThreadEvent = "opensubthread";
 
 /** A chat tab: one thread's conversation, approvals and composer. */
 export function ChatWidget(props: ChatWidgetProps) {
-  const { task, update, openReference, shortcuts, openThread } = props;
+  const { task, update, openReference, openThread } = props;
   const agent = useHarnessName(task.harness);
   const [draft, setDraft] = useState("");
   const attachments = useAttachments();
@@ -188,7 +186,6 @@ export function ChatWidget(props: ChatWidgetProps) {
           change={setDraft}
           disabled={composerBlocked}
           label={steering ? `Steer ${agent}…` : `Message ${agent}…`}
-          sendShortcut={shortcuts?.prompt_send}
           submit={send}
           attachments={attachments.items}
           attach={(files) => void attachments.add(files)}
@@ -204,7 +201,6 @@ export function ChatWidget(props: ChatWidgetProps) {
         <SubThreadModal
           taskId={subThread}
           update={update}
-          shortcuts={shortcuts}
           show={setSubThread}
           openThread={openThread}
           onClose={() => setSubThread(null)}

@@ -11,6 +11,12 @@ export interface UserCommand {
   description: string | null;
   hasChildren: boolean;
 }
+/** What a Lua function asked of the window: app actions, and built-in palette commands
+ *  to run once `after` of the actions are done. */
+export interface LuaRun {
+  actions: AppAction[];
+  commands: { after: number; id: string }[];
+}
 export interface PathEntry {
   name: string;
   dir: boolean;
@@ -38,7 +44,10 @@ export const paletteApi = {
       ? invoke<UserCommand[]>("palette_commands", { parent, layout })
       : Promise.resolve([] as UserCommand[]),
   run: (id: number, layout: unknown, folder: string | undefined) =>
-    desktop ? invoke<AppAction[]>("palette_run", { id, layout, folder }) : unavailable(),
+    desktop ? invoke<LuaRun>("palette_run", { id, layout, folder }) : unavailable(),
+  /** Runs the Lua function a key binding names. */
+  runBinding: (fn: number, layout: unknown, folder: string | undefined) =>
+    desktop ? invoke<LuaRun>("keymap_run", { function: fn, layout, folder }) : unavailable(),
   completePath: (input: string, base: string | undefined, files: boolean) =>
     desktop
       ? invoke<PathCompletion>("complete_path", { input, base, files })
