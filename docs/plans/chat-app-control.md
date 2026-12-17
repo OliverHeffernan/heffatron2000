@@ -125,6 +125,10 @@ References. Every `workspace`/`pane`/`tab` field takes one of:
   does now.
 - `{"chat": "<thread id>"}`: an existing thread (sub-threads resolve to their
   top-level thread, like `App.selectThread`).
+- `{"chat": {"prompt"?, "agent"?, "model"?, "folder"?, "title"?, "branch"? | "worktree"?}}`:
+  a new thread, started by the backend (`Service::start_chats`) before the window sees
+  the batch, which then opens it by ID. Heff, init.lua and `ht2` may use it; coding
+  threads use sub-threads blocks instead.
 - `{"file": {"path": string, "line"?: number}}`: Neovim on a file in this thread's
   worktree (reuses `openEditorTab` / `isFileReference`; taskId = this thread).
 
@@ -365,3 +369,19 @@ an error rather than hanging.
 3. Turn-end application, `UiRequest::AppActions`, frontend executor, results back.
 4. Prompt text, hide block in chat, `openedBy`.
 5. Optional phase 2: `ht2 layout` + `HT2_THREAD`.
+
+## 11. Focus independence and `ht2` layout commands
+
+No action changes the workspace on screen, the keyboard focus, the tab a visible pane
+shows or the OS window focus unless it asks (`focus: true`, `focus`, `select_workspace`).
+`addTab` takes `select = false` for tabs opened beside a visible one, and terminals opened
+in the background do not take the keyboard. Results carry the `workspace`, `pane`, `tab`
+and `thread` IDs each action made.
+
+`ht2 workspace new|ls|show|rename|close`, `ht2 tab open|move|focus|close|type`,
+`ht2 pane split|swap|resize|focus` and `ht2 actions JSON` send `Request::Actions` over
+IPC. `Service::cli_actions` checks them like palette commands, starts new chats, hands the
+batch to the window (`UiRequest::AppActions`) and waits for its results. Unnamed targets
+mean the tab of the terminal `ht2` runs in, else the workspace for its folder, never what
+is on screen. The window comes forward only for batches that ask for focus.
+`ht2 new --background` opens the chat in the folder's workspace without switching to it.

@@ -67,6 +67,7 @@ async fn ht2_turns_terminals_into_chats_in_their_folder() {
         branch: None,
         new_worktree: false,
         terminal: Some("terminal-1".into()),
+        background: false,
     };
     let reply = ask(start).await.unwrap().unwrap().unwrap();
     let id = reply["id"].as_str().unwrap().to_owned();
@@ -102,6 +103,7 @@ async fn ht2_turns_terminals_into_chats_in_their_folder() {
             task_id: id.clone(),
             folder: canonical_repo.clone(),
             terminal: Some("terminal-1".into()),
+            background: false,
         }]
     );
 
@@ -114,6 +116,7 @@ async fn ht2_turns_terminals_into_chats_in_their_folder() {
         branch: Some("does-not-exist".into()),
         new_worktree: false,
         terminal: None,
+        background: false,
     })
     .await
     .unwrap()
@@ -135,6 +138,7 @@ async fn ht2_turns_terminals_into_chats_in_their_folder() {
         branch: None,
         new_worktree: false,
         terminal: None,
+        background: false,
     })
     .await
     .unwrap()
@@ -178,6 +182,7 @@ async fn ht2_turns_terminals_into_chats_in_their_folder() {
             task_id: id.clone(),
             folder: canonical_repo.clone(),
             terminal: Some("terminal-2".into()),
+            background: false,
         }]
     );
 
@@ -522,4 +527,256 @@ async fn ht2_browser_requests_reach_the_browser_handler() {
         .unwrap(),
         serde_json::json!({ "command": "browser", "action": "click", "tab": null, "target": "3" })
     );
+}
+
+#[test]
+fn ht2_layout_commands_parse_into_app_actions() {
+    use margin_core::{
+        app_actions::{AppAction, Chat, Edge, NewChat, Open},
+        cli::actions_command,
+    };
+    let cwd = Path::new("/work/project");
+    let parse = |command: &str, line: &str| actions_command(command, &words(line), cwd);
+    let one = |command: &str, line: &str| {
+        let parsed = parse(command, line).unwrap();
+        assert_eq!(parsed.actions.len(), 1);
+        parsed.actions.into_iter().next().unwrap()
+    };
+    // A workspace with a new chat on a branch, not focused unless asked.
+    assert_eq!(
+        one(
+            "workspace",
+            "new ../app --prompt fix --branch fix-login -m gpt-x"
+        ),
+        AppAction::NewWorkspace {
+            folder: Some("../app".into()),
+            name: None,
+            open: Some(Open::Chat(Chat::New(NewChat {
+                prompt: Some("fix".into()),
+                model: Some("gpt-x".into()),
+                branch: Some("fix-login".into()),
+                ..Default::default()
+            }))),
+            focus: false,
+            label: None,
+        }
+    );
+    assert!(matches!(
+        one("workspace", "new --focus --name Review"),
+        AppAction::NewWorkspace {
+            focus: true,
+            open: None,
+            folder: None,
+            ..
+        }
+    ));
+    // tab open defaults to a terminal; browser addresses become web addresses.
+    assert_eq!(
+        one("tab", "open --pane p1 --browser example.com"),
+        AppAction::OpenTab {
+            workspace: None,
+            pane: Some("p1".into()),
+            open: Open::Browser("https://example.com".into()),
+            focus: false,
+            label: None,
+        }
+    );
+    assert!(matches!(
+        one("tab", "open"),
+        AppAction::OpenTab {
+            open: Open::Terminal { cwd: None },
+            ..
+        }
+    ));
+    assert_eq!(
+        one("pane", "split bottom --tab t1"),
+        AppAction::Split {
+            pane: None,
+            tab: Some("t1".into()),
+            edge: Edge::Bottom,
+            open: None,
+            focus: false,
+            label: None,
+        }
+    );
+    assert_eq!(
+        one("tab", "type t1 npm run dev"),
+        AppAction::Type {
+            tab: "t1".into(),
+            text: "npm run dev".into(),
+            run: false,
+        }
+    );
+    assert_eq!(
+        one("pane", "resize p2 0.3"),
+        AppAction::Resize {
+            pane: "p2".into(),
+            ratio: 0.3,
+        }
+    );
+    assert!(parse("tab", "close t1 --json").unwrap().json);
+    let batch = parse(
+        "actions",
+        r#"[{"action":"new_workspace","open":{"chat":{"prompt":"go","worktree":"/w"}}},{"action":"focus","pane":"p"}]"#,
+    )
+    .unwrap();
+    assert_eq!(batch.actions.len(), 2);
+    for (command, refused) in [
+        ("workspace", "new --agent codex"),
+        ("workspace", "new --browser a.com --terminal"),
+        ("pane", "split middle"),
+        ("pane", "resize p1 wide"),
+        ("tab", "type t1"),
+        ("tab", "fly"),
+        ("tab", "open --line 3"),
+        ("actions", "[{\"action\":\"explode\"}]"),
+    ] {
+        assert!(parse(command, refused).is_err(), "{command} {refused}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ht2_actions_start_chats_in_the_background_and_return_the_ids_made() {
+    use margin_core::app_actions::{ActionResult, AppActionBatch};
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let peer = root.join("codex.py");
+    fs::write(&peer, include_str!("fixtures/codex.py")).unwrap();
+    fs::set_permissions(&peer, fs::Permissions::from_mode(0o755)).unwrap();
+    let repo = root.join("project");
+    fs::create_dir_all(&repo).unwrap();
+    for args in [
+        &["init", "-b", "main"][..],
+        &["config", "user.name", "Margin test"],
+        &["config", "user.email", "test@example.invalid"],
+    ] {
+        git::output(&repo, args).unwrap();
+    }
+    fs::write(repo.join("README.md"), "hi\n").unwrap();
+    git::output(&repo, &["add", "."]).unwrap();
+    git::output(&repo, &["commit", "-m", "Fixture"]).unwrap();
+    let data = root.join("state");
+    let service = Service::open(data.clone(), |_| {}).unwrap();
+    service
+        .save_settings(&Settings {
+            harness: "codex".into(),
+            executables: [("codex".to_string(), peer.to_string_lossy().into())].into(),
+            model: None,
+        })
+        .unwrap();
+    // The window: it records each batch and answers with a result naming what it made.
+    let window: Arc<Mutex<Vec<UiRequest>>> = Arc::default();
+    let server = Server::bind(&data).await.unwrap();
+    let (seen, answering) = (window.clone(), service.clone());
+    tokio::spawn(server.run(service.clone(), move |request| {
+        if let UiRequest::AppActions { batch, .. } = &request {
+            let results = batch
+                .actions
+                .iter()
+                .map(|numbered| ActionResult {
+                    index: numbered.index,
+                    ok: true,
+                    summary: "Made it.".into(),
+                    workspace: Some("w1".into()),
+                    ..Default::default()
+                })
+                .collect();
+            answering.app_actions_done(&batch.id, results).unwrap();
+        }
+        seen.lock().unwrap().push(request)
+    }));
+    let ask = |request: Request| {
+        let data = data.clone();
+        tokio::task::spawn_blocking(move || call(&data, &request))
+    };
+    let actions = serde_json::from_value(serde_json::json!([
+        {"action": "new_workspace", "folder": repo, "open": {"chat": {"prompt": "Fix login", "branch": "fix-login"}}},
+        {"action": "new_workspace", "open": {"chat": {"agent": "nope"}}},
+    ]))
+    .unwrap();
+    let reply = ask(Request::Actions {
+        actions,
+        folder: root.to_string_lossy().into(),
+        terminal: None,
+    })
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
+    let results: Vec<ActionResult> = serde_json::from_value(reply).unwrap();
+    assert_eq!(results.len(), 2, "{results:?}");
+    assert!(results[0].ok && results[0].workspace.as_deref() == Some("w1"));
+    assert!(
+        !results[1].ok && results[1].summary.contains("no agent \"nope\""),
+        "{results:?}"
+    );
+
+    // The thread exists on its new branch, in its own worktree, and got its prompt.
+    let threads = service.state().unwrap().tasks;
+    assert_eq!(threads.len(), 1);
+    let thread = &threads[0];
+    assert_eq!(thread.branch, "fix-login");
+    assert_eq!(thread.title, "Fix login");
+    assert_ne!(thread.worktree_path, thread.repo_path);
+    assert!(thread
+        .messages
+        .iter()
+        .any(|m| m.role == "user" && m.text == "Fix login"));
+    // The window only sees the thread's ID, in a workspace in the thread's folder, unfocused.
+    let requests = window.lock().unwrap().clone();
+    let [UiRequest::AppActions { batch, .. }] = requests.as_slice() else {
+        panic!("{requests:?}");
+    };
+    let AppActionBatch { actions, .. } = batch;
+    assert_eq!(actions.len(), 1);
+    let sent = serde_json::to_value(&actions[0]).unwrap();
+    assert_eq!(sent["open"], serde_json::json!({"chat": thread.id}));
+    assert_eq!(sent["focus"], false);
+    assert_eq!(
+        sent["folder"],
+        fs::canonicalize(&repo).unwrap().to_string_lossy().as_ref()
+    );
+
+    // A second chat on the same branch works in the checkout already on it.
+    let actions = serde_json::from_value(serde_json::json!([
+        {"action": "open_tab", "workspace": "w1", "open": {"chat": {"folder": repo, "branch": "fix-login"}}},
+    ]))
+    .unwrap();
+    ask(Request::Actions {
+        actions,
+        folder: root.to_string_lossy().into(),
+        terminal: None,
+    })
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
+    let threads = service.state().unwrap().tasks;
+    let second = threads.iter().find(|t| t.id != thread.id).unwrap();
+    assert_eq!(second.worktree_path, thread.worktree_path);
+
+    // A chat started in the background asks the window not to switch to it.
+    window.lock().unwrap().clear();
+    ask(Request::Chat {
+        folder: repo.to_string_lossy().into(),
+        prompt: String::new(),
+        model: None,
+        agent: None,
+        branch: None,
+        new_worktree: false,
+        terminal: None,
+        background: true,
+    })
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
+    assert!(matches!(
+        window.lock().unwrap().as_slice(),
+        [UiRequest::ShowChat {
+            background: true,
+            terminal: None,
+            ..
+        }]
+    ));
 }

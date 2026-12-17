@@ -3,7 +3,7 @@ import { api, desktop } from "../../lib/api";
 import { useTerminalSession } from "../../hooks/useTerminalSession";
 import type { FileReference } from "../../lib/fileReferences";
 import type { TabMark } from "../../lib/tabStatus";
-import { terminalTabs } from "../../lib/terminalTabs";
+import { backgroundTabs, terminalTabs } from "../../lib/terminalTabs";
 import type { TerminalRoot } from "../../lib/types";
 import { TerminalUnavailable } from "./TerminalUnavailable";
 import "@xterm/xterm/css/xterm.css";
@@ -154,6 +154,8 @@ export default function TerminalPane(props: TerminalPaneProps) {
     onCommandEnd: (code) => {
       exitCode.current = code;
     },
+    // A tab opened in the background leaves the keyboard where the user has it.
+    takesFocus: () => !backgroundTabs.delete(tabId),
   });
   if (!desktop) return <TerminalUnavailable file={file} />;
   const label = file ? `Neovim: ${file.path}:${file.line ?? 1}` : "Terminal";

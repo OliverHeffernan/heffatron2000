@@ -46,6 +46,8 @@ export interface TerminalCallbacks {
   onAttention?: () => void;
   /** The shell reported a command's exit code, through OSC 133;D. */
   onCommandEnd?: (exitCode: number) => void;
+  /** Whether the terminal takes keyboard focus when it opens on screen; by default it does. */
+  takesFocus?: () => boolean;
 }
 
 /** A native terminal drawn into `host`: Neovim on `file` when given, else a shell in
@@ -232,7 +234,7 @@ export function useTerminalSession(
       sessionChange.current?.(id);
       setStatus("");
       early.splice(0).forEach(receive);
-      if (visible()) terminal.focus();
+      if ((signals.current.takesFocus?.() ?? true) && visible()) terminal.focus();
       observer = new ResizeObserver(resize);
       observer.observe(element);
       refit.current = fitNow;

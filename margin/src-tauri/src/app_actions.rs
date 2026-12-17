@@ -4,7 +4,7 @@
 //! the block's shape, folders, files, links and typed text; the window, which owns the
 //! layout, resolves the panes and tabs named and applies the rest.
 use crate::model::Task;
-use serde::{Deserialize, Serialize};
+use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::HashSet,
@@ -13,6 +13,8 @@ use std::{
 };
 
 pub const ACTIONS_PER_TURN: usize = 20;
+/// The task ID on `ht2`'s batches, which act for the user like palette commands.
+pub const CLI_ID: &str = "ht2";
 const WORKSPACES_PER_TURN: usize = 5;
 const TYPED_LIMIT: usize = 1000;
 const NAME_LIMIT: usize = 64;
@@ -28,8 +30,8 @@ pub enum Open {
         #[serde(default)]
         cwd: Option<String>,
     },
-    /// A thread's chat, by ID.
-    Chat(String),
+    /// A thread's chat: an existing thread by ID, or a new one to start.
+    Chat(Chat),
     /// A web page.
     Browser(String),
     /// Neovim on a file in the thread's working directory.
@@ -38,6 +40,66 @@ pub enum Open {
         #[serde(default)]
         line: Option<u32>,
     },
+}
+
+/// The chat a tab opens: `"thread ID"`, or `{ prompt, agent, model, folder, title,
+/// branch | worktree }` for a new thread, which the backend starts before the window opens
+/// its chat, so the window only ever sees thread IDs.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum Chat {
+    Thread(String),
+    New(NewChat),
+}
+
+impl<'de> Deserialize<'de> for Chat {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match Value::deserialize(deserializer)? {
+            Value::String(id) => Ok(Chat::Thread(id)),
+            value @ Value::Object(_) => serde_json::from_value(value)
+                .map(Chat::New)
+                .map_err(|e| D::Error::custom(format!("in chat: {e}"))),
+            _ => Err(D::Error::custom(
+                "chat is a thread ID, or { prompt, agent, model, folder, title, branch or worktree } for a new thread",
+            )),
+        }
+    }
+}
+
+/// A new thread for a chat tab. `folder` is the folder it works in: its Git checkout,
+/// as `ht2` does, or the folder itself outside Git. `branch` gives it that branch: the
+/// checkout already on it, else a new worktree on it (made from the folder's current
+/// branch if it does not exist yet). `worktree` is an existing checkout to work in.
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct NewChat {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
+}
+
+impl Open {
+    /// The existing thread a chat tab shows, if this is one.
+    pub fn thread(&self) -> Option<&str> {
+        match self {
+            Open::Chat(Chat::Thread(id)) => Some(id),
+            _ => None,
+        }
+    }
+    fn new_chat(&self) -> bool {
+        matches!(self, Open::Chat(Chat::New(_)))
+    }
 }
 
 #[derive(Deserialize, Serialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,6 +245,17 @@ impl AppAction {
             Self::NewThread { .. } => "new_thread",
         }
     }
+    /// Whether the action changes what is on screen or where the keyboard is, which is
+    /// the only time an action brings the window forward.
+    pub fn asks_focus(&self) -> bool {
+        match self {
+            Self::SelectWorkspace { .. } | Self::Focus { .. } => true,
+            Self::NewWorkspace { focus, .. }
+            | Self::OpenTab { focus, .. }
+            | Self::Split { focus, .. } => *focus,
+            _ => false,
+        }
+    }
     fn label(&self) -> Option<&str> {
         match self {
             Self::NewWorkspace { label, .. }
@@ -214,6 +287,28 @@ impl AppAction {
         };
         all.into_iter().flatten().map(String::as_str).collect()
     }
+    /// Every workspace, pane or tab the action names, to change in place.
+    pub fn references_mut(&mut self) -> Vec<&mut String> {
+        let all: Vec<Option<&mut String>> = match self {
+            Self::NewWorkspace { .. } | Self::ClearHeffContext {} | Self::NewThread { .. } => {
+                vec![]
+            }
+            Self::SelectWorkspace { workspace }
+            | Self::RenameWorkspace { workspace, .. }
+            | Self::CloseWorkspace { workspace } => vec![Some(workspace)],
+            Self::OpenTab {
+                workspace, pane, ..
+            } => vec![workspace.as_mut(), pane.as_mut()],
+            Self::Split { pane, tab, .. } | Self::Focus { pane, tab } => {
+                vec![pane.as_mut(), tab.as_mut()]
+            }
+            Self::MoveTab { tab, pane, before } => vec![Some(tab), Some(pane), before.as_mut()],
+            Self::SwapPanes { pane, with } => vec![Some(pane), Some(with)],
+            Self::Resize { pane, .. } => vec![Some(pane)],
+            Self::CloseTab { tab } | Self::Type { tab, .. } => vec![Some(tab)],
+        };
+        all.into_iter().flatten().collect()
+    }
     /// What the action opens in a new tab, if anything.
     pub fn open_mut(&mut self) -> Option<&mut Open> {
         match self {
@@ -243,8 +338,23 @@ pub struct Numbered {
     pub action: AppAction,
 }
 
+impl<'de> Deserialize<'de> for Numbered {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut fields = serde_json::Map::<String, Value>::deserialize(deserializer)?;
+        let index = fields
+            .remove("index")
+            .and_then(|index| index.as_u64())
+            .ok_or_else(|| D::Error::missing_field("index"))?;
+        let action = serde_json::from_value(Value::Object(fields)).map_err(D::Error::custom)?;
+        Ok(Self {
+            index: index as usize,
+            action,
+        })
+    }
+}
+
 /// What the window is asked to do for one turn.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AppActionBatch {
     pub id: String,
@@ -253,7 +363,7 @@ pub struct AppActionBatch {
 }
 
 /// How the window applied one action: what it did, with the IDs it made, or why not.
-#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
 pub struct ActionResult {
     pub index: usize,
     pub ok: bool,
@@ -261,6 +371,16 @@ pub struct ActionResult {
     /// The terminal tab the action opened, if it opened one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<String>,
+    /// What the action made or opened: its workspace, pane and tab, and the thread
+    /// whose chat it shows or that it started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
 }
 
 /// The actions in an agent's final answer, from its `app-actions` block.
@@ -385,6 +505,11 @@ fn heff_rules(
         AppAction::NewThread { .. } if heff.is_none() => {
             Err("only Heff can make threads with new_thread; use a sub-threads block.".into())
         }
+        // init.lua and ht2 act for the user; a coding thread makes sub-threads instead.
+        _ if task.is_some() && heff.is_none() && starts_chat(action) => Err(
+            "only Heff, init.lua and ht2 can start chats with {\"chat\": {...}}; use a sub-threads block."
+                .into(),
+        ),
         AppAction::Type { run: true, .. } if heff.is_none() => {
             Err("only Heff can run commands; type leaves the command for the user to run.".into())
         }
@@ -401,6 +526,11 @@ fn heff_rules(
         }
         _ => Ok(()),
     }
+}
+
+fn starts_chat(action: &AppAction) -> bool {
+    let mut action = action.clone();
+    action.open_mut().is_some_and(|open| open.new_chat())
 }
 
 fn valid_label(label: &str) -> bool {
@@ -429,7 +559,7 @@ fn resolve(
     threads: &HashSet<String>,
     heff: bool,
 ) -> Result<AppAction, String> {
-    let resolve_open = |open: Open| resolve_open(open, root, tasks, threads, heff);
+    let resolve_open = |open: Open| resolve_open_in(open, root, tasks, threads, heff, None);
     Ok(match action {
         AppAction::NewWorkspace {
             folder,
@@ -438,18 +568,22 @@ fn resolve(
             focus,
             label,
         } => {
-            let open = open.map(resolve_open).transpose()?;
             // A workspace for a chat is in that chat's folder unless it names another. A
-            // thread made earlier in the block gets its folder once it exists.
-            let folder = match (folder, &open) {
+            // thread made earlier in the block, or a new chat, gets its folder once it
+            // exists; a new chat starts in the workspace's folder when it names one.
+            let folder = match (folder, open.as_ref().and_then(Open::thread)) {
                 (Some(folder), _) => Some(folder_in(root, Some(&folder))?),
-                (None, Some(Open::Chat(id))) if id.starts_with('@') => None,
-                (None, Some(Open::Chat(id))) => match tasks.iter().find(|task| &task.id == id) {
+                (None, Some(id)) if id.starts_with('@') => None,
+                (None, Some(id)) => match tasks.iter().find(|task| task.id == id) {
                     Some(task) => Some(thread_folder(task)),
                     None => Some(folder_in(root, None)?),
                 },
-                (None, _) => Some(folder_in(root, None)?),
+                (None, None) if open.as_ref().is_some_and(Open::new_chat) => None,
+                (None, None) => Some(folder_in(root, None)?),
             };
+            let open = open
+                .map(|open| resolve_open_in(open, root, tasks, threads, heff, folder.as_deref()))
+                .transpose()?;
             AppAction::NewWorkspace {
                 folder,
                 name: name.map(|name| check_name(&name)).transpose()?,
@@ -641,26 +775,29 @@ fn plain(path: PathBuf) -> String {
         .into_owned()
 }
 
-fn resolve_open(
+/// `folder` is the folder of the workspace the tab opens in, when the action makes one.
+fn resolve_open_in(
     open: Open,
     root: &Path,
     tasks: &[Task],
     threads: &HashSet<String>,
     heff: bool,
+    folder: Option<&str>,
 ) -> Result<Open, String> {
     Ok(match open {
         Open::Terminal { cwd } => Open::Terminal {
             cwd: Some(folder_in(root, cwd.as_deref())?),
         },
         // A thread new_thread makes earlier in the block, named once it exists.
-        Open::Chat(id)
+        Open::Chat(Chat::Thread(id))
             if id
                 .strip_prefix('@')
                 .is_some_and(|label| threads.contains(label)) =>
         {
-            Open::Chat(id)
+            Open::Chat(Chat::Thread(id))
         }
-        Open::Chat(id) => Open::Chat(top_level(&id, tasks)?),
+        Open::Chat(Chat::Thread(id)) => Open::Chat(Chat::Thread(top_level(&id, tasks)?)),
+        Open::Chat(Chat::New(chat)) => Open::Chat(Chat::New(new_chat(chat, root, heff, folder)?)),
         Open::Browser(url) => Open::Browser(web_address(&url, root)?),
         Open::File { path, line } => {
             if line == Some(0) {
@@ -681,6 +818,69 @@ fn resolve_open(
                 .map_err(|_| format!("{path} is not a file in this thread's working directory."))?;
             Open::File { path, line }
         }
+    })
+}
+
+/// Checks a new chat and makes its folders absolute. Without a folder it works in the
+/// new workspace's folder, else in `root`; Heff's gets a private scratch folder instead.
+fn new_chat(
+    chat: NewChat,
+    root: &Path,
+    heff: bool,
+    workspace: Option<&str>,
+) -> Result<NewChat, String> {
+    let blank = |value: &Option<String>| value.as_ref().is_some_and(|v| v.trim().is_empty());
+    if [
+        &chat.title,
+        &chat.agent,
+        &chat.model,
+        &chat.folder,
+        &chat.branch,
+        &chat.worktree,
+    ]
+    .into_iter()
+    .any(blank)
+    {
+        return Err("leave a new chat's title, agent, model, folder, branch or worktree out rather than blank.".into());
+    }
+    if chat
+        .title
+        .as_ref()
+        .is_some_and(|t| t.trim().len() > 200 || t.contains('\n'))
+    {
+        return Err("a chat's title needs 1 to 200 bytes on one line.".into());
+    }
+    let prompt = chat.prompt.filter(|prompt| !prompt.trim().is_empty());
+    if prompt.as_ref().is_some_and(|p| p.len() > 100_000) {
+        return Err("a chat's prompt can be at most 100,000 bytes.".into());
+    }
+    if chat.branch.is_some() && chat.worktree.is_some() {
+        return Err("give a new chat a branch or an existing worktree, not both.".into());
+    }
+    if chat.worktree.is_some() && chat.folder.is_some() {
+        return Err(
+            "a chat in an existing worktree works in that worktree; leave folder out.".into(),
+        );
+    }
+    let worktree = chat
+        .worktree
+        .map(|path| folder_in(root, Some(&path)))
+        .transpose()?;
+    let folder = match (chat.folder, workspace) {
+        (Some(folder), _) => Some(folder_in(root, Some(&folder))?),
+        (None, Some(folder)) => Some(folder.to_string()),
+        (None, None) if heff || worktree.is_some() => None,
+        (None, None) => Some(folder_in(root, None)?),
+    };
+    if chat.branch.is_some() && folder.is_none() {
+        return Err("a new chat's branch needs a folder in a Git repository.".into());
+    }
+    Ok(NewChat {
+        prompt,
+        title: chat.title.map(|t| t.trim().to_string()),
+        folder: if worktree.is_some() { None } else { folder },
+        worktree,
+        ..chat
     })
 }
 

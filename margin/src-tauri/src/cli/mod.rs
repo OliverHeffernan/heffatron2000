@@ -5,7 +5,12 @@
 pub mod install;
 pub mod ipc;
 
-use crate::{config, git, harness, model::Task, store::Store};
+use crate::{
+    app_actions::{ActionResult, AppAction, Chat, Edge, NewChat, Open},
+    config, git, harness,
+    model::Task,
+    store::Store,
+};
 use base64::Engine;
 use ipc::{BrowserRequest, Request};
 use serde_json::{json, Value};
@@ -36,6 +41,11 @@ Usage:
   ht2 browser COMMAND     Read and drive the app's browser tabs: list, open, navigate,
                           read, click, type, eval, screenshot (see ht2 browser help)
 
+  ht2 workspace COMMAND   Make, list, show, rename and close workspaces (see ht2 layout help)
+  ht2 tab COMMAND         Open, move, focus, close and type into tabs
+  ht2 pane COMMAND        Split, swap, resize and focus panes
+  ht2 actions [JSON|-]    Apply a JSON array of app actions, as Heff and init.lua use
+
   ht2 ls                  List threads (--archived, --all, --json)
   ht2 status              Threads for this folder's project (--json)
   ht2 cd [THREAD]         Print a thread's worktree path: cd \"$(ht2 cd)\"
@@ -57,6 +67,8 @@ directly in the folder outside Git):
   -a, --agent ID          Agent CLI, such as codex or claude
   -m, --model NAME        Model for this thread
   -w, --wait              Wait for the first turn to finish (outside the app only)
+      --background        Open the chat in this folder's workspace without switching to it,
+                          moving focus or replacing this terminal
 
 THREAD is an ID prefix or part of a title. Without one, ht2 uses the thread whose
 worktree contains the current folder, or the newest thread in this project.";
@@ -87,6 +99,303 @@ a local file such as ./index.html or ~/notes/page.html, or words to search for.
 TARGET is an element's number from the latest read, or a CSS selector.
 SCRIPT is an expression, such as document.title, or statements ending in a return; it
 may use await. Strings print as they are, anything else as JSON.";
+
+const LAYOUT_HELP: &str = "ht2 workspace, tab, pane, actions — arrange heffatron2000's window
+
+Usage:
+  ht2 workspace new [FOLDER] [--name NAME] [OPEN]   A workspace in FOLDER (default: here),
+                                                    with a terminal unless OPEN says otherwise
+  ht2 workspace ls [--json]                         Workspaces, their panes and tabs; * is on screen
+  ht2 workspace show WORKSPACE                      Put a workspace on screen
+  ht2 workspace rename WORKSPACE NAME…
+  ht2 workspace close WORKSPACE
+  ht2 tab open [--workspace ID | --pane ID] OPEN    A new tab, by default in a pane of this
+                                                    terminal's or this folder's workspace
+  ht2 tab move TAB PANE [--before TAB]
+  ht2 tab focus TAB
+  ht2 tab close TAB
+  ht2 tab type TAB TEXT…                            Type at a shell's prompt, without Enter
+  ht2 pane split EDGE [--pane ID | --tab ID] [OPEN] EDGE is left, right, top or bottom; with
+                                                    --tab and no OPEN, moves that tab instead
+  ht2 pane swap PANE PANE
+  ht2 pane resize PANE RATIO                        RATIO from 0.1 to 0.9 of its split
+  ht2 pane focus PANE
+  ht2 actions [JSON | -]                            A JSON array of app actions, as in CONFIG.md;
+                                                    - or nothing reads it from stdin
+
+OPEN, what a new tab holds (default: a terminal):
+      --terminal [--cwd DIR]  A shell, in DIR
+      --chat THREAD           An existing thread's chat (an ID prefix or part of its title)
+      --prompt TEXT           A new chat, started on TEXT (- reads it from stdin); also
+                              --new-chat for one without a prompt, and with either:
+                              -p, --project DIR, -a, --agent ID, -m, --model NAME, --title TEXT,
+                              -b, --branch NAME (checked out, existing or new), or
+                              --worktree PATH (an existing checkout)
+      --browser ADDRESS       A web page
+      --file PATH [--line N]  Neovim on a file
+
+Nothing here switches workspace, moves focus or brings the app forward unless you ask:
+--focus on new, open and split, or the show and focus commands. WORKSPACE, PANE and TAB
+are IDs, or prefixes of them, from ht2 workspace ls. Without one, commands act where ht2
+runs: this terminal's tab in the app, else the workspace for this folder.
+
+Each command prints what it did with the IDs it made; --json prints the results as JSON.";
+
+/// A parsed `ht2 workspace`, `tab`, `pane` or `actions` command: the app actions to send,
+/// and how to show the answer.
+#[derive(Debug, PartialEq)]
+pub struct ActionsCommand {
+    pub actions: Vec<AppAction>,
+    pub json: bool,
+}
+
+/// Flags that say what a new tab holds.
+const OPEN_FLAGS: &[(&str, Option<char>, bool)] = &[
+    ("terminal", None, false),
+    ("cwd", None, true),
+    ("chat", None, true),
+    ("prompt", None, true),
+    ("new-chat", None, false),
+    ("project", Some('p'), true),
+    ("agent", Some('a'), true),
+    ("model", Some('m'), true),
+    ("title", None, true),
+    ("branch", Some('b'), true),
+    ("worktree", None, true),
+    ("browser", None, true),
+    ("file", None, true),
+    ("line", None, true),
+];
+
+/// What the OPEN flags ask for, if any. Browser addresses are made web addresses as the
+/// address bar does, relative to `cwd`.
+fn open_from(args: &Args, cwd: &Path) -> Result<Option<Open>, String> {
+    let chat_flags = ["project", "agent", "model", "title", "branch", "worktree"];
+    let new_chat = args.has("prompt") || args.has("new-chat");
+    let mut opens = Vec::new();
+    if args.has("terminal") || args.has("cwd") {
+        opens.push(Open::Terminal {
+            cwd: args.value("cwd"),
+        });
+    }
+    if let Some(thread) = args.value("chat") {
+        opens.push(Open::Chat(Chat::Thread(thread)));
+    }
+    if new_chat {
+        opens.push(Open::Chat(Chat::New(NewChat {
+            prompt: args.value("prompt"),
+            title: args.value("title"),
+            agent: args.value("agent"),
+            model: args.value("model"),
+            folder: args.value("project"),
+            branch: args.value("branch"),
+            worktree: args.value("worktree"),
+        })));
+    } else if let Some(flag) = chat_flags.iter().find(|flag| args.has(flag)) {
+        return Err(format!(
+            "--{flag} is for a new chat: add --prompt TEXT or --new-chat."
+        ));
+    }
+    if let Some(address) = args.value("browser") {
+        opens.push(Open::Browser(ipc::page_address(&address, cwd)?));
+    }
+    if let Some(path) = args.value("file") {
+        let line = args
+            .value("line")
+            .map(|line| {
+                line.parse::<u32>()
+                    .map_err(|_| format!("--line {line} is not a line number."))
+            })
+            .transpose()?;
+        opens.push(Open::File { path, line });
+    } else if args.has("line") {
+        return Err("--line goes with --file.".into());
+    }
+    match opens.len() {
+        0 | 1 => Ok(opens.pop()),
+        _ => Err("Open one thing: a terminal, a chat, a browser page or a file.".into()),
+    }
+}
+
+/// Parses `ht2 workspace|tab|pane|actions …` into app actions, for a request from `cwd`.
+/// `ht2 workspace ls` is not one: it reads the layout instead.
+pub fn actions_command(
+    command: &str,
+    args: &[String],
+    cwd: &Path,
+) -> Result<ActionsCommand, String> {
+    let json_flag = ("json", None, false);
+    let focus_flag = ("focus", None, false);
+    if command == "actions" {
+        let args = Args::parse(args, &[json_flag])?;
+        let text = args.positional.join(" ");
+        let actions: Vec<AppAction> = serde_json::from_str(&text)
+            .map_err(|e| format!("The actions are not a valid JSON array of app actions: {e}"))?;
+        return Ok(ActionsCommand {
+            actions,
+            json: args.has("json"),
+        });
+    }
+    let (sub, rest) = args
+        .split_first()
+        .ok_or_else(|| format!("Name a {command} command. See ht2 layout help."))?;
+    let with = |extra: &[(&'static str, Option<char>, bool)], open: bool| {
+        let mut spec = vec![json_flag];
+        spec.extend_from_slice(extra);
+        if open {
+            spec.extend_from_slice(OPEN_FLAGS);
+        }
+        Args::parse(rest, &spec)
+    };
+    let unknown = || format!("Unknown command ht2 {command} {sub}. See ht2 layout help.");
+    let positional = |args: &Args, count: usize, usage: &str| {
+        if args.positional.len() == count {
+            Ok(args.positional.clone())
+        } else {
+            Err(format!("Usage: ht2 {command} {sub} {usage}"))
+        }
+    };
+    let (action, args) = match (command, sub.as_str()) {
+        ("workspace", "new") => {
+            let args = with(&[("name", None, true), focus_flag], true)?;
+            let action = AppAction::NewWorkspace {
+                folder: args.single()?.map(String::from),
+                name: args.value("name"),
+                open: open_from(&args, cwd)?,
+                focus: args.has("focus"),
+                label: None,
+            };
+            (action, args)
+        }
+        ("workspace", "show" | "select" | "focus") => {
+            let args = with(&[], false)?;
+            let [workspace] = <[String; 1]>::try_from(positional(&args, 1, "WORKSPACE")?).unwrap();
+            (AppAction::SelectWorkspace { workspace }, args)
+        }
+        ("workspace", "rename") => {
+            let args = with(&[], false)?;
+            let Some((workspace, name)) =
+                args.positional.split_first().filter(|(_, n)| !n.is_empty())
+            else {
+                return Err(format!("Usage: ht2 {command} {sub} WORKSPACE NAME…"));
+            };
+            let action = AppAction::RenameWorkspace {
+                workspace: workspace.clone(),
+                name: name.join(" "),
+            };
+            (action, args)
+        }
+        ("workspace", "close") => {
+            let args = with(&[], false)?;
+            let [workspace] = <[String; 1]>::try_from(positional(&args, 1, "WORKSPACE")?).unwrap();
+            (AppAction::CloseWorkspace { workspace }, args)
+        }
+        ("tab", "open" | "new") => {
+            let args = with(
+                &[("workspace", None, true), ("pane", None, true), focus_flag],
+                true,
+            )?;
+            positional(&args, 0, "[--workspace ID | --pane ID] OPEN")?;
+            let action = AppAction::OpenTab {
+                workspace: args.value("workspace"),
+                pane: args.value("pane"),
+                open: open_from(&args, cwd)?.unwrap_or(Open::Terminal { cwd: None }),
+                focus: args.has("focus"),
+                label: None,
+            };
+            (action, args)
+        }
+        ("tab", "move") => {
+            let args = with(&[("before", None, true)], false)?;
+            let [tab, pane] =
+                <[String; 2]>::try_from(positional(&args, 2, "TAB PANE [--before TAB]")?).unwrap();
+            let before = args.value("before");
+            (AppAction::MoveTab { tab, pane, before }, args)
+        }
+        ("tab", "focus") => {
+            let args = with(&[], false)?;
+            let [tab] = <[String; 1]>::try_from(positional(&args, 1, "TAB")?).unwrap();
+            (
+                AppAction::Focus {
+                    tab: Some(tab),
+                    pane: None,
+                },
+                args,
+            )
+        }
+        ("tab", "close") => {
+            let args = with(&[], false)?;
+            let [tab] = <[String; 1]>::try_from(positional(&args, 1, "TAB")?).unwrap();
+            (AppAction::CloseTab { tab }, args)
+        }
+        ("tab", "type") => {
+            let args = with(&[], false)?;
+            let Some((tab, text)) = args.positional.split_first().filter(|(_, t)| !t.is_empty())
+            else {
+                return Err(format!("Usage: ht2 {command} {sub} TAB TEXT…"));
+            };
+            let action = AppAction::Type {
+                tab: tab.clone(),
+                text: text.join(" "),
+                run: false,
+            };
+            (action, args)
+        }
+        ("pane", "split") => {
+            let args = with(
+                &[("pane", None, true), ("tab", None, true), focus_flag],
+                true,
+            )?;
+            let [edge] = <[String; 1]>::try_from(positional(
+                &args,
+                1,
+                "EDGE [--pane ID | --tab ID] [OPEN]",
+            )?)
+            .unwrap();
+            let edge: Edge = serde_json::from_value(serde_json::Value::String(edge.clone()))
+                .map_err(|_| format!("{edge} is not an edge: use left, right, top or bottom."))?;
+            let action = AppAction::Split {
+                pane: args.value("pane"),
+                tab: args.value("tab"),
+                edge,
+                open: open_from(&args, cwd)?,
+                focus: args.has("focus"),
+                label: None,
+            };
+            (action, args)
+        }
+        ("pane", "swap") => {
+            let args = with(&[], false)?;
+            let [pane, with] = <[String; 2]>::try_from(positional(&args, 2, "PANE PANE")?).unwrap();
+            (AppAction::SwapPanes { pane, with }, args)
+        }
+        ("pane", "resize") => {
+            let args = with(&[], false)?;
+            let [pane, ratio] =
+                <[String; 2]>::try_from(positional(&args, 2, "PANE RATIO")?).unwrap();
+            let ratio: f64 = ratio
+                .parse()
+                .map_err(|_| format!("{ratio} is not a ratio from 0.1 to 0.9."))?;
+            (AppAction::Resize { pane, ratio }, args)
+        }
+        ("pane", "focus") => {
+            let args = with(&[], false)?;
+            let [pane] = <[String; 1]>::try_from(positional(&args, 1, "PANE")?).unwrap();
+            (
+                AppAction::Focus {
+                    tab: None,
+                    pane: Some(pane),
+                },
+                args,
+            )
+        }
+        _ => return Err(unknown()),
+    };
+    Ok(ActionsCommand {
+        actions: vec![action],
+        json: args.has("json"),
+    })
+}
 
 /// A parsed `ht2 browser` command: the request for the app, and how to show its answer.
 #[derive(Debug, PartialEq)]
@@ -319,7 +628,8 @@ fn run(args: Vec<String>) -> Result<i32, String> {
         Some(
             command @ ("new" | "ls" | "list" | "status" | "resume" | "browse" | "b" | "open"
             | "browser" | "cd" | "diff" | "wait" | "archive" | "unarchive" | "config"
-            | "doctor" | "install" | "help" | "version"),
+            | "doctor" | "install" | "help" | "version" | "workspace" | "workspaces"
+            | "tab" | "pane" | "actions" | "layout"),
         ) => (command, &args[1..]),
         Some("-h" | "--help") => ("help", &args[1..]),
         Some("-V" | "--version") => ("version", &args[1..]),
@@ -451,6 +761,9 @@ fn run(args: Vec<String>) -> Result<i32, String> {
             Ok(0)
         }
         "browser" => browser(rest, &cwd),
+        "workspace" | "workspaces" | "tab" | "pane" | "actions" | "layout" => {
+            layout(command, rest, &cwd)
+        }
         "config" => {
             let args = Args::parse(rest, &[("path", None, false)])?;
             let dir = config_dir()?;
@@ -483,6 +796,7 @@ fn new(rest: &[String], cwd: &Path) -> Result<i32, String> {
             ("agent", Some('a'), true),
             ("model", Some('m'), true),
             ("wait", Some('w'), false),
+            ("background", None, false),
         ],
     )?;
     let folder = match args.value("project") {
@@ -502,7 +816,9 @@ fn new(rest: &[String], cwd: &Path) -> Result<i32, String> {
             return Err("The prompt from stdin is empty.".into());
         }
     }
-    let terminal = app_terminal();
+    let background = args.has("background");
+    // In the background the chat leaves this terminal alone and opens elsewhere.
+    let terminal = app_terminal().filter(|_| !background);
     if args.has("wait") && (terminal.is_some() || prompt.trim().is_empty()) {
         return Err(
             "--wait needs a prompt, and works only outside heffatron2000's own terminals.".into(),
@@ -518,8 +834,9 @@ fn new(rest: &[String], cwd: &Path) -> Result<i32, String> {
             branch: args.value("branch"),
             new_worktree: args.has("new-worktree"),
             terminal,
+            background,
         },
-        false,
+        background,
     )?;
     let id = task["id"].as_str().unwrap_or_default();
     // Inside the app this terminal is about to close, so there is nothing to print.
@@ -637,6 +954,138 @@ Now at {} · {}",
         }
     }
     Ok(0)
+}
+
+fn layout(command: &str, rest: &[String], cwd: &Path) -> Result<i32, String> {
+    let sub = rest.first().map(String::as_str);
+    let help = matches!(sub, Some("help" | "-h" | "--help"));
+    if command == "layout" || help || (sub.is_none() && command != "actions") {
+        println!("{LAYOUT_HELP}");
+        return Ok(0);
+    }
+    if matches!(command, "workspace" | "workspaces") && matches!(sub, Some("ls" | "list")) {
+        let args = Args::parse(&rest[1..], &[("json", None, false)])?;
+        args.single()?
+            .map_or(Ok(()), |_| Err("ls takes no arguments."))?;
+        let layout = ipc::call(&data_dir()?, &Request::Layout).unwrap_or_else(|| {
+            Err("heffatron2000 is not running, so it has no workspaces.".into())
+        })?;
+        if args.has("json") {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&layout).unwrap_or_default()
+            );
+        } else {
+            print_layout(&layout);
+        }
+        return Ok(0);
+    }
+    let mut rest = rest.to_vec();
+    // `ht2 actions` and `ht2 actions -` read the JSON from stdin.
+    if command == "actions" && rest.iter().all(|arg| arg == "-" || arg.starts_with("--")) {
+        rest.retain(|arg| arg != "-");
+        let mut text = String::new();
+        std::io::stdin()
+            .read_to_string(&mut text)
+            .map_err(|e| format!("Could not read the actions from stdin: {e}"))?;
+        rest.push(text);
+    }
+    let mut parsed = actions_command(command, &rest, cwd)?;
+    let tasks = history()?;
+    for action in &mut parsed.actions {
+        match action.open_mut() {
+            // A thread by ID prefix or title, as ht2 resume takes it.
+            Some(Open::Chat(Chat::Thread(query))) if !query.starts_with('@') => {
+                *query = select_thread(&tasks, Some(query), cwd)?.id.clone();
+            }
+            Some(Open::Chat(Chat::New(chat))) if chat.prompt.as_deref() == Some("-") => {
+                let mut prompt = String::new();
+                std::io::stdin()
+                    .read_to_string(&mut prompt)
+                    .map_err(|e| format!("Could not read the prompt from stdin: {e}"))?;
+                chat.prompt = Some(prompt);
+            }
+            _ => {}
+        }
+    }
+    let reply = send(
+        Request::Actions {
+            actions: parsed.actions,
+            folder: cwd.to_string_lossy().into(),
+            terminal: app_terminal(),
+        },
+        true,
+    )?;
+    let results: Vec<ActionResult> = serde_json::from_value(reply)
+        .map_err(|e| format!("Unreadable reply from heffatron2000: {e}"))?;
+    if parsed.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&results).unwrap_or_default()
+        );
+    } else {
+        for result in &results {
+            if result.ok {
+                println!("{}", result.summary);
+            } else {
+                eprintln!("{}", result.summary);
+            }
+        }
+    }
+    Ok(if results.iter().all(|result| result.ok) {
+        0
+    } else {
+        1
+    })
+}
+
+/// What `ht2 workspace ls` shows: each workspace, its panes and their tabs.
+fn print_layout(layout: &Value) {
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
+    let workspaces = list(&layout["workspaces"]);
+    if workspaces.is_empty() {
+        println!("No workspaces are open.");
+    }
+    for workspace in workspaces {
+        let shown = layout["active"] == workspace["id"];
+        println!(
+            "{}{}  {}  {}",
+            text(&workspace["id"]),
+            if shown { "*" } else { " " },
+            text(&workspace["name"]),
+            text(&workspace["folder"])
+        );
+        for pane in list(&workspace["panes"]) {
+            let focused = shown && layout["focusedPane"] == pane["id"];
+            println!(
+                "  pane {}{}  {}",
+                text(&pane["id"]),
+                if focused { "*" } else { " " },
+                text(&pane["area"])
+            );
+            for tab in list(&pane["tabs"]) {
+                let what = ["title", "url", "file", "cwd"]
+                    .iter()
+                    .map(|key| text(&tab[*key]))
+                    .find(|value| !value.is_empty())
+                    .unwrap_or_default();
+                let thread = text(&tab["thread"]);
+                println!(
+                    "    tab {}{}  {}  {}{}",
+                    text(&tab["id"]),
+                    if tab["active"] == true { "*" } else { " " },
+                    text(&tab["kind"]),
+                    what,
+                    if thread.is_empty() {
+                        String::new()
+                    } else {
+                        format!("  (thread {})", short(&thread))
+                    }
+                );
+            }
+        }
+    }
 }
 
 /// What `ht2 browser read` shows: the page's text, then its numbered elements.

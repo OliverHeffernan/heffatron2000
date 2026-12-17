@@ -55,6 +55,15 @@ struct HeffThread {
     base: Option<String>,
 }
 
+/// Why actions were refused, one sentence each, numbered from 1.
+pub fn refusal(rejected: &[(usize, String)]) -> String {
+    rejected
+        .iter()
+        .map(|(index, reason)| format!("Action {}: {reason}", index + 1))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// How many saved diffs a thread keeps, newest last; `ht2 diff` shows the latest.
 const SNAPSHOT_LIMIT: usize = 10;
 
@@ -85,6 +94,9 @@ pub struct Service {
     app_batches: Mutex<HashMap<String, String>>,
     /// How each thread's last batch of app actions went, shown to its next turn.
     app_results: Mutex<HashMap<String, Vec<crate::app_actions::ActionResult>>>,
+    /// `ht2`'s batches of app actions, waiting for the window's results.
+    app_waiters:
+        Mutex<HashMap<String, tokio::sync::oneshot::Sender<Vec<crate::app_actions::ActionResult>>>>,
 }
 struct Runtime {
     checkout: PathBuf,
@@ -140,6 +152,7 @@ impl Service {
             models: Mutex::new(HashMap::new()),
             app_batches: Mutex::new(HashMap::new()),
             app_results: Mutex::new(HashMap::new()),
+            app_waiters: Mutex::new(HashMap::new()),
         }))
     }
     /// Lets agents see and edit the app's config folder. Set once at startup.
@@ -1299,7 +1312,7 @@ impl Service {
         requests: Result<Vec<crate::app_actions::AppAction>, String>,
         hops: u32,
     ) -> Option<crate::app_actions::AppActionBatch> {
-        use crate::app_actions::{ActionResult, AppAction, Numbered, Open};
+        use crate::app_actions::{ActionResult, AppAction, Chat, Numbered, Open};
         let note =
             |text: String| self.note(&task.id, &format!("No app actions were applied: {text}"));
         if task.parent_id.is_some() {
@@ -1370,7 +1383,8 @@ impl Service {
                                 thread.harness,
                                 crate::app_actions::thread_folder(&thread)
                             ),
-                            terminal: None,
+                            thread: Some(thread.id.clone()),
+                            ..Default::default()
                         });
                         if let Some(label) = label {
                             threads.insert(label, thread.clone());
@@ -1381,14 +1395,10 @@ impl Service {
                 }
                 continue;
             }
-            let mut made_here = None;
-            if let Some(Open::Chat(id)) = action.open_mut() {
+            if let Some(Open::Chat(Chat::Thread(id))) = action.open_mut() {
                 if let Some(label) = id.strip_prefix('@') {
                     match threads.get(label) {
-                        Some(thread) => {
-                            *id = thread.id.clone();
-                            made_here = Some(thread);
-                        }
+                        Some(thread) => *id = thread.id.clone(),
                         None => {
                             rejected.push((index, format!("thread @{label} was not made.")));
                             continue;
@@ -1397,12 +1407,19 @@ impl Service {
                 }
                 unopened.retain(|thread| thread != id);
             }
+            let made_here = action
+                .clone()
+                .open_mut()
+                .and_then(|open| open.thread().map(String::from))
+                .and_then(|id| threads.values().find(|thread| thread.id == id).cloned());
             if let (AppAction::NewWorkspace { folder, .. }, Some(thread)) = (&mut action, made_here)
             {
-                folder.get_or_insert_with(|| crate::app_actions::thread_folder(thread));
+                folder.get_or_insert_with(|| crate::app_actions::thread_folder(&thread));
             }
             accepted.push(Numbered { index, action });
         }
+        let (mut accepted, failed) = self.start_chats(accepted, Some(task));
+        rejected.extend(failed);
         // A thread Heff makes is shown, as one the user starts would be: in a tab of the
         // workspace on screen, unless the block opened it somewhere itself.
         for (offset, thread) in unopened.into_iter().enumerate() {
@@ -1411,7 +1428,7 @@ impl Service {
                 action: AppAction::OpenTab {
                     workspace: None,
                     pane: None,
-                    open: Open::Chat(thread),
+                    open: Open::Chat(Chat::Thread(thread)),
                     focus: false,
                     label: None,
                 },
@@ -1424,7 +1441,7 @@ impl Service {
                 index: *index,
                 ok: false,
                 summary: error.clone(),
-                terminal: None,
+                ..Default::default()
             })
             .chain(made.iter().cloned())
             .collect();
@@ -1464,6 +1481,240 @@ impl Service {
             .insert(batch.id.clone(), task.id.clone());
         (self.emit)(Update::AppActions(batch.clone()));
         Some(batch)
+    }
+    /// Carries out app actions for `ht2`, which acts for the user like a palette command:
+    /// folders and files are relative to `root`, and every action is checked, and every
+    /// new chat started, before any reaches the window. `send` hands the batch to the
+    /// window, which answers through [`Self::app_actions_done`]; the results, with the IDs
+    /// of what each action made, come back here, in the order of the actions.
+    pub async fn cli_actions(
+        self: &Arc<Self>,
+        actions: Vec<crate::app_actions::AppAction>,
+        root: &Path,
+        send: impl FnOnce(crate::app_actions::AppActionBatch),
+    ) -> Result<Vec<crate::app_actions::ActionResult>, String> {
+        use crate::app_actions::{ACTIONS_PER_TURN, CLI_ID};
+        if actions.is_empty() || actions.len() > ACTIONS_PER_TURN {
+            return Err(format!(
+                "Ask for 1 to {ACTIONS_PER_TURN} app actions at a time."
+            ));
+        }
+        let tasks = self.state()?.tasks;
+        let (accepted, rejected) = crate::app_actions::check_in(actions, root, &tasks);
+        if !rejected.is_empty() {
+            return Err(refusal(&rejected));
+        }
+        let service = self.clone();
+        let (accepted, failed) =
+            tokio::task::spawn_blocking(move || service.start_chats(accepted, None))
+                .await
+                .map_err(|e| e.to_string())?;
+        let batch = crate::app_actions::AppActionBatch {
+            id: uuid::Uuid::new_v4().to_string(),
+            task_id: CLI_ID.into(),
+            actions: accepted,
+        };
+        let mut results: Vec<crate::app_actions::ActionResult> = failed
+            .into_iter()
+            .map(|(index, summary)| crate::app_actions::ActionResult {
+                index,
+                ok: false,
+                summary,
+                ..Default::default()
+            })
+            .collect();
+        if !batch.actions.is_empty() {
+            let (done, answer) = tokio::sync::oneshot::channel();
+            self.app_waiters
+                .lock()
+                .unwrap()
+                .insert(batch.id.clone(), done);
+            let id = batch.id.clone();
+            send(batch);
+            // A window still starting takes the batch once it has loaded.
+            match tokio::time::timeout(Duration::from_secs(60), answer).await {
+                Ok(Ok(applied)) => results.extend(applied),
+                _ => {
+                    self.app_waiters.lock().unwrap().remove(&id);
+                    return Err("The window did not answer. Check heffatron2000 before retrying; the actions may have run.".into());
+                }
+            }
+        }
+        results.sort_by_key(|result| result.index);
+        Ok(results)
+    }
+    /// Starts the new chats that checked actions open, `{"chat": {...}}`, and puts each
+    /// thread's ID in its place, so the window only opens existing threads. A workspace
+    /// made for a new chat without a folder of its own is in the thread's folder. `by` is
+    /// Heff, whose chats get their prompt as a message from it; without it the prompt is the
+    /// user's own first message, as for chats from init.lua and ht2. Returns the actions and,
+    /// for chats that could not start, their number and why.
+    pub fn start_chats(
+        self: &Arc<Self>,
+        actions: Vec<crate::app_actions::Numbered>,
+        by: Option<&Task>,
+    ) -> (Vec<crate::app_actions::Numbered>, Vec<(usize, String)>) {
+        use crate::app_actions::{AppAction, Chat, Open};
+        let mut accepted = Vec::new();
+        let mut rejected = Vec::new();
+        for mut numbered in actions {
+            let chat = match numbered.action.open_mut() {
+                Some(Open::Chat(Chat::New(chat))) => chat.clone(),
+                _ => {
+                    accepted.push(numbered);
+                    continue;
+                }
+            };
+            match self.start_chat(chat, by) {
+                Ok(thread) => {
+                    if let Some(open) = numbered.action.open_mut() {
+                        *open = Open::Chat(Chat::Thread(thread.id.clone()));
+                    }
+                    if let AppAction::NewWorkspace { folder, .. } = &mut numbered.action {
+                        folder.get_or_insert_with(|| crate::app_actions::thread_folder(&thread));
+                    }
+                    accepted.push(numbered);
+                }
+                Err(error) => rejected.push((numbered.index, format!("chat: {error}"))),
+            }
+        }
+        (accepted, rejected)
+    }
+    /// A new thread for `{"chat": {...}}`, started on its prompt if it has one.
+    fn start_chat(
+        self: &Arc<Self>,
+        chat: crate::app_actions::NewChat,
+        by: Option<&Task>,
+    ) -> Result<Task, String> {
+        let settings = self.settings()?;
+        let catalog: std::collections::BTreeMap<String, Vec<String>> = self
+            .model_catalog()
+            .into_iter()
+            .map(|(agent, models)| (agent, models.into_iter().map(|m| m.id).collect()))
+            .collect();
+        let (agent, model) = crate::app_actions::choose_agent(
+            chat.agent.as_deref(),
+            chat.model.as_deref(),
+            &catalog,
+            &settings.harness,
+            settings.model.as_deref(),
+        )?;
+        let place = chat.worktree.as_ref().or(chat.folder.as_ref());
+        let title = chat.title.clone().unwrap_or_else(|| {
+            let first = chat
+                .prompt
+                .as_deref()
+                .and_then(|p| p.lines().find(|l| !l.trim().is_empty()))
+                .map(|line| line.trim().to_string());
+            match first {
+                Some(first) if first.chars().count() > 60 => {
+                    first.chars().take(60).collect::<String>() + "…"
+                }
+                Some(first) => first,
+                None => {
+                    let name = place
+                        .and_then(|folder| Path::new(folder).file_name())
+                        .map(|name| name.to_string_lossy().into_owned());
+                    format!("Chat in {}", name.as_deref().unwrap_or("a scratch folder"))
+                }
+            }
+        });
+        let thread = match (&chat.worktree, &chat.folder, &chat.branch) {
+            // An existing checkout, worked in where it is, on whatever it has checked out.
+            (Some(worktree), _, _) => self.create_in_folder(
+                Path::new(worktree),
+                &title,
+                model,
+                Some(&agent),
+                None,
+                false,
+                None,
+            )?,
+            (None, Some(folder), Some(branch)) => {
+                let root = git::project_root(Path::new(folder)).map_err(|_| {
+                    format!("{folder} is not inside a Git repository, so it has no branches.")
+                })?;
+                let found = git::list_branches(&root)?
+                    .into_iter()
+                    .find(|b| &b.name == branch || &b.r#ref == branch);
+                match found {
+                    // A local branch checked out somewhere is worked on in that checkout.
+                    Some(found)
+                        if self
+                            .project_checkout(&root, &found.r#ref, &self.state()?.tasks)?
+                            .is_some() =>
+                    {
+                        self.create(
+                            &root.to_string_lossy(),
+                            &title,
+                            model,
+                            Some(CreateTaskOptions {
+                                branch_ref: found.r#ref,
+                                checkout_mode: CheckoutMode::Reuse,
+                                new_branch: None,
+                            }),
+                            Some(&agent),
+                            None,
+                            None,
+                            None,
+                        )?
+                    }
+                    // Another existing branch: a new worktree from it, as ht2 --branch does.
+                    Some(_) => self.create_in_folder(
+                        Path::new(folder),
+                        &title,
+                        model,
+                        Some(&agent),
+                        Some(branch.clone()),
+                        true,
+                        None,
+                    )?,
+                    // A new branch, in a new worktree from the folder's current branch.
+                    None => self.create_in_folder(
+                        Path::new(folder),
+                        &title,
+                        model,
+                        Some(&agent),
+                        None,
+                        true,
+                        Some(branch.clone()),
+                    )?,
+                }
+            }
+            (None, Some(folder), None) => self.create_in_folder(
+                Path::new(folder),
+                &title,
+                model,
+                Some(&agent),
+                None,
+                false,
+                None,
+            )?,
+            (None, None, _) => {
+                self.create("", &title, model, None, Some(&agent), None, None, None)?
+            }
+        };
+        if let Some(prompt) = chat.prompt {
+            let sent = match by.filter(|by| by.is_heff()) {
+                Some(heff) => self.deliver(
+                    &thread.id,
+                    Delivery {
+                        from: heff.id.clone(),
+                        prompt: prompts::delivered_prompt(heff, &prompt),
+                        text: prompt,
+                        hops: 1,
+                    },
+                ),
+                None => self.start(&thread.id, Action::Code(prompt, Vec::new())),
+            };
+            sent.map_err(|error| {
+                format!(
+                    "started thread {} but its prompt was not sent: {error}",
+                    thread.id
+                )
+            })?;
+        }
+        self.task(&thread.id)
     }
     /// Makes a thread Heff asked for, on the agent and model it chose or the defaults,
     /// and sends it its first task as a message from Heff.
@@ -1618,6 +1869,10 @@ impl Service {
         batch_id: &str,
         results: Vec<crate::app_actions::ActionResult>,
     ) -> Result<(), String> {
+        if let Some(waiter) = self.app_waiters.lock().unwrap().remove(batch_id) {
+            let _ = waiter.send(results);
+            return Ok(());
+        }
         let task_id = self
             .app_batches
             .lock()

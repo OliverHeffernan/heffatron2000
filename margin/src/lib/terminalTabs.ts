@@ -33,3 +33,7 @@ export const terminalTabs = {
     return programs.get(tabId);
   },
 };
+
+/** Tabs opened in the background, by app actions or ht2 without focus: their terminals
+ *  start without taking the keyboard from what the user is doing. */
+export const backgroundTabs = new Set<string>();

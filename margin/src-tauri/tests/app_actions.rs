@@ -191,12 +191,13 @@ async fn a_turn_sends_its_actions_to_the_window_and_sees_the_window_next_turn() 
                     ok: true,
                     summary: "Split pane p1: new pane p2".into(),
                     terminal: Some("t2".into()),
+                    ..Default::default()
                 },
                 ActionResult {
                     index: 1,
                     ok: false,
                     summary: "type: a program is running".into(),
-                    terminal: None,
+                    ..Default::default()
                 },
             ],
         )
@@ -354,4 +355,38 @@ fn browser_tabs_come_from_every_workspace_in_the_layout_report() {
         ]
     );
     assert!(app_actions::browser_tabs(&json!({})).is_empty());
+}
+
+#[test]
+fn only_heff_init_lua_and_ht2_start_chats() {
+    let root = tempfile::tempdir().unwrap();
+    let (service, _) = service(root.path());
+    let folder = root.path().join("notes");
+    fs::create_dir(&folder).unwrap();
+    let task = service
+        .create_in_folder(&folder, "Coder", None, None, None, false, None)
+        .unwrap();
+    let start = json!([{"action": "open_tab", "open": {"chat": {"prompt": "go"}}}]);
+    let (accepted, rejected) = checked(start, &task, std::slice::from_ref(&task));
+    assert!(accepted.is_empty());
+    assert!(rejected[0].1.contains("sub-threads"), "{rejected:?}");
+    // From init.lua or ht2, relative folders resolve, a workspace's folder is the
+    // chat's, and branch and worktree are not both allowed.
+    let actions: Vec<AppAction> = serde_json::from_value(json!([
+        {"action": "new_workspace", "folder": "notes", "open": {"chat": {"prompt": "go"}}},
+        {"action": "open_tab", "open": {"chat": {"branch": "a", "worktree": "notes"}}},
+        {"action": "open_tab", "open": {"chat": {"model": " "}}},
+    ]))
+    .unwrap();
+    let (accepted, rejected) = app_actions::check_in(actions, root.path(), &[]);
+    let notes = fs::canonicalize(&folder).unwrap();
+    let first = serde_json::to_value(&accepted[0]).unwrap();
+    assert_eq!(first["folder"], notes.to_string_lossy().as_ref());
+    assert_eq!(
+        first["open"]["chat"]["folder"],
+        notes.to_string_lossy().as_ref()
+    );
+    assert_eq!(rejected.len(), 2, "{rejected:?}");
+    assert!(rejected[0].1.contains("not both"));
+    assert!(rejected[1].1.contains("blank"));
 }

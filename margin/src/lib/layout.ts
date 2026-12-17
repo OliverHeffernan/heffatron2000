@@ -175,14 +175,20 @@ export function renameTab(root: Layout, tabId: string, name: string): Layout {
   return replaceTab(root, tabId, name.trim() ? { ...rest, name: name.trim() } : rest);
 }
 /** Adds `item` to a pane (the given one, else the first) and selects it. */
-export function addTab(root: Layout, item: WidgetTab, paneId?: string): Layout {
+/** Adds a tab to a pane, the first one by default, and shows it there unless `select` is
+ *  false, as for a tab opened in the background beside one on screen. */
+export function addTab(root: Layout, item: WidgetTab, paneId?: string, select = true): Layout {
   if (!root) return leaf(item);
   const panes = panesOf(root);
   const pane = panes.find((node) => node.id === paneId) ?? panes[0];
   return pane
     ? replacePane(root, pane.id, (current) =>
         "tabs" in current
-          ? { ...current, tabs: [...current.tabs, item], activeTab: item.id }
+          ? {
+              ...current,
+              tabs: [...current.tabs, item],
+              activeTab: select || !current.activeTab ? item.id : current.activeTab,
+            }
           : current,
       )
     : root;

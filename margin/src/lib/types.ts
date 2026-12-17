@@ -1,3 +1,4 @@
+import type { AppActionBatch } from "./appActions";
 export type TaskStatus =
   "idle" | "running" | "asking" | "needsApproval" | "error" | "interrupted";
 export interface Message {
@@ -151,6 +152,8 @@ export type CliRequest =
       taskId: string;
       folder: string;
       terminal: string | null;
+      /** Open it without switching workspace or focus. */
+      background?: boolean;
     }
   | {
       /** `ht2 browse`: a page in place of the terminal it ran in. `ht2 browser open` names
@@ -162,7 +165,10 @@ export type CliRequest =
       tab?: string | null;
     }
   /** `ht2 browser` needs tab `tab`'s page: load it, hidden if it is off screen. */
-  | { command: "loadBrowser"; tab: string };
+  | { command: "loadBrowser"; tab: string }
+  /** `ht2 workspace`, `tab`, `pane` and `actions`: app actions to apply and answer. What
+   *  names nothing is the tab of terminal `terminal`, else the workspace for `folder`. */
+  | { command: "appActions"; batch: AppActionBatch; folder: string; terminal: string | null };
 /** Where a terminal runs: a thread's worktree, or a workspace folder. */
 export type TerminalRoot = { taskId: string } | { folder: string };
 /** Reply text a running turn streamed into one of a thread's messages. */

@@ -48,6 +48,9 @@ pub enum Request {
         branch: Option<String>,
         new_worktree: bool,
         terminal: Option<String>,
+        /// Open the chat without switching workspace, focus or bringing the window forward.
+        #[serde(default)]
+        background: bool,
     },
     /// Show an existing thread as a chat, like Chat does with a new one.
     Resume {
@@ -68,6 +71,17 @@ pub enum Request {
     },
     /// `ht2 browser`: read and drive the app's browser tabs.
     Browser(BrowserRequest),
+    /// App actions, as init.lua's `heffatron.app` makes them, with folders and files
+    /// relative to `folder`. Where an action names no workspace, pane or tab, it is the
+    /// app terminal `terminal` that `ht2` runs in, or else the workspace for `folder`.
+    /// Answers with each action's result and the IDs it made.
+    Actions {
+        actions: Vec<crate::app_actions::AppAction>,
+        folder: String,
+        terminal: Option<String>,
+    },
+    /// The window's workspaces, panes and tabs, as it last reported them.
+    Layout,
 }
 
 /// What `ht2 browser` asks of the app's browser tabs. `tab` is a tab's ID or a prefix of
@@ -140,6 +154,9 @@ pub enum UiRequest {
         task_id: String,
         folder: String,
         terminal: Option<String>,
+        /// Open it without switching workspace or focus.
+        #[serde(default)]
+        background: bool,
     },
     /// Show `url` in a browser tab, in place of the app terminal `terminal`, else in the
     /// workspace for `folder`. `tab` is the new tab's ID when the app chose it.
@@ -153,6 +170,14 @@ pub enum UiRequest {
     /// Load browser tab `tab`'s page, hidden if it is off screen, for `ht2 browser` to
     /// drive. Its workspace stays where it is.
     LoadBrowser { tab: String },
+    /// Apply `ht2`'s app actions and answer with `app_actions_done`. Where an action names
+    /// nothing, it means the tab of the app terminal `terminal`, else the workspace for
+    /// `folder`.
+    AppActions {
+        batch: crate::app_actions::AppActionBatch,
+        folder: String,
+        terminal: Option<String>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -295,6 +320,7 @@ async fn handle(
                 task_id,
                 folder: workspace_folder(&folder)?,
                 terminal,
+                background: false,
             });
             Ok(summary(&task))
         }
@@ -324,6 +350,7 @@ async fn handle(
             branch,
             new_worktree,
             terminal,
+            background,
         } => {
             let task = tokio::task::spawn_blocking(move || {
                 chat(
@@ -344,9 +371,33 @@ async fn handle(
                 task_id: task.id.clone(),
                 folder: workspace_folder(&folder)?,
                 terminal,
+                background,
             });
             Ok(summary(&task))
         }
+        Request::Actions {
+            mut actions,
+            folder,
+            terminal,
+        } => {
+            expand_prefixes(&mut actions, service.layout().as_ref());
+            let root =
+                std::fs::canonicalize(&folder).map_err(|_| format!("{folder} is not a folder."))?;
+            let shown = workspace_folder(&folder)?;
+            let results = service
+                .cli_actions(actions, &root, |batch| {
+                    ui(UiRequest::AppActions {
+                        batch,
+                        folder: shown,
+                        terminal,
+                    })
+                })
+                .await?;
+            serde_json::to_value(results).map_err(|e| e.to_string())
+        }
+        Request::Layout => service
+            .layout()
+            .ok_or_else(|| "The window has not reported its workspaces yet.".into()),
     }
 }
 
@@ -407,6 +458,37 @@ pub fn page_address(typed: &str, base: &Path) -> Result<String, String> {
         })
         .collect();
     Ok(format!("https://duckduckgo.com/?q={query}"))
+}
+
+/// Replaces each workspace, pane or tab reference that is the start of exactly one ID in
+/// the window's layout with that ID, so `ht2` takes the short IDs it prints.
+fn expand_prefixes(actions: &mut [crate::app_actions::AppAction], layout: Option<&Value>) {
+    let Some(layout) = layout else { return };
+    let list = |value: &Value, key: &str| value[key].as_array().cloned().unwrap_or_default();
+    let mut ids: Vec<String> = Vec::new();
+    for workspace in list(layout, "workspaces") {
+        ids.extend(workspace["id"].as_str().map(String::from));
+        for pane in list(&workspace, "panes") {
+            ids.extend(pane["id"].as_str().map(String::from));
+            for tab in list(&pane, "tabs") {
+                ids.extend(tab["id"].as_str().map(String::from));
+            }
+        }
+    }
+    for action in actions {
+        for reference in action.references_mut() {
+            if reference.starts_with('@') || ids.contains(reference) {
+                continue;
+            }
+            let matching: Vec<&String> = ids
+                .iter()
+                .filter(|id| id.starts_with(&**reference))
+                .collect();
+            if let [id] = matching.as_slice() {
+                *reference = (*id).clone();
+            }
+        }
+    }
 }
 
 fn workspace_folder(folder: &str) -> Result<String, String> {

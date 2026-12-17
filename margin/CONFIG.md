@@ -88,7 +88,7 @@ A spec is `{ title = "…", description = "…", run = function }` or, instead o
 
 | | |
 |---|---|
-| `new_workspace{ folder, name, open, focus, as }` | `open` is `{ terminal = { cwd = "…" } }`, `{ chat = "thread ID" }`, `{ browser = "https://…" }` or `{ file = { path = "…", line = 1 } }` |
+| `new_workspace{ folder, name, open, focus, as }` | `open` is `{ terminal = { cwd = "…" } }`, `{ chat = "thread ID" }`, `{ chat = { … } }` for a new thread (below), `{ browser = "https://…" }` or `{ file = { path = "…", line = 1 } }` |
 | `select_workspace{ workspace }`, `rename_workspace{ workspace, name }`, `close_workspace{ workspace }` | `close_workspace` fails while any of its tabs is busy, as `close_tab` does. |
 | `open_tab{ workspace or pane, open, focus, as }` | |
 | `split{ pane or tab, edge = "left"/"right"/"top"/"bottom", open, focus, as }` | |
@@ -96,6 +96,27 @@ A spec is `{ title = "…", description = "…", run = function }` or, instead o
 | `type{ tab, text }` | Types into a shell's prompt without pressing Enter. |
 | `command("id")` | Runs one of the command palette's built-in commands, such as `"tab.file"` or `"pane.equalize"`; one that asks for something, such as a path, opens its picker. **Command IDs for key bindings…** in the palette lists every ID. |
 | `state()` | The window: `active`, `focusedPane` and `workspaces`, each with `id`, `name`, `folder` and `panes` (`id`, `area`, `tabs`). |
+
+`open = { chat = { prompt, agent, model, folder, title, branch = "…" | worktree = "…" } }` starts a new thread and opens its chat in the tab. Every field is optional:
+
+| | |
+|---|---|
+| `prompt` | Sent as the thread's first message, which starts it working. |
+| `agent`, `model` | As in the model picker; without them, the defaults for new threads. A model alone picks the agent that offers it. |
+| `folder` | The folder it works in: its Git checkout, on the branch checked out there, or the folder itself outside Git. Defaults to the new workspace's folder, else the workspace on screen's. |
+| `title` | Defaults to the prompt's first line. |
+| `branch` | A branch to work on: the checkout already on it, else a new worktree on it. A branch that does not exist yet is made from `folder`'s current branch. |
+| `worktree` | An existing checkout to work in, instead of `folder`. Give `branch` or `worktree`, not both. |
+
+```lua
+-- A workspace for a fix, with a thread already working on it, without leaving the screen you are on.
+heffatron.app.new_workspace({
+  folder = "~/code/app",
+  open = { chat = { prompt = "Fix the flaky login test", branch = "fix-login", model = "gpt-5" } },
+})
+```
+
+Nothing here changes the workspace on screen, the keyboard focus or the tab a visible pane shows unless it asks: `focus = true`, `focus{}` or `select_workspace{}`. A tab opened into a pane on screen waits behind the one shown. Every action can name any workspace, pane or tab by ID, on screen or not.
 
 Workspaces, panes and tabs are named by ID (from `state()`), `"active"` for what is on screen, or `"@label"` for something an earlier call in the same command made with `as = "label"`. Folders and files are relative to the workspace on screen; `~/` is your home folder. Changes apply in order after the function returns; one that fails is shown and skipped.
 

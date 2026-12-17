@@ -43,6 +43,8 @@ interface WorkspaceViewProps {
   setFolder: (folder: string) => void;
   tasks: Task[];
   active: boolean;
+  /** Start its tabs even while it is off screen, such as a terminal to type into. */
+  awake?: boolean;
   /** Just made: it rises and fades in. */
   entering?: boolean;
   update: (task: Task) => void;
@@ -56,10 +58,10 @@ interface WorkspaceViewProps {
  *  mounted, so its terminals keep running while another workspace is on screen. */
 export function WorkspaceView(props: WorkspaceViewProps) {
   const { workspace, setLayout, tasks, active, update, restore } = props;
-  const [visited, setVisited] = useState(active);
+  const [visited, setVisited] = useState(active || !!props.awake);
   useEffect(() => {
-    if (active) setVisited(true);
-  }, [active]);
+    if (active || props.awake) setVisited(true);
+  }, [active, props.awake]);
   // A browser tab `ht2 browser` needs mounts the workspace off screen, so its page loads.
   const [backgroundAsks, setBackgroundAsks] = useState(0);
   useEffect(() => {

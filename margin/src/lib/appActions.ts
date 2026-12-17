@@ -59,6 +59,11 @@ export interface ActionResult {
   summary: string;
   /** The terminal tab the action opened, which Heff may later type into. */
   terminal?: string;
+  /** What the action made or acted on, and the thread whose chat it shows. */
+  workspace?: string;
+  pane?: string;
+  tab?: string;
+  thread?: string;
 }
 /** What applying a batch changes besides the workspaces. */
 export interface Applied {
@@ -73,6 +78,8 @@ export interface Applied {
   clearHeff: boolean;
   /** Panes the batch opened, changed or focused something in. */
   touched: string[];
+  /** Tabs opened without focus, which must not take the keyboard when they start. */
+  background: string[];
 }
 
 /** Where a reference points: a workspace, and maybe a pane and a tab in it. */
@@ -87,12 +94,20 @@ interface Place {
  *  `trusted` batch is the user's own, from a palette command: it may close any tab or
  *  workspace, and what it opens is not marked as a thread's. Heff acts for the user, so
  *  it may close any tab or workspace too. No batch closes a tab `busy` reports, such as a
- *  terminal running a program: only the user can, after confirming. */
+ *  terminal running a program: only the user can, after confirming. `home` is what actions that name nothing, or
+ *  "here", act on, such as the tab of the terminal `ht2` ran in; null means nothing, so
+ *  they must name something. Without it they act where the thread's chat is, else on the
+ *  workspace on screen. Nothing changes the workspace on screen, the keyboard focus or the
+ *  tab a visible pane shows unless an action asks for focus. */
 export function applyAppActions(
   batch: AppActionBatch,
   start: Workspaces,
   focusedPane: string | undefined,
-  { trusted = false, busy = () => [] }: { trusted?: boolean; busy?: (tabs: WidgetTab[] | Layout) => Busy[] } = {},
+  {
+    trusted = false,
+    busy = () => [],
+    home,
+  }: { trusted?: boolean; busy?: (tabs: WidgetTab[] | Layout) => Busy[]; home?: string | null } = {},
 ): Applied {
   let { workspaces, active } = start;
   const labels = new Map<string, Place>();
@@ -101,6 +116,9 @@ export function applyAppActions(
   let focus: Applied["focus"] = null;
   let clearHeff = false;
   const touched = new Set<string>();
+  const background: string[] = [];
+  /** What the current action made or acted on, for its result. */
+  let ids: Pick<ActionResult, "workspace" | "pane" | "tab" | "thread"> = {};
   /** The terminal tab the current action opened, if any. */
   let openedTerminal: string | undefined;
   /** Where the current action moved an open chat from, for its result. */
@@ -117,6 +135,7 @@ export function applyAppActions(
   const shownPane = (item: Workspace) =>
     (focusedPane && item.id === active && paneOf(item, focusedPane)) || panesOf(item.layout)[0];
   const here = (): Place | undefined => {
+    if (home) return place(home);
     if (trusted) return undefined;
     for (const item of workspaces) {
       for (const pane of panesOf(item.layout)) {
@@ -126,6 +145,8 @@ export function applyAppActions(
     }
   };
   function place(reference: string | null | undefined): Place {
+    if (reference == null && home === null)
+      throw new Error("it names no workspace, pane or tab to act on (ht2 workspace ls lists them)");
     if (reference == null) return here() ?? place("active");
     if (reference === "here") {
       const found = here();
@@ -225,6 +246,17 @@ export function applyAppActions(
           ? `Neovim on ${tab.file.path}`
           : "terminal";
   const label = (action: AppAction) => (action.as ? ` as @${action.as}` : "");
+  /** Notes what an action made, for its result; a tab opened without focus stays in the
+   *  background. */
+  const made = (workspace: string, pane: string | undefined, tab: WidgetTab | undefined, focused = true) => {
+    ids = {
+      workspace,
+      ...(pane ? { pane } : {}),
+      ...(tab ? { tab: tab.id } : {}),
+      ...(tab?.widget === "chat" && tab.taskId ? { thread: tab.taskId } : {}),
+    };
+    if (tab && !focused) background.push(tab.id);
+  };
   const focusOn = (workspaceId: string, tabId: string) => {
     active = workspaceId;
     focus = { workspaceId, tabId };
@@ -259,6 +291,7 @@ export function applyAppActions(
         workspaces = [...workspaces, added];
         if (action.as) labels.set(action.as, { workspace: added.id, pane: pane.id, tab: tab.id });
         if (action.focus) focusOn(added.id, tab.id);
+        made(added.id, pane.id, tab, !!action.focus);
         return `Made workspace ${added.id} "${added.name}" in ${added.folder}, with ${describe(tab)} tab ${tab.id} in pane ${pane.id}${label(action)}.`;
       }
       case "select_workspace": {
@@ -266,6 +299,7 @@ export function applyAppActions(
         const tab = shownPane(item)?.activeTab;
         active = item.id;
         if (tab) focus = { workspaceId: item.id, tabId: tab };
+        made(item.id, undefined, undefined);
         return `Showed workspace ${item.id} "${item.name}".`;
       }
       case "rename_workspace": {
@@ -273,6 +307,7 @@ export function applyAppActions(
         workspaces = workspaces.map((space) =>
           space.id === item.id ? { ...space, name: action.name } : space,
         );
+        made(item.id, undefined, undefined);
         return `Renamed workspace ${item.id} to "${action.name}".`;
       }
       case "close_workspace": {
@@ -284,6 +319,7 @@ export function applyAppActions(
         const index = workspaces.indexOf(item);
         workspaces = workspaces.filter((space) => space.id !== item.id);
         if (active === item.id) active = workspaces[Math.min(index, workspaces.length - 1)]?.id ?? "";
+        made(item.id, undefined, undefined);
         return `Closed workspace ${item.id} "${item.name}".`;
       }
       case "open_tab": {
@@ -296,11 +332,13 @@ export function applyAppActions(
         const tab = tabFor(action.open, undefined, pane?.id);
         const target = space(item.id);
         if (!target) throw new Error("its workspace was closed to move the chat out of it");
-        const layout = addTab(target.layout, tab, pane?.id);
+        // A pane on screen keeps showing its tab unless the action asks for focus.
+        const layout = addTab(target.layout, tab, pane?.id, !!action.focus || item.id !== active);
         setLayout(item.id, layout);
         const holder = findTab(layout, tab.id)!.pane;
         if (action.as) labels.set(action.as, { workspace: item.id, pane: holder.id, tab: tab.id });
         if (action.focus) focusOn(item.id, tab.id);
+        made(item.id, holder.id, tab, !!action.focus);
         return `Opened ${describe(tab)} tab ${tab.id} in pane ${holder.id} of workspace ${item.id}${label(action)}.`;
       }
       case "split": {
@@ -311,6 +349,7 @@ export function applyAppActions(
           setLayout(item.id, splitTab(item.layout, tab.id, pane.id, action.edge, paneId));
           if (action.as) labels.set(action.as, { workspace: item.id, pane: paneId, tab: tab.id });
           if (action.focus) focusOn(item.id, tab.id);
+          made(item.id, paneId, tab);
           return `Moved tab ${tab.id} to new pane ${paneId} on the ${action.edge} of pane ${pane.id}${label(action)}.`;
         }
         const { item, pane } = action.tab
@@ -324,6 +363,7 @@ export function applyAppActions(
         setLayout(item.id, splitPane(target.layout, pane.id, action.edge, paneId, tab));
         if (action.as) labels.set(action.as, { workspace: item.id, pane: paneId, tab: tab.id });
         if (action.focus) focusOn(item.id, tab.id);
+        made(item.id, paneId, tab, !!action.focus);
         return `Split pane ${pane.id}: new pane ${paneId} on its ${action.edge} with ${describe(tab)} tab ${tab.id}${label(action)}.`;
       }
       case "move_tab": {
@@ -349,6 +389,7 @@ export function applyAppActions(
           if (!space(from.item.id)?.layout)
             workspaces = workspaces.filter((item) => item.id !== from.item.id);
         }
+        made(to.item.id, to.pane.id, from.tab);
         return `Moved tab ${from.tab.id} to pane ${to.pane.id}.`;
       }
       case "swap_panes": {
@@ -356,6 +397,7 @@ export function applyAppActions(
         const second = paneAt(action.with);
         if (first.item.id !== second.item.id) throw new Error("both panes must be in the same workspace");
         setLayout(first.item.id, movePane(first.item.layout, first.pane.id, second.pane.id));
+        made(first.item.id, undefined, undefined);
         return `Swapped panes ${first.pane.id} and ${second.pane.id}.`;
       }
       case "focus": {
@@ -368,17 +410,20 @@ export function applyAppActions(
             })();
         setLayout(item.id, selectTab(item.layout, tab.id));
         focusOn(item.id, tab.id);
+        made(item.id, findTab(item.layout, tab.id)?.pane.id, tab);
         return `Focused ${describe(tab)} tab ${tab.id}.`;
       }
       case "resize": {
         const { item, pane } = paneAt(action.pane);
         if (item.layout === pane) throw new Error("the pane is not split, so there is nothing to resize");
         setLayout(item.id, setRatio(item.layout, pane.id, action.ratio));
+        made(item.id, pane.id, undefined);
         return `Gave pane ${pane.id} ${Math.round(action.ratio * 100)}% of its split.`;
       }
       case "close_tab": {
         const { item, pane, tab } = tabAt(action.tab);
         closable(tab);
+        made(item.id, pane.id, tab);
         const layout = closeWidget(item.layout, pane.id, tab.id);
         if (!layout) {
           // Closing the last tab closes its workspace, which only its maker may do.
@@ -407,10 +452,11 @@ export function applyAppActions(
     try {
       openedTerminal = undefined;
       moved = "";
+      ids = {};
       const summary = run(action);
       if (action.action === "type") {
         typing.push({
-          result: { index: action.index, ok: true, summary: "" },
+          result: { index: action.index, ok: true, summary: "", tab: summary },
           tabId: summary,
           text: action.text,
           run: !!action.run,
@@ -422,6 +468,7 @@ export function applyAppActions(
           ok: true,
           summary: summary + moved,
           ...(openedTerminal ? { terminal: openedTerminal } : {}),
+          ...ids,
         });
         if (action.as) {
           const made = labels.get(action.as);
@@ -445,7 +492,15 @@ export function applyAppActions(
   for (const item of workspaces)
     for (const pane of panesOf(item.layout))
       if (before.get(pane.id) !== `${pane.activeTab} ${pane.tabs.map((tab) => tab.id)}`) touched.add(pane.id);
-  return { state: { workspaces, active }, results, focus, typing, clearHeff, touched: [...touched] };
+  return {
+    state: { workspaces, active },
+    results,
+    focus,
+    typing,
+    clearHeff,
+    touched: [...touched],
+    background,
+  };
 
   /** Notes the pane a reference ends up in, for Heff's exit animation. */
   function touch(reference: string) {

@@ -30,7 +30,7 @@ import {
   selectTab,
 } from "../../lib/layout";
 import { useKeyAction, useKeymap } from "../../lib/keymap";
-import { terminalTabs } from "../../lib/terminalTabs";
+import { backgroundTabs, terminalTabs } from "../../lib/terminalTabs";
 import type { CliRequest } from "../../lib/types";
 import { sidebarOrder, workspaceFor } from "../../lib/workspaces";
 import { useConfig } from "../ConfigProvider";
@@ -168,20 +168,29 @@ export function App() {
   /** The workspaces as last changed, so batches arriving together build on each other. */
   const latest = useRef({ workspaces, active });
   latest.current = { workspaces, active };
-  const applyBatch = useRef<(batch: AppActionBatch) => void>(() => {});
-  /** Applies app actions to the workspaces now; text to type follows once terminals run. */
-  function applyNow(batch: AppActionBatch, trusted: boolean) {
+  const applyBatch = useRef<(batch: AppActionBatch, home?: string | null) => void>(() => {});
+  /** Workspaces off screen whose terminals must start, to be typed into. */
+  const [awake, setAwake] = useState<ReadonlySet<string>>(new Set());
+  /** Applies app actions to the workspaces now; text to type follows once terminals run.
+   *  `home` is what actions that name nothing act on, as for `ht2`. */
+  function applyNow(batch: AppActionBatch, trusted: boolean, home?: string | null) {
     const busy = (tabs: Parameters<typeof busyReasons>[0]) => busyReasons(tabs, state.tasks);
-    const applied = applyAppActions(batch, latest.current, focusedPaneId(), { trusted, busy });
+    const applied = applyAppActions(batch, latest.current, focusedPaneId(), { trusted, busy, home });
     latest.current = applied.state;
     spaces.replace(applied.state);
+    for (const tab of applied.background) backgroundTabs.add(tab);
+    const typedIn = applied.typing.flatMap(
+      ({ tabId }) => applied.state.workspaces.find((item) => findTab(item.layout, tabId))?.id ?? [],
+    );
+    if (typedIn.length) setAwake((current) => new Set([...current, ...typedIn]));
     if (applied.focus) show(applied.focus.workspaceId, applied.focus.tabId);
     if (batch.taskId === HEFF_ID) heffApplied({ panes: applied.touched });
     if (applied.clearHeff) requestHeffClear();
     return applied;
   }
-  applyBatch.current = (batch) => {
-    const applied = applyNow(batch, false);
+  applyBatch.current = (batch, home) => {
+    // ht2 acts for the user, like the palette; agents' and Heff's batches do not.
+    const applied = applyNow(batch, home !== undefined, home);
     void Promise.all(
       applied.typing.map(async ({ result, tabId, text, run }): Promise<ActionResult> => {
         const failure = await typeInto(tabId, text, run).catch((error) => errorText(error));
@@ -443,7 +452,29 @@ export function App() {
   /** Shows a thread as a chat tab: in place of the app terminal `ht2` ran in; else where
    *  it is already open; else in the workspace for `folder` (made if there is none), or
    *  the workspace on screen when no folder is given. */
-  function openChat(taskId: string, where: { terminal?: string | null; folder?: string }) {
+  function openChat(
+    taskId: string,
+    where: { terminal?: string | null; folder?: string; background?: boolean },
+  ) {
+    if (where.background) {
+      // Beside what is on screen, without switching to it or taking focus.
+      const open = workspaces.some((item) =>
+        panesOf(item.layout).some((pane) =>
+          pane.tabs.some((tab) => tab.widget === "chat" && tab.taskId === taskId),
+        ),
+      );
+      if (open) return;
+      const item = chatTab(taskId);
+      backgroundTabs.add(item.id);
+      const target = where.folder ? workspaceFor(workspaces, where.folder) : undefined;
+      if (target) {
+        spaces.setLayout(target.id, (layout) => addTab(layout, item, undefined, target.id !== active));
+      } else {
+        const added = spaces.create(where.folder ?? "~", !workspace);
+        spaces.setLayout(added.id, leaf(item));
+      }
+      return;
+    }
     const tabId = where.terminal ? terminalTabs.tabOf(where.terminal) : undefined;
     const holder = tabId && workspaces.find((item) => findTab(item.layout, tabId));
     if (tabId && holder) {
@@ -547,12 +578,24 @@ export function App() {
       loadInBackground(request.tab);
       return;
     }
+    if (request.command === "appActions") {
+      // What names nothing is the tab of the terminal ht2 ran in, else its folder's
+      // workspace; never what happens to be on screen.
+      const tab = request.terminal ? terminalTabs.tabOf(request.terminal) : undefined;
+      const home = tab ?? workspaceFor(latest.current.workspaces, request.folder)?.id ?? null;
+      applyBatch.current(request.batch, home);
+      return;
+    }
     // Reload first: the thread is newer than this list.
     void api
       .getState()
       .then((next) => {
         setState(next);
-        openChat(request.taskId, { terminal: request.terminal, folder: request.folder });
+        openChat(request.taskId, {
+          terminal: request.terminal,
+          folder: request.folder,
+          background: request.background,
+        });
       })
       .catch((failure) => setError(errorText(failure)));
   }
@@ -671,6 +714,7 @@ export function App() {
                     mode={navMode}
                     setMode={setNavMode}
                     focusRequest={focusRequest?.workspaceId === item.id ? focusRequest : undefined}
+                    awake={awake.has(item.id)}
                   />
                 ))}
             </main>

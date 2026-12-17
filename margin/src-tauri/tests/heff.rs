@@ -379,12 +379,14 @@ async fn heffs_terminals_are_remembered_from_the_window_and_forgotten_when_close
                     ok: true,
                     summary: "Opened terminal tab tab-1".into(),
                     terminal: Some("tab-1".into()),
+                    ..Default::default()
                 },
                 ActionResult {
                     index: 1,
                     ok: true,
                     summary: "Ran make".into(),
                     terminal: None,
+                    ..Default::default()
                 },
             ],
         )
@@ -692,6 +694,7 @@ async fn clearing_heff_forgets_its_conversation_session_and_terminals() {
                 ok: true,
                 summary: "Opened".into(),
                 terminal: Some("t1".into()),
+                ..Default::default()
             }],
         )
         .unwrap();

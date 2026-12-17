@@ -21,12 +21,18 @@ use tauri::{AppHandle, Emitter, Manager, State};
 struct CliInbox(Mutex<Vec<ipc::UiRequest>>);
 
 /// Hands an `ht2` request to the window. A chat or page a person asked to see brings the
-/// window forward; browser tabs that `ht2 browser` opens or loads stay in the background.
+/// window forward, as do app actions that ask for focus; anything opened in the
+/// background, such as `ht2 --background` chats and `ht2 browser` tabs, leaves it be.
 pub(crate) fn to_window(handle: &AppHandle, request: ipc::UiRequest) {
-    let raise = matches!(
-        request,
-        ipc::UiRequest::ShowChat { .. } | ipc::UiRequest::ShowBrowser { tab: None, .. }
-    );
+    let raise = match &request {
+        ipc::UiRequest::ShowChat { background, .. } => !background,
+        ipc::UiRequest::ShowBrowser { tab, .. } => tab.is_none(),
+        ipc::UiRequest::AppActions { batch, .. } => batch
+            .actions
+            .iter()
+            .any(|numbered| numbered.action.asks_focus()),
+        ipc::UiRequest::LoadBrowser { .. } => false,
+    };
     handle.state::<CliInbox>().0.lock().unwrap().push(request);
     let _ = handle.emit("margin://cli", ());
     if !raise {
@@ -142,7 +148,7 @@ struct LuaRun {
 }
 
 fn check_run(
-    service: &Service,
+    service: &Arc<Service>,
     recorded: config::Recorded,
     folder: Option<String>,
 ) -> Result<LuaRun, String> {
@@ -155,6 +161,15 @@ fn check_run(
     let (accepted, rejected) = margin_core::app_actions::check_in(actions, &root, &tasks);
     if !rejected.is_empty() {
         let reasons: Vec<String> = rejected
+            .into_iter()
+            .map(|(index, reason)| format!("change {}: {reason}", index + 1))
+            .collect();
+        return Err(reasons.join(" "));
+    }
+    // New chats, { chat = { prompt, … } }, start here; the window opens them by ID.
+    let (accepted, failed) = service.start_chats(accepted, None);
+    if !failed.is_empty() {
+        let reasons: Vec<String> = failed
             .into_iter()
             .map(|(index, reason)| format!("change {}: {reason}", index + 1))
             .collect();
