@@ -66,28 +66,11 @@ export function metadataLines(hunk: Hunk) {
   return hunk.diff.split("\n").filter((line) => line && !gitHeader.test(line));
 }
 
-const languages: Record<string, string> = {
-  ts: "typescript",
-  tsx: "typescript",
-  js: "typescript",
-  jsx: "typescript",
-  mjs: "typescript",
-  json: "json",
-  py: "python",
-  rs: "rust",
-  sh: "bash",
-  zsh: "bash",
-  bash: "bash",
-  html: "xml",
-  xml: "xml",
-  svg: "xml",
-  vue: "xml",
-};
-
-/** The highlighting language for a file, from its extension. */
+/** The highlighting language for a file: its extension, or its name when it has none
+ *  (Dockerfile, Makefile). Code registers the languages with these as aliases and shows
+ *  any other as plain text. */
 export function diffLanguage(path: string) {
-  const extension = path.split(".").at(-1)!.toLowerCase();
-  return languages[extension] ?? "plaintext";
+  return path.split("/").at(-1)!.split(".").at(-1)!.toLowerCase();
 }
 
 const statuses: Record<string, string> = {

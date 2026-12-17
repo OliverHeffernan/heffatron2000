@@ -161,31 +161,6 @@
   color: var(--fg);
   white-space: pre;
 }
-.tool-call .hljs-keyword,
-.tool-call .hljs-selector-tag,
-.tool-call .hljs-literal {
-  color: var(--syntax-keyword);
-}
-.tool-call .hljs-string,
-.tool-call .hljs-addition {
-  color: var(--syntax-string);
-}
-.tool-call .hljs-number,
-.tool-call .hljs-attr,
-.tool-call .hljs-built_in {
-  color: var(--syntax-number);
-}
-.tool-call .hljs-variable,
-.tool-call .hljs-title {
-  color: var(--syntax-function);
-}
-.tool-call .hljs-comment,
-.tool-call .hljs-meta {
-  color: var(--syntax-comment);
-}
-.tool-call .hljs-deletion {
-  color: var(--red);
-}
 .coding .message.thread {
   width: fit-content;
   max-width: 85%;

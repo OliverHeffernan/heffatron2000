@@ -4,6 +4,7 @@ import type { DemoExample } from "../../lib/demo";
 const examples: [DemoExample, string][] = [
   ["finished", "Finished task"],
   ["artifacts", "Inline HTML artifact"],
+  ["diagrams", "Diagrams and code"],
   ["secrets", "Secret requested"],
   ["threads", "Thread activity"],
   ["subthreads", "Sub-threads"],

@@ -11,6 +11,17 @@ import "./SentMessageCard.css";
  *  can tell whether its messages were delivered. Unset outside a chat's messages. */
 export const MessageOrigin = createContext<{ taskId?: string; messageId: string } | null>(null);
 
+/** Whether the reply being rendered is still streaming in: the last message of a thread
+ *  that is still working, so its code blocks may be incomplete. */
+export function useStreamingReply() {
+  const tasks = useContext(AllTasks);
+  const origin = useContext(MessageOrigin);
+  const sender = origin?.taskId ? tasks.find((task) => task.id === origin.taskId) : undefined;
+  return (
+    !!sender && ["running", "asking"].includes(sender.status) && sender.messages.at(-1)?.id === origin?.messageId
+  );
+}
+
 interface SentMessage {
   to: string;
   text: string;
@@ -186,13 +197,9 @@ function SentMessageCard({ entry }: { entry: SentMessage }) {
  *  not parse is shown as `fallback`, its code, except while the reply is still streaming,
  *  when a placeholder stands in until the JSON is complete. */
 export function SentMessages({ code, fallback }: { code: string; fallback: ReactNode }) {
-  const tasks = useContext(AllTasks);
-  const origin = useContext(MessageOrigin);
+  const streaming = useStreamingReply();
   const entries = parseSentMessages(code);
   if (!entries) {
-    const sender = origin?.taskId ? tasks.find((task) => task.id === origin.taskId) : undefined;
-    const streaming =
-      sender && ["running", "asking"].includes(sender.status) && sender.messages.at(-1)?.id === origin?.messageId;
     if (!streaming) return <>{fallback}</>;
     return (
       <div className="sent-messages">

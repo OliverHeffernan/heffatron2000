@@ -1,0 +1,9 @@
+/* Highlighted code everywhere it appears: chat code blocks, tool calls and diffs. */
+.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-tag, .hljs-name, .hljs-bullet { color: var(--syntax-keyword); }
+.hljs-string, .hljs-addition, .hljs-regexp { color: var(--syntax-string); }
+.hljs-number, .hljs-attr, .hljs-attribute, .hljs-built_in, .hljs-symbol, .hljs-type { color: var(--syntax-number); }
+.hljs-variable, .hljs-title, .hljs-section, .hljs-selector-class, .hljs-selector-id, .hljs-selector-pseudo { color: var(--syntax-function); }
+.hljs-comment, .hljs-meta, .hljs-quote { color: var(--syntax-comment); }
+.hljs-deletion { color: var(--red); }
+.hljs-strong { font-weight: 600; }
+.hljs-emphasis { font-style: italic; }

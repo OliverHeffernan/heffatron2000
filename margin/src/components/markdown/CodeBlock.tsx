@@ -2,6 +2,7 @@ import { Children, isValidElement, useContext, type ReactNode } from "react";
 import { SentMessages } from "../messages/SentMessageCard";
 import { HtmlArtifact } from "./HtmlArtifact";
 import { MarkdownContext } from "./context";
+import { MermaidDiagram } from "./MermaidDiagram";
 
 type CodeChild = { className?: string; children?: ReactNode };
 
@@ -18,6 +19,10 @@ export function CodeBlock({ children }: { children?: ReactNode }) {
   if (artifacts && language === "language-send-message") {
     const code = isValidElement<CodeChild>(child) ? child.props.children : "";
     return <SentMessages code={String(code ?? "")} fallback={<pre>{children}</pre>} />;
+  }
+  if (artifacts && language === "language-mermaid") {
+    const code = isValidElement<CodeChild>(child) ? child.props.children : "";
+    return <MermaidDiagram code={String(code ?? "")} fallback={<pre>{children}</pre>} />;
   }
   // The app starts these; each one is shown as its own sub-thread row instead.
   if (artifacts && language === "language-sub-threads") return null;

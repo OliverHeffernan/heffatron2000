@@ -84,7 +84,7 @@ const demoHarnessName = (harness: string) =>
   demoHarnesses.find((item) => item.id === harness)?.name ?? harness;
 
 export type DemoExample =
-  "finished" | "artifacts" | "secrets" | "threads" | "subthreads" | "failed" | "stale" | "approval" | "empty";
+  "finished" | "artifacts" | "diagrams" | "secrets" | "threads" | "subthreads" | "failed" | "stale" | "approval" | "empty";
 const now = () => new Date().toISOString();
 let sequence = 0;
 const id = () => `demo-${++sequence}`;
@@ -176,6 +176,53 @@ td:last-child{color:var(--accent)}tr:last-child td:last-child{color:#efbc98}
 <tr><td>POST / PUT / DELETE</td><td>Any status</td><td>Do not replay</td></tr></tbody></table>
 </main>
 \`\`\`\n\nUse **Source** to inspect the HTML. The preview cannot run scripts, load external resources, or access your files.`,
+      ),
+    ];
+    return [task];
+  }
+  if (kind === "diagrams") {
+    const task = example("finished")[0];
+    task.messages = [
+      message("user", "How does a retried request flow through the client?"),
+      message(
+        "assistant",
+        `**Illustrative reply**, not a live model result. A read is retried within the budget; a write is never replayed.
+
+\`\`\`mermaid
+flowchart LR
+  Request[Send request] --> Ok{2xx?}
+  Ok -->|yes| Done([Return response])
+  Ok -->|no| Read{GET or HEAD?}
+  Read -->|yes| Budget{Budget left?}
+  Budget -->|yes| Wait[Back off] --> Request
+  Read -->|no| Fail([Surface error])
+  Budget -->|no| Fail
+\`\`\`
+
+The decision lives in one function:
+
+\`\`\`ts
+// Only idempotent reads are retried, and only for transient statuses.
+export function shouldRetry(method: string, status: number, attempt: number): boolean {
+  const transient = [429, 502, 503, 504].includes(status);
+  return ["GET", "HEAD"].includes(method) && transient && attempt < MAX_ATTEMPTS;
+}
+\`\`\`
+
+Its limits are configurable:
+
+\`\`\`yaml
+retry:
+  max_attempts: 3 # including the first request
+  backoff_ms: [200, 800]
+\`\`\`
+
+This sketch has a syntax error, so it stays as code:
+
+\`\`\`mermaid
+flowchart TD
+  Request --> 
+\`\`\``,
       ),
     ];
     return [task];

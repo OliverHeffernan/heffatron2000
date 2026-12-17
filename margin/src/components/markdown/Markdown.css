@@ -32,10 +32,3 @@
 .markdown tbody tr:last-child td { border-bottom: 0; }
 .markdown th { background: var(--panel); color: var(--fg); font-weight: 600; text-align: left; white-space: nowrap; }
 .markdown tbody tr:nth-child(even) { background: color-mix(in srgb, var(--panel) 45%, transparent); }
-
-.markdown .hljs-keyword, .markdown .hljs-selector-tag, .markdown .hljs-literal, .markdown .hljs-tag, .markdown .hljs-name { color: var(--syntax-keyword); }
-.markdown .hljs-string, .markdown .hljs-addition { color: var(--syntax-string); }
-.markdown .hljs-number, .markdown .hljs-attr, .markdown .hljs-built_in { color: var(--syntax-number); }
-.markdown .hljs-variable, .markdown .hljs-title { color: var(--syntax-function); }
-.markdown .hljs-comment, .markdown .hljs-meta { color: var(--syntax-comment); }
-.markdown .hljs-deletion { color: var(--red); }
