@@ -114,3 +114,48 @@ pub fn list(root: &Path, path: &str) -> Result<Vec<FileEntry>, String> {
     });
     Ok(entries)
 }
+
+/// A Markdown file as a markdown tab shows it.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkdownFile {
+    pub text: String,
+    /// When the file last changed, in milliseconds since the Unix epoch.
+    pub modified: u64,
+}
+
+const MARKDOWN_LIMIT: u64 = 2 * 1024 * 1024;
+
+/// Whether a path names a Markdown file, by its extension.
+pub fn is_markdown(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| ["md", "markdown", "mdx"].contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// Reads a Markdown file for a markdown tab, or None when it has not changed since
+/// `since`, the `modified` of the last read, so a tab can check often for little cost.
+pub fn read_markdown(path: &Path, since: Option<u64>) -> Result<Option<MarkdownFile>, String> {
+    if !is_markdown(path) {
+        return Err(format!("{} is not a Markdown file.", path.display()));
+    }
+    let meta = fs::metadata(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{} is not a file.", path.display()));
+    }
+    if meta.len() > MARKDOWN_LIMIT {
+        return Err(format!("{} is larger than 2 MB.", path.display()));
+    }
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |time| time.as_millis() as u64);
+    if since == Some(modified) {
+        return Ok(None);
+    }
+    let bytes = fs::read(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+    let text =
+        String::from_utf8(bytes).map_err(|_| format!("{} is not UTF-8 text.", path.display()))?;
+    Ok(Some(MarkdownFile { text, modified }))
+}

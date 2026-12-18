@@ -390,3 +390,32 @@ fn only_heff_init_lua_and_ht2_start_chats() {
     assert!(rejected[0].1.contains("not both"));
     assert!(rejected[1].1.contains("blank"));
 }
+
+#[test]
+fn markdown_tabs_open_only_markdown_files_by_their_full_path() {
+    let fixture = tempfile::tempdir().unwrap();
+    let service = Service::open(fixture.path().join("state"), |_| {}).unwrap();
+    let task = service.create_task("", "Docs", None).unwrap();
+    let root = Path::new(&task.worktree_path);
+    fs::write(root.join("README.md"), "# Hi\n").unwrap();
+    fs::write(root.join("notes.txt"), "hi\n").unwrap();
+    let (accepted, rejected) = checked(
+        json!([
+            {"action": "open_tab", "open": {"markdown": "README.md"}},
+            {"action": "open_tab", "open": {"markdown": "notes.txt"}},
+            {"action": "open_tab", "open": {"markdown": "missing.md"}},
+        ]),
+        &task,
+        &service.state().unwrap().tasks,
+    );
+    let readme = fs::canonicalize(root.join("README.md")).unwrap();
+    assert_eq!(accepted.len(), 1);
+    assert_eq!(
+        accepted[0]["open"],
+        json!({"markdown": readme.to_str().unwrap()})
+    );
+    assert_eq!(
+        rejected.iter().map(|(index, _)| *index).collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+}

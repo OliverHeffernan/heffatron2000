@@ -25,6 +25,7 @@ Previously called Margin. The source directory and internal protocol names still
 - Native terminals (xterm.js on a real PTY) with 24-bit colour, bundled Nerd Font symbols and a WebGL renderer. Shells and Neovim get `TERM=xterm-256color` and `COLORTERM=truecolor`, plus `HT2_TERMINAL` (the session's ID) and `HT2_DATA_DIR`, and the app's own `ht2` first on `PATH`, so `ht2` in a terminal always talks to the app it runs in.
 - Terminal commands run directly on your machine, **outside any agent's sandbox and approval flow**. Deliberately detached or disowned jobs may outlive their terminal.
 - File references in chats open **Neovim** in a terminal tab beside the chat, at the referenced line, in that chat's worktree.
+- **Markdown tabs** render a Markdown file the way chats render replies, with Mermaid diagrams, highlighted code blocks and tables, and redraw it whenever the file is saved. Open one with **Preview Markdown…** in the command palette, or ask an agent or Heff. Links to other Markdown files open in the same tab; links to other files open in Neovim.
 
 ### Chats
 

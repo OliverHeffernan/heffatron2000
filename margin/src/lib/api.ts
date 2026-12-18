@@ -5,6 +5,7 @@ import type {
   Branch,
   CliRequest,
   FileEntry,
+  MarkdownFile,
   HarnessInfo,
   MarginApi,
   ModelOption,
@@ -53,6 +54,7 @@ export const desktopApi: MarginApi = {
   approve: (taskId, approvalId, decision) => invoke("approve", { taskId, approvalId, decision }),
   refreshTask: (taskId) => invoke<Task>("refresh_task", { taskId }),
   listFiles: (taskId, path) => invoke<FileEntry[]>("list_files", { taskId, path }),
+  readMarkdown: (path, since) => invoke<MarkdownFile | null>("read_markdown", { path, since }),
   listBranches: (taskId) => invoke<Branch[]>("list_branches", { taskId }),
   compareBranch: (taskId, baseRef) => invoke<Snapshot>("compare_branch", { taskId, baseRef }),
   openTerminal: (root, cols, rows, file) =>

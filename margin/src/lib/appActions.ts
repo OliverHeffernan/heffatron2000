@@ -6,6 +6,7 @@ import {
   findTab,
   layoutRegions,
   leaf,
+  markdownTab,
   movePane,
   moveTab,
   panesOf,
@@ -32,6 +33,7 @@ export type Open =
   | { terminal: { cwd?: string } }
   | { chat: string }
   | { browser: string }
+  | { markdown: string }
   | { file: { path: string; line?: number } };
 export type AppAction = { index: number; as?: string; focus?: boolean } & (
   | { action: "new_workspace"; folder: string; name?: string; open?: Open }
@@ -206,6 +208,7 @@ export function applyAppActions(
     if (!open) return shell(fallback);
     if ("terminal" in open) return shell(open.terminal.cwd);
     if ("browser" in open) return opened(browserTab(open.browser));
+    if ("markdown" in open) return opened(markdownTab(open.markdown));
     if ("file" in open) {
       const { path, line } = open.file;
       const file = { path, ...(line ? { line } : {}) };
@@ -242,6 +245,8 @@ export function applyAppActions(
       ? "chat"
       : tab.widget === "browser"
         ? `browser on ${tab.url}`
+        : tab.widget === "markdown"
+          ? `Markdown preview of ${tab.path}`
         : tab.file
           ? `Neovim on ${tab.file.path}`
           : "terminal";
@@ -546,6 +551,7 @@ export function layoutReport(state: Workspaces, focusedPane: string | undefined,
               : {}),
             ...(tab.cwd ? { cwd: tab.cwd } : {}),
             ...(tab.url ? { url: tab.url } : {}),
+            ...(tab.path ? { path: tab.path } : {}),
             ...(tab.file ? { file: tab.file.path } : {}),
             ...(tab.openedBy ? { openedBy: tab.openedBy } : {}),
           })),

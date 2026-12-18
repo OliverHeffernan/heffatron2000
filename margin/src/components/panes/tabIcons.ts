@@ -1,4 +1,5 @@
 import {
+  BookOpen,
   Braces,
   File,
   FileCode2,
@@ -17,6 +18,7 @@ import { programIcon, tile, type TabIcon } from "./programIcons";
 const editor = "#57a143";
 const chat = tile("chat", MessageSquare, "var(--accent)");
 const web = tile("browser", Globe, "#3b82f6");
+const document = tile("markdown", BookOpen, "#8b5cf6");
 
 /** Browser tabs' page icons as data URLs, by tab ID. */
 let favicons: Record<string, string> = {};
@@ -60,6 +62,7 @@ function faviconIcon(src: string): TabIcon {
 export function tabIcon(item: WidgetTab, program?: string): TabIcon {
   if (item.widget === "chat") return chat;
   if (item.widget === "browser") return favicons[item.id] ? faviconIcon(favicons[item.id]) : web;
+  if (item.widget === "markdown") return document;
   if (!item.file) return programIcon(program);
   const glyph = fileGlyph(item.file.path);
   return tile(`file:${fileGlyphs.indexOf(glyph)}`, glyph, editor);

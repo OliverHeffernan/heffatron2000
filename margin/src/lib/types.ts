@@ -43,6 +43,11 @@ export interface ChangedFile {
   binary: boolean;
   omitted: boolean;
 }
+export interface MarkdownFile {
+  text: string;
+  /** When the file last changed, in milliseconds since the Unix epoch. */
+  modified: number;
+}
 export interface Snapshot {
   id: string;
   createdAt: string;
@@ -240,6 +245,9 @@ export interface MarginApi {
   approve(taskId: string, approvalId: string, decision: "accept" | "decline"): Promise<void>;
   refreshTask(taskId: string): Promise<Task>;
   listFiles(taskId: string, path: string): Promise<FileEntry[]>;
+  /** A Markdown file's text, or null when it has not changed since `since`, the
+   *  `modified` of the last read. */
+  readMarkdown(path: string, since?: number | null): Promise<MarkdownFile | null>;
   listBranches(taskId: string): Promise<Branch[]>;
   compareBranch(taskId: string, baseRef: string): Promise<Snapshot>;
   openTerminal(

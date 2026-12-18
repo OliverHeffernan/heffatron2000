@@ -148,6 +148,7 @@ export function workspaceSummary(workspace: Workspace, tasks: Task[]) {
     .filter((task): task is Task => Boolean(task));
   const terminals = tabs.filter((item) => item.widget === "terminal").length;
   const browsers = tabs.filter((item) => item.widget === "browser").length;
+  const documents = tabs.filter((item) => item.widget === "markdown").length;
   const threads = threadsOf(workspace, tasks);
   const busy = threads.filter(working).length;
   const failed = threads.filter((task) => task.status === "error").length;
@@ -156,6 +157,7 @@ export function workspaceSummary(workspace: Workspace, tasks: Task[]) {
     terminals && `${terminals} terminal${terminals === 1 ? "" : "s"}`,
     chats.length && `${chats.length} chat${chats.length === 1 ? "" : "s"}`,
     browsers && `${browsers} browser${browsers === 1 ? "" : "s"}`,
+    documents && `${documents} document${documents === 1 ? "" : "s"}`,
   ].filter(Boolean);
   // A failed thread shows in red, apart from ones waiting on an answer or approval.
   const status = failed ? "error" : attention ? "needsApproval" : busy ? "running" : "idle";

@@ -6,6 +6,7 @@ import {
   Command,
   FileCode,
   FileText,
+  BookOpen,
   FolderOpen,
   FolderPlus,
   Globe,
@@ -34,7 +35,7 @@ import { interruptible } from "../../lib/format";
 import { loadHarnesses } from "../../lib/harnesses";
 import { openHeff, requestHeffClear } from "../../lib/heff";
 import { isLocalFile } from "../../lib/browser";
-import { browserTab, chatTab, panesOf, terminalTab, type Pane, type SplitEdge, type WidgetTab } from "../../lib/layout";
+import { browserTab, chatTab, markdownTab, panesOf, terminalTab, type Pane, type SplitEdge, type WidgetTab } from "../../lib/layout";
 import { paletteApi, type UserCommand } from "../../lib/paletteApi";
 import { runPaneCommand } from "../../lib/paneCommands";
 import { keysFor, modeNames, type Keymap } from "../../lib/shortcuts";
@@ -335,6 +336,25 @@ export function builtinCommands(context: PaletteContext): PaletteItem[] {
         ],
         submit: (path, placement) =>
           place(context, { ...terminalTab(parent(path)), file: { path: base(path) } }, placement, parent(path)),
+      }),
+    },
+    {
+      id: "tab.markdown",
+      title: "Preview Markdown…",
+      description: "Rendered, with diagrams",
+      icon: icon(BookOpen),
+      keywords: "md readme docs viewer mermaid render",
+      open: async () => ({
+        kind: "path",
+        title: "Preview Markdown",
+        mode: "file",
+        base: await context.folder(),
+        placements: [
+          { id: "tab", label: "New tab", keys: "enter" },
+          { id: "right", label: "Split right", keys: "open_split_right" },
+          { id: "down", label: "Split down", keys: "open_split_down" },
+        ],
+        submit: (path, placement) => place(context, markdownTab(path), placement, parent(path)),
       }),
     },
     ...(context.tab

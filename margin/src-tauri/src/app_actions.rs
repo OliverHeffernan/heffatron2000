@@ -34,6 +34,8 @@ pub enum Open {
     Chat(Chat),
     /// A web page.
     Browser(String),
+    /// A Markdown file rendered, by its path.
+    Markdown(String),
     /// Neovim on a file in the thread's working directory.
     File {
         path: String,
@@ -799,6 +801,13 @@ fn resolve_open_in(
         Open::Chat(Chat::Thread(id)) => Open::Chat(Chat::Thread(top_level(&id, tasks)?)),
         Open::Chat(Chat::New(chat)) => Open::Chat(Chat::New(new_chat(chat, root, heff, folder)?)),
         Open::Browser(url) => Open::Browser(web_address(&url, root)?),
+        Open::Markdown(path) => {
+            let full = fs::canonicalize(crate::paths::expand(&path, root))
+                .ok()
+                .filter(|full| full.is_file() && crate::files::is_markdown(full))
+                .ok_or_else(|| format!("{path} is not a Markdown file."))?;
+            Open::Markdown(plain(full))
+        }
         Open::File { path, line } => {
             if line == Some(0) {
                 return Err("line numbers start at 1.".into());

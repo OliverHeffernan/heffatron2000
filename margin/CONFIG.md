@@ -96,7 +96,7 @@ A spec is `{ title = "…", description = "…", run = function }` or, instead o
 
 | | |
 |---|---|
-| `new_workspace{ folder, name, open, focus, as }` | `open` is `{ terminal = { cwd = "…" } }`, `{ chat = "thread ID" }`, `{ chat = { … } }` for a new thread (below), `{ browser = "https://…" }` or `{ file = { path = "…", line = 1 } }` |
+| `new_workspace{ folder, name, open, focus, as }` | `open` is `{ terminal = { cwd = "…" } }`, `{ chat = "thread ID" }`, `{ chat = { … } }` for a new thread (below), `{ browser = "https://…" }`, `{ markdown = "notes.md" }` (rendered, with Mermaid diagrams, and redrawn on save) or `{ file = { path = "…", line = 1 } }` |
 | `select_workspace{ workspace }`, `rename_workspace{ workspace, name }`, `close_workspace{ workspace }` | `close_workspace` fails while any of its tabs is busy, as `close_tab` does. |
 | `open_tab{ workspace or pane, open, focus, as }` | |
 | `split{ pane or tab, edge = "left"/"right"/"top"/"bottom", open, focus, as }` | |

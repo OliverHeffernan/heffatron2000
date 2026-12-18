@@ -8,7 +8,7 @@ type CodeChild = { className?: string; children?: ReactNode };
 
 /** A fenced code block. In assistant replies, some languages are special. */
 export function CodeBlock({ children }: { children?: ReactNode }) {
-  const { artifacts } = useContext(MarkdownContext);
+  const { tool, artifacts } = useContext(MarkdownContext);
   const child = Children.toArray(children)[0];
   const language = isValidElement<CodeChild>(child) ? child.props.className : undefined;
   if (artifacts && language === "language-html-artifact") {
@@ -20,7 +20,8 @@ export function CodeBlock({ children }: { children?: ReactNode }) {
     const code = isValidElement<CodeChild>(child) ? child.props.children : "";
     return <SentMessages code={String(code ?? "")} fallback={<pre>{children}</pre>} />;
   }
-  if (artifacts && language === "language-mermaid") {
+  // Everywhere but tool output: replies, your messages and Markdown tabs.
+  if (!tool && language === "language-mermaid") {
     const code = isValidElement<CodeChild>(child) ? child.props.children : "";
     return <MermaidDiagram code={String(code ?? "")} fallback={<pre>{children}</pre>} />;
   }

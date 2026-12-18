@@ -533,8 +533,46 @@ async function terminalUnavailable(): Promise<never> {
     "Native terminals are unavailable in the browser demo. Open the desktop app to run a shell in the task worktree.",
   );
 }
+const demoMarkdown = `# OAuth token lifecycle
+
+**Illustrative document.** The browser demo shows this sample for every Markdown file.
+
+## Recovery flow
+
+\`\`\`mermaid
+flowchart LR
+  A[Refresh token] -->|AADSTS50076| B{MFA required?}
+  B -->|yes| C[Keep the connection]
+  C --> D[Ask the user to reconnect]
+  B -->|no| E[Mark the grant rejected]
+\`\`\`
+
+## Detection
+
+\`\`\`csharp
+public static bool RequiresMfa(string error) =>
+    error.Contains("AADSTS50076", StringComparison.Ordinal);
+\`\`\`
+
+\`\`\`powershell
+Get-ChildItem -Recurse -Filter *.md | Select-Object FullName
+\`\`\`
+
+\`\`\`ts
+export const retryable = (status: number) => [429, 502, 503].includes(status);
+\`\`\`
+
+| Issue | Fix |
+| --- | --- |
+| MFA marked as rejected | Individual PR |
+| Account switching | Coordinated |
+
+- [x] M1 merged
+- [ ] A1 in review
+`;
 export const demoApi: MarginApi = {
   getState: async () => copy(state),
+  readMarkdown: async (_path, since) => (since ? null : { text: demoMarkdown, modified: 1 }),
   listFiles: async (taskId, path) => {
     const task = taskFor(taskId);
     const prefix = path ? `${path}/` : "";

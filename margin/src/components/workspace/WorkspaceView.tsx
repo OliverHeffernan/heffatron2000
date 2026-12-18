@@ -36,6 +36,7 @@ import { ChatWidget, type OpenThread } from "./ChatWidget";
 
 const TerminalPane = lazy(() => import("../widgets/TerminalPane"));
 const BrowserPane = lazy(() => import("../widgets/BrowserPane"));
+const MarkdownPane = lazy(() => import("../widgets/MarkdownPane"));
 
 interface WorkspaceViewProps {
   workspace: Workspace;
@@ -186,6 +187,7 @@ export function WorkspaceView(props: WorkspaceViewProps) {
   function label(item: WidgetTab) {
     if (item.widget === "chat") return taskOf(item)?.title ?? "Chat";
     if (item.widget === "browser") return titles[item.id] || hostOf(item.url);
+    if (item.widget === "markdown") return item.path!.split(/[\\/]/).at(-1)!;
     if (item.file) return item.file.path.split(/[\\/]/).at(-1)!;
     return programs[item.id] ?? shellName();
   }
@@ -241,6 +243,29 @@ export function WorkspaceView(props: WorkspaceViewProps) {
                         return replaceTab(current, item.id, { ...found.item, url });
                       })
                     }
+                  />
+                </Suspense>
+              );
+            }
+            if (item.widget === "markdown") {
+              return (
+                <Suspense fallback={null}>
+                  <MarkdownPane
+                    path={item.path!}
+                    openFile={(reference, folder) => {
+                      const path = `${folder}/${reference.path}`;
+                      // Another Markdown file replaces this one; anything else opens in Neovim.
+                      if (/\.(md|markdown|mdx)$/i.test(reference.path)) {
+                        setLayout((current) => replaceTab(current, item.id, { ...item, path }));
+                        return;
+                      }
+                      const file = path.replace(/^.*[\\/]/, "");
+                      const tab: WidgetTab = {
+                        ...terminalTab(path.slice(0, path.length - file.length - 1)),
+                        file: { path: file, ...(reference.line ? { line: reference.line } : {}) },
+                      };
+                      setLayout((current) => addTab(current, tab, findTab(current, item.id)?.pane.id));
+                    }}
                   />
                 </Suspense>
               );

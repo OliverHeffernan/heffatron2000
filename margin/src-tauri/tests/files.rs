@@ -131,3 +131,41 @@ fn rejects_symlink_directories_and_skips_nonregular_entries() {
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].path, "dir");
 }
+
+#[test]
+fn markdown_tabs_read_only_markdown_and_again_only_after_it_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let notes = temp.path().join("Plan.MD");
+    fs::write(&notes, "# Plan\n").unwrap();
+    let first = files::read_markdown(&notes, None).unwrap().unwrap();
+    assert_eq!(first.text, "# Plan\n");
+    // Unchanged since the last read: nothing to send.
+    assert_eq!(
+        files::read_markdown(&notes, Some(first.modified)).unwrap(),
+        None
+    );
+    // Saved again: the new text. The time is set, so a coarse clock cannot hide it.
+    fs::write(&notes, "# Plan\n\nDone.\n").unwrap();
+    let later = std::time::UNIX_EPOCH + std::time::Duration::from_millis(first.modified + 5000);
+    fs::File::options()
+        .write(true)
+        .open(&notes)
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    let changed = files::read_markdown(&notes, Some(first.modified))
+        .unwrap()
+        .unwrap();
+    assert_eq!(changed.text, "# Plan\n\nDone.\n");
+
+    let secret = temp.path().join("id_rsa");
+    fs::write(&secret, "key").unwrap();
+    assert!(files::read_markdown(&secret, None).is_err());
+    let big = temp.path().join("big.md");
+    fs::write(&big, vec![b'a'; 2 * 1024 * 1024 + 1]).unwrap();
+    assert!(files::read_markdown(&big, None).is_err());
+    assert!(files::read_markdown(&temp.path().join("missing.md"), None).is_err());
+    let binary = temp.path().join("binary.md");
+    fs::write(&binary, [0xff, 0xfe, 0x00]).unwrap();
+    assert!(files::read_markdown(&binary, None).is_err());
+}

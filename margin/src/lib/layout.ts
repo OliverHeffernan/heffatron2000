@@ -1,9 +1,9 @@
 import type { FileReference } from "./fileReferences";
 
 /** Pane layouts: a binary tree of splits whose leaves are panes of tabs. Every tab is a
- *  terminal or a chat. These functions never mutate a layout; each returns a new one. */
+ *  terminal, a chat, a browser page or a rendered Markdown file. These functions never mutate a layout; each returns a new one. */
 
-export type Widget = "terminal" | "chat" | "browser";
+export type Widget = "terminal" | "chat" | "browser" | "markdown";
 /** A terminal tab is a shell started in `cwd` (else its workspace's folder), or Neovim on
  *  `file` in the worktree of the chat `taskId` it was opened from. A chat tab shows
  *  thread `taskId`. */
@@ -15,6 +15,8 @@ export type WidgetTab = {
   cwd?: string;
   /** A browser tab's page. */
   url?: string;
+  /** A markdown tab's file, by its full path. */
+  path?: string;
   /** The thread whose app actions opened the tab; only that thread may close it. */
   openedBy?: string;
   /** A name the user gave the tab, shown instead of its automatic one. */
@@ -45,6 +47,11 @@ export const browserTab = (url: string): WidgetTab => ({
   id: crypto.randomUUID(),
   widget: "browser",
   url,
+});
+export const markdownTab = (path: string): WidgetTab => ({
+  id: crypto.randomUUID(),
+  widget: "markdown",
+  path,
 });
 /** A pane holding one tab. */
 export const leaf = (item: WidgetTab = terminalTab()): Pane => ({
@@ -89,6 +96,11 @@ function readWidget(item: Record<string, unknown>, id: string): WidgetTab | unde
   if (item.widget === "browser") {
     return typeof item.url === "string" && /^(https?|file):\/\//.test(item.url)
       ? { id, widget: "browser", url: item.url }
+      : undefined;
+  }
+  if (item.widget === "markdown") {
+    return typeof item.path === "string" && item.path.trim() && !/[\u0000-\u001f]/.test(item.path)
+      ? { id, widget: "markdown", path: item.path }
       : undefined;
   }
   if (item.widget !== "terminal") return undefined;
