@@ -46,6 +46,8 @@ export interface TerminalCallbacks {
   onAttention?: () => void;
   /** The shell reported a command's exit code, through OSC 133;D. */
   onCommandEnd?: (exitCode: number) => void;
+  /** The tab showing the terminal, so app actions can type into it. */
+  tabId?: string;
   /** Whether the terminal takes keyboard focus when it opens on screen; by default it does. */
   takesFocus?: () => boolean;
 }
@@ -225,7 +227,7 @@ export function useTerminalSession(
       fit.fit();
       const target = path ? { path, line } : undefined;
       sent = `${terminal.cols}x${terminal.rows}`;
-      const id = await api.openTerminal(root, terminal.cols, terminal.rows, target);
+      const id = await api.openTerminal(root, terminal.cols, terminal.rows, target, signals.current.tabId);
       if (!alive) {
         await api.closeTerminal(id);
         return;

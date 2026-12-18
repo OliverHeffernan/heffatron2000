@@ -7,13 +7,7 @@ import { useCliRequests } from "../../hooks/useCliRequests";
 import { useWorkspaceNavigation } from "../../hooks/useWorkspaceNavigation";
 import { useWorkspaces } from "../../hooks/useWorkspaces";
 import { AllTasks, SelectThread } from "../../lib/allTasks";
-import { api, appActionsDone, desktop, followAppActions, reportLayout } from "../../lib/api";
-import {
-  applyAppActions,
-  layoutReport,
-  type ActionResult,
-  type AppActionBatch,
-} from "../../lib/appActions";
+import { api, desktop, workspacesApi } from "../../lib/api";
 import { handleLinks, loadInBackground } from "../../lib/browser";
 import { busyReasons, confirmClose } from "../../lib/closeGuard";
 import { HEFF_ID, heffApplied, openHeff, requestHeffClear } from "../../lib/heff";
@@ -23,22 +17,19 @@ import {
   addTab,
   browserTab,
   chatTab,
-  findTab,
   leaf,
   panesOf,
-  replaceTab,
   selectTab,
 } from "../../lib/layout";
 import { useKeyAction, useKeymap, usePendingChord } from "../../lib/keymap";
 import { renderUi, setUiHost } from "../../lib/luaUi";
-import { listen } from "@tauri-apps/api/event";
 import { screenState } from "../../lib/screenState";
 import { useTabInfoVersion } from "../../lib/tabInfo";
 import { useThreadInfoVersion } from "../../lib/threadInfo";
 import { backgroundTabs, terminalTabs } from "../../lib/terminalTabs";
 import type { CliRequest } from "../../lib/types";
 import { setSystemNotifications, watchThread } from "../../lib/systemNotifications";
-import { sidebarOrder, workspaceFor } from "../../lib/workspaces";
+import { sidebarOrder } from "../../lib/workspaces";
 import { useConfig } from "../ConfigProvider";
 import { Heff } from "../heff/Heff";
 import { Notifications } from "../notifications/Notifications";
@@ -62,35 +53,6 @@ import { macTitlebar, TitlebarSpacer } from "./TitlebarSpacer";
 /** The pane holding keyboard focus, if any. */
 const focusedPaneId = () =>
   document.activeElement?.closest<HTMLElement>("[data-pane-id]")?.dataset.paneId;
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-/** Types text at a terminal tab's prompt, without pressing Enter unless `run` (Heff's own
- *  terminals only), once its shell has started and while no program runs in front of it. */
-async function typeInto(tabId: string, text: string, run = false): Promise<string | null> {
-  const deadline = Date.now() + 10_000;
-  let since = 0;
-  let busy = false;
-  while (Date.now() < deadline) {
-    const session = terminalTabs.sessionOf(tabId);
-    if (session) {
-      since ||= Date.now();
-      // A moment after it opens, so a new shell has read its startup files.
-      if (Date.now() - since >= 600) {
-        const state = await api.terminalState(session).catch(() => null);
-        busy = !!state?.busy;
-        if (state && !busy) {
-          await api.writeTerminal(session, run ? `${text}\r` : text);
-          return null;
-        }
-      }
-    }
-    await sleep(200);
-  }
-  return busy
-    ? "a program is running in that terminal, so nothing was typed"
-    : "the terminal has not started; a workspace starts its terminals once it is shown";
-}
-
 // The key predates workspaces; keeping it keeps everyone's open or closed choice.
 const sidebarKey = "margin.threads-window";
 
@@ -104,11 +66,12 @@ interface FocusRequest {
 const dialogOpen = () => !!document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]');
 
 export function App() {
-  const { state, setState, update, loaded, error, setError, reconnect } = useAppState();
+  const { state, setState, update, loaded: stateLoaded, error, setError, reconnect } = useAppState();
   const { keymap, error: configError, config, dir: configDir } = useConfig();
   // A reload may change how the status bar and cards are drawn.
   const configVersion = config;
   const spaces = useWorkspaces();
+  const loaded = stateLoaded && spaces.ready;
   const { workspaces, active } = spaces;
   const workspace = workspaces.find((item) => item.id === active);
   const newWorkspaces = useEntering(workspaces.map((item) => item.id), loaded);
@@ -153,20 +116,6 @@ export function App() {
     },
   });
   useCliRequests(loaded, handleCliRequest);
-  // Scheduled jobs from heffatron.schedule.add run like a key binding's function.
-  const runJob = useRef<(job: { name: string; at: string }) => void>(() => {});
-  runJob.current = ({ name, at }) => {
-    const context = paletteContext();
-    void paletteApi
-      .runJob(name, at, context.layout(), workspace?.folder)
-      .then((run) => applyLuaRun(context, run))
-      .catch((failure) => toast(`Scheduled job "${name}": ${errorText(failure)}`, "error"));
-  };
-  useEffect(() => {
-    if (!desktop) return;
-    const stop = listen<{ name: string; at: string }>("margin://schedule", (event) => runJob.current(event.payload));
-    return () => void stop.then((unlisten) => unlisten());
-  }, []);
   // The system hears when a thread that is off screen finishes or needs the user.
   const showThread = useRef(selectThread);
   showThread.current = selectThread;
@@ -196,77 +145,15 @@ export function App() {
     document.addEventListener("focusin", changed);
     return () => document.removeEventListener("focusin", changed);
   }, []);
-  const titles = state.tasks.map((task) => `${task.id} ${task.title}`).join("\n");
+  // "active" app actions act on the pane with the keyboard.
   useEffect(() => {
-    if (!loaded) return;
-    const timer = window.setTimeout(() => {
-      void reportLayout(layoutReport({ workspaces, active }, focusedPane, state.tasks)).catch(
-        () => undefined,
-      );
-    }, 250);
-    return () => window.clearTimeout(timer);
-    // Titles, not the threads: they change with every streamed word.
-  }, [loaded, workspaces, active, focusedPane, titles]);
-  /** The workspaces as last changed, so batches arriving together build on each other. */
+    if (loaded) void workspacesApi.focus(focusedPane).catch(() => undefined);
+  }, [loaded, focusedPane]);
+  /** The workspaces as last changed, for the screen init.lua sees. */
   const latest = useRef({ workspaces, active });
   latest.current = { workspaces, active };
-  const applyBatch = useRef<(batch: AppActionBatch, home?: string | null) => void>(() => {});
   /** Workspaces off screen whose terminals must start, to be typed into. */
   const [awake, setAwake] = useState<ReadonlySet<string>>(new Set());
-  /** Applies app actions to the workspaces now; text to type follows once terminals run.
-   *  `home` is what actions that name nothing act on, as for `ht2`. */
-  function applyNow(batch: AppActionBatch, trusted: boolean, home?: string | null) {
-    const busy = (tabs: Parameters<typeof busyReasons>[0]) => busyReasons(tabs, state.tasks);
-    const applied = applyAppActions(batch, latest.current, focusedPaneId(), { trusted, busy, home });
-    latest.current = applied.state;
-    spaces.replace(applied.state);
-    for (const tab of applied.background) backgroundTabs.add(tab);
-    const typedIn = applied.typing.flatMap(
-      ({ tabId }) => applied.state.workspaces.find((item) => findTab(item.layout, tabId))?.id ?? [],
-    );
-    if (typedIn.length) setAwake((current) => new Set([...current, ...typedIn]));
-    if (applied.focus) show(applied.focus.workspaceId, applied.focus.tabId);
-    if (batch.taskId === HEFF_ID) heffApplied({ panes: applied.touched });
-    if (applied.clearHeff) requestHeffClear();
-    return applied;
-  }
-  applyBatch.current = (batch, home) => {
-    // ht2 acts for the user, like the palette; agents' and Heff's batches do not.
-    const applied = applyNow(batch, home !== undefined, home);
-    void Promise.all(
-      applied.typing.map(async ({ result, tabId, text, run }): Promise<ActionResult> => {
-        const failure = await typeInto(tabId, text, run).catch((error) => errorText(error));
-        return failure
-          ? { ...result, ok: false, summary: `type: ${failure}.` }
-          : {
-              ...result,
-              summary: run
-                ? `Ran "${text}" in terminal tab ${tabId}.`
-                : `Typed "${text}" into terminal tab ${tabId}, without pressing Enter.`,
-            };
-      }),
-    )
-      .then((typed) =>
-        appActionsDone(
-          batch.id,
-          [...applied.results, ...typed].sort((a, b) => a.index - b.index),
-        ),
-      )
-      .catch((failure) => setError(errorText(failure)));
-  };
-  useEffect(() => {
-    if (!loaded) return;
-    let alive = true;
-    let stop: (() => void) | undefined;
-    void followAppActions((batch) => applyBatch.current(batch)).then((unlisten) => {
-      if (alive) stop = unlisten;
-      else unlisten();
-    });
-    return () => {
-      alive = false;
-      stop?.();
-    };
-  }, [loaded]);
 
   useEffect(() => {
     try {
@@ -507,12 +394,9 @@ export function App() {
       selectThread,
       update,
       openLevel: openPaletteAt,
-      applyActions(actions) {
-        const applied = applyNow({ id: crypto.randomUUID(), taskId: "", actions }, true);
-        for (const result of applied.results) if (!result.ok) toast(result.summary, "error");
-        for (const { tabId, text } of applied.typing) {
-          void typeInto(tabId, text).then((failure) => failure && toast(`type: ${failure}.`, "error"));
-        }
+      async applyActions(actions) {
+        const results = await workspacesApi.apply(actions);
+        for (const result of results) if (!result.ok) toast(result.summary, "error");
       },
     };
   }
@@ -531,40 +415,9 @@ export function App() {
     setFocusRequest((previous) => ({ workspaceId, tabId, nonce: (previous?.nonce ?? 0) + 1 }));
   }
 
-  /** Shows a thread as a chat tab: in place of the app terminal `ht2` ran in; else where
-   *  it is already open; else in the workspace for `folder` (made if there is none), or
-   *  the workspace on screen when no folder is given. */
-  function openChat(
-    taskId: string,
-    where: { terminal?: string | null; folder?: string; background?: boolean },
-  ) {
-    if (where.background) {
-      // Beside what is on screen, without switching to it or taking focus.
-      const open = workspaces.some((item) =>
-        panesOf(item.layout).some((pane) =>
-          pane.tabs.some((tab) => tab.widget === "chat" && tab.taskId === taskId),
-        ),
-      );
-      if (open) return;
-      const item = chatTab(taskId);
-      backgroundTabs.add(item.id);
-      const target = where.folder ? workspaceFor(workspaces, where.folder) : undefined;
-      if (target) {
-        spaces.setLayout(target.id, (layout) => addTab(layout, item, undefined, target.id !== active));
-      } else {
-        const added = spaces.create(where.folder ?? "~", !workspace);
-        spaces.setLayout(added.id, leaf(item));
-      }
-      return;
-    }
-    const tabId = where.terminal ? terminalTabs.tabOf(where.terminal) : undefined;
-    const holder = tabId && workspaces.find((item) => findTab(item.layout, tabId));
-    if (tabId && holder) {
-      const item = chatTab(taskId);
-      spaces.setLayout(holder.id, (layout) => replaceTab(layout, tabId, item));
-      show(holder.id, item.id);
-      return;
-    }
+  /** Shows a thread as a chat tab: where it is already open, else in the workspace on
+   *  screen, else in a new workspace. */
+  function openChat(taskId: string) {
     for (const item of workspaces) {
       const open = panesOf(item.layout)
         .flatMap((pane) => pane.tabs)
@@ -576,12 +429,11 @@ export function App() {
       }
     }
     const item = chatTab(taskId);
-    const target = where.folder ? workspaceFor(workspaces, where.folder) : workspace;
-    if (target) {
-      spaces.setLayout(target.id, (layout) => addTab(layout, item));
-      show(target.id, item.id);
+    if (workspace) {
+      spaces.setLayout(workspace.id, (layout) => addTab(layout, item));
+      show(workspace.id, item.id);
     } else {
-      const added = spaces.create(where.folder ?? "~");
+      const added = spaces.create("~");
       spaces.setLayout(added.id, leaf(item));
       show(added.id, item.id);
     }
@@ -599,87 +451,47 @@ export function App() {
       if (!parent) return;
       root = parent;
     }
-    openChat(root.id, {});
+    openChat(root.id);
     setReveal(target.parentId ? { root: root.id, id: target.id } : null);
   }
 
-  /** Shows a page in a browser tab: in place of the app terminal `ht2 browse` ran in, else
-   *  in the workspace for `folder` (made if there is none). `tab` is the new tab's ID, when
-   *  `ht2 browser open` chose it. */
-  function openBrowser(
-    url: string,
-    where: { terminal?: string | null; folder: string; tab?: string | null },
-  ) {
-    const item = where.tab ? { ...browserTab(url), id: where.tab } : browserTab(url);
-    if (where.tab) {
-      // `ht2 browser open` works in the background: the tab opens in its folder's
-      // workspace and loads there, without switching the screen to it.
-      loadInBackground(item.id);
-      const target = workspaceFor(workspaces, where.folder);
-      if (target) {
-        spaces.setLayout(target.id, (layout) => addTab(layout, item));
-      } else {
-        const added = spaces.create(where.folder, !workspace);
-        spaces.setLayout(added.id, leaf(item));
-      }
-      return;
-    }
-    const tabId = where.terminal ? terminalTabs.tabOf(where.terminal) : undefined;
-    const holder = tabId && workspaces.find((space) => findTab(space.layout, tabId));
-    if (tabId && holder) {
-      spaces.setLayout(holder.id, (layout) => replaceTab(layout, tabId, item));
-      show(holder.id, item.id);
-      return;
-    }
-    const target = workspaceFor(workspaces, where.folder);
-    if (target) {
-      spaces.setLayout(target.id, (layout) => addTab(layout, item));
-      show(target.id, item.id);
-    } else {
-      const added = spaces.create(where.folder);
-      spaces.setLayout(added.id, leaf(item));
-      show(added.id, item.id);
-    }
-  }
   // Links clicked in chats and terminals open as browser tabs in the workspace on screen.
   const showPage = useRef<(url: string, paneId?: string) => void>(() => {});
   showPage.current = (url, paneId) => {
-    if (!workspace) return openBrowser(url, { folder: "~" });
     const item = browserTab(url);
+    if (!workspace) {
+      const added = spaces.create("~");
+      spaces.setLayout(added.id, leaf(item));
+      return show(added.id, item.id);
+    }
     spaces.setLayout(workspace.id, (layout) => addTab(layout, item, paneId));
     show(workspace.id, item.id);
   };
   useEffect(() => handleLinks((url, paneId) => showPage.current(url, paneId)), []);
 
   function handleCliRequest(request: CliRequest) {
-    if (request.command === "showBrowser") {
-      openBrowser(request.url, request);
-      return;
-    }
-    if (request.command === "loadBrowser") {
-      loadInBackground(request.tab);
-      return;
-    }
-    if (request.command === "appActions") {
-      // What names nothing is the tab of the terminal ht2 ran in, else its folder's
-      // workspace; never what happens to be on screen.
-      const tab = request.terminal ? terminalTabs.tabOf(request.terminal) : undefined;
-      const home = tab ?? workspaceFor(latest.current.workspaces, request.folder)?.id ?? null;
-      applyBatch.current(request.batch, home);
-      return;
-    }
-    // Reload first: the thread is newer than this list.
-    void api
-      .getState()
-      .then((next) => {
-        setState(next);
-        openChat(request.taskId, {
-          terminal: request.terminal,
-          folder: request.folder,
-          background: request.background,
+    switch (request.command) {
+      case "applied":
+        for (const tab of request.background) backgroundTabs.add(tab);
+        if (request.wake.length) setAwake((current) => new Set([...current, ...request.wake]));
+        if (request.focus) show(request.focus.workspaceId, request.focus.tabId);
+        if (request.heffPanes) heffApplied({ panes: request.heffPanes });
+        if (request.clearHeff) requestHeffClear();
+        return;
+      case "loadBrowser":
+        loadInBackground(request.tab);
+        return;
+      case "commands":
+        void applyLuaRun(paletteContext(), {
+          actions: [],
+          commands: request.ids.map((id) => ({ after: 0, id })),
+          ask: null,
+          copy: null,
         });
-      })
-      .catch((failure) => setError(errorText(failure)));
+        return;
+      case "notice":
+        toast(request.text, "error");
+    }
   }
   async function restore(taskId: string) {
     try {
@@ -693,7 +505,7 @@ export function App() {
     setState(next);
     setError(null);
     const first = next.tasks.find((task) => !task.parentId);
-    if (first) openChat(first.id, {});
+    if (first) openChat(first.id);
   }
 
   return (

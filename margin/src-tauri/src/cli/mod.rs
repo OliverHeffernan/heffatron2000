@@ -826,21 +826,14 @@ fn daemon(rest: &[String]) -> Result<i32, String> {
         let dir = config_dir()?;
         service.set_config_dir(dir.clone());
         let _ = config::ensure(&dir, &service.legacy_config_lines().unwrap_or_default());
-        follow_config(service.clone(), dir);
+        daemon.follow_config(dir);
         let browsers = daemon.clone();
         let server = ipc::Server::bind(&data_dir).await?.browser(move |request| {
             let browsers = browsers.clone();
             async move { browsers.browser(request).await }
         });
         let shown = daemon.clone();
-        tokio::spawn(server.run(service, move |request| {
-            let background = match &request {
-                ipc::UiRequest::ShowChat { background, .. } => *background,
-                ipc::UiRequest::ShowBrowser { tab, .. } => tab.is_some(),
-                ipc::UiRequest::LoadBrowser { .. } | ipc::UiRequest::AppActions { .. } => true,
-            };
-            shown.show(request, background)
-        }));
+        tokio::spawn(server.run(service, move |request| shown.ui(request)));
         tokio::spawn(daemon.clone().serve(listener));
         eprintln!(
             "heffatron2000 daemon on {} is listening at {address}. Stop it with Ctrl+C.",
@@ -875,25 +868,6 @@ async fn stop_daemon(data_dir: &Path) -> Result<i32, String> {
     client.call(Call::Shutdown).await?;
     println!("Stopped the heffatron2000 daemon.");
     Ok(0)
-}
-
-/// Applies init.lua's agent settings now and whenever a file in the config folder changes.
-/// A config with errors keeps the last one that loaded.
-fn follow_config(service: std::sync::Arc<crate::service::Service>, dir: PathBuf) {
-    std::thread::spawn(move || {
-        let mut last = None;
-        loop {
-            let current = config::fingerprint(&dir);
-            if last.as_ref() != Some(&current) {
-                match config::load(&dir) {
-                    Ok(loaded) => service.apply_config(&loaded),
-                    Err(error) => eprintln!("ht2 daemon: init.lua did not load: {error}"),
-                }
-                last = Some(current);
-            }
-            std::thread::sleep(Duration::from_millis(400));
-        }
-    });
 }
 
 /// Waits for Ctrl+C, or on Unix for the service manager's SIGTERM.

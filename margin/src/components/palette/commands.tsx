@@ -74,7 +74,7 @@ export interface PaletteContext {
   /** Opens the palette at a level, such as a command's picker. */
   openLevel: (level: PaletteLevel) => void;
   /** Applies window changes a palette command from init.lua asked for. */
-  applyActions: (actions: AppAction[]) => void;
+  applyActions: (actions: AppAction[]) => Promise<void>;
 }
 
 const edges: { edge: SplitEdge; name: string; direction: "left" | "down" | "up" | "right" }[] = [
@@ -603,12 +603,7 @@ export function builtinCommands(context: PaletteContext): PaletteItem[] {
           title: job.name,
           description: job.summary,
           icon: icon(Clock),
-          run: async () => {
-            const now = new Date();
-            const pad = (n: number) => String(n).padStart(2, "0");
-            const at = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
-            await applyLuaRun(context, await paletteApi.runJob(job.name, at, context.layout(), context.workspace?.folder));
-          },
+          run: () => paletteApi.runJob(job.name),
         })),
       }),
     },
@@ -761,11 +756,11 @@ export async function applyLuaRun(context: PaletteContext, run: LuaRun) {
   if (run.copy !== null) await writeText(run.copy);
   let done = 0;
   for (const step of run.commands) {
-    if (step.after > done) context.applyActions(run.actions.slice(done, step.after));
+    if (step.after > done) await context.applyActions(run.actions.slice(done, step.after));
     done = step.after;
     await runCommand(context, step.id);
   }
-  if (run.actions.length > done) context.applyActions(run.actions.slice(done));
+  if (run.actions.length > done) await context.applyActions(run.actions.slice(done));
   if (run.ask) context.openLevel(await askLevel(context, run.ask));
 }
 

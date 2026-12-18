@@ -1,4 +1,3 @@
-import type { AppActionBatch } from "./appActions";
 export type TaskStatus =
   "idle" | "running" | "asking" | "needsApproval" | "error" | "interrupted";
 export interface Message {
@@ -151,29 +150,26 @@ export interface ModelOption {
 /** A window request from the `ht2` command. A newPrompt project of "" means no project. */
 /** Asked of the window by `ht2`: show a thread as a chat tab, in place of the app terminal
  *  `ht2` ran in, or else in the workspace for `folder`. */
+/** What the daemon asks of the window, which only a window can do. */
 export type CliRequest =
+  /** Workspaces changed by app actions: show `focus`, keep `background` tabs from taking
+   *  the keyboard, and start the terminals of the `wake` workspaces to type into them. */
   | {
-      command: "showChat";
-      taskId: string;
-      folder: string;
-      terminal: string | null;
-      /** Open it without switching workspace or focus. */
-      background?: boolean;
-    }
-  | {
-      /** `ht2 browse`: a page in place of the terminal it ran in. `ht2 browser open` names
-       *  the new tab's ID itself as `tab`, to drive it afterwards. */
-      command: "showBrowser";
-      url: string;
-      folder: string;
-      terminal: string | null;
-      tab?: string | null;
+      command: "applied";
+      focus: { workspaceId: string; tabId: string } | null;
+      background: string[];
+      wake: string[];
+      /** The panes a batch of Heff's touched. */
+      heffPanes: string[] | null;
+      clearHeff: boolean;
+      raise: boolean;
     }
   /** `ht2 browser` needs tab `tab`'s page: load it, hidden if it is off screen. */
   | { command: "loadBrowser"; tab: string }
-  /** `ht2 workspace`, `tab`, `pane` and `actions`: app actions to apply and answer. What
-   *  names nothing is the tab of terminal `terminal`, else the workspace for `folder`. */
-  | { command: "appActions"; batch: AppActionBatch; folder: string; terminal: string | null };
+  /** Built-in palette commands a scheduled job asked for. */
+  | { command: "commands"; ids: string[] }
+  /** Something went wrong with no one watching, such as a scheduled job failing. */
+  | { command: "notice"; text: string };
 /** Where a terminal runs: a thread's worktree, or a workspace folder. */
 export type TerminalRoot = { taskId: string } | { folder: string };
 /** Reply text a running turn streamed into one of a thread's messages. */
@@ -255,6 +251,8 @@ export interface MarginApi {
     cols: number,
     rows: number,
     file?: { path: string; line?: number },
+    /** The tab showing it, so app actions can type into it. */
+    tabId?: string,
   ): Promise<string>;
   writeTerminal(sessionId: string, data: string): Promise<void>;
   /** Removes the clean Git worktrees `folders` are in, except ones holding a `keep`

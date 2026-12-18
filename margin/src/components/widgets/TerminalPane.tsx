@@ -130,6 +130,7 @@ export default function TerminalPane(props: TerminalPaneProps) {
     return () => window.clearTimeout(timeout);
   }, []);
   const { status, error } = useTerminalSession(host, root, file, {
+    tabId,
     onSession: (id) => {
       if (session.current) terminalTabs.remove(session.current);
       session.current = id;

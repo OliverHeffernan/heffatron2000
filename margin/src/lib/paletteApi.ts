@@ -67,9 +67,8 @@ export const paletteApi = {
     desktop
       ? invoke<LuaRun>("palette_answer", { callback, answer, layout, folder })
       : unavailable(),
-  /** Runs a scheduled job; `at` is when it fell due, "YYYY-MM-DD HH:MM". */
-  runJob: (name: string, at: string, layout: unknown, folder: string | undefined) =>
-    desktop ? invoke<LuaRun>("schedule_run", { name, at, layout, folder }) : unavailable(),
+  /** Has the daemon run a scheduled job now, as if it fell due. */
+  runJob: (name: string) => (desktop ? invoke<void>("run_job", { name }) : unavailable()),
   /** Runs the Lua function a key binding names. */
   runBinding: (fn: number, layout: unknown, folder: string | undefined) =>
     desktop ? invoke<LuaRun>("keymap_run", { function: fn, layout, folder }) : unavailable(),

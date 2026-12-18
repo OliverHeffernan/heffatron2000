@@ -17,7 +17,8 @@ import type {
   ThreadDetails,
 } from "./types";
 import { demoApi } from "./demo";
-import type { ActionResult, AppActionBatch } from "./appActions";
+import type { ActionResult, AppAction } from "./appActions";
+import type { Workspaces } from "./workspaces";
 
 export const desktop = isTauri();
 export const desktopApi: MarginApi = {
@@ -57,11 +58,12 @@ export const desktopApi: MarginApi = {
   readMarkdown: (path, since) => invoke<MarkdownFile | null>("read_markdown", { path, since }),
   listBranches: (taskId) => invoke<Branch[]>("list_branches", { taskId }),
   compareBranch: (taskId, baseRef) => invoke<Snapshot>("compare_branch", { taskId, baseRef }),
-  openTerminal: (root, cols, rows, file) =>
+  openTerminal: (root, cols, rows, file, tabId) =>
     invoke<string>("open_terminal", {
       ...root,
       cols,
       rows,
+      ...(tabId ? { tabId } : {}),
       ...(file ? { path: file.path, line: file.line ?? 1 } : {}),
     }),
   writeTerminal: (sessionId, data) => invoke("write_terminal", { sessionId, data }),
@@ -103,16 +105,29 @@ export const checkForUpdate = () => invoke<AvailableUpdate | null>("check_for_up
 /** Installs the checked update and restarts; false when the user keeps active turns running. */
 export const installUpdate = () => invoke<boolean>("install_update");
 
-/** Delivers the window changes agents ask for at the end of their turns. */
-export async function followAppActions(
-  listener: (batch: AppActionBatch) => void,
-): Promise<() => void> {
-  if (!desktop) return () => {};
-  return listen<AppActionBatch>("margin://app-actions", (event) => listener(event.payload));
+/** The workspaces as the daemon keeps them, numbered by every change. */
+export interface VersionedWorkspaces {
+  version: number;
+  state: Workspaces;
 }
-/** Tells the backend the window's layout, which agents see in their context. */
-export const reportLayout = (layout: unknown) =>
-  desktop ? invoke("report_layout", { layout }) : Promise.resolve();
+/** The workspaces, which the daemon owns: the window shows them and sends its edits. */
+export const workspacesApi = {
+  get: () => invoke<VersionedWorkspaces>("workspaces"),
+  /** Saves an edit made from version `base`; refused, with the current workspaces, when
+   *  another change came first. */
+  set: (base: number, state: Workspaces) =>
+    invoke<{ accepted: boolean; version: number; state?: Workspaces }>("set_workspaces", {
+      base,
+      state,
+    }),
+  follow: (listener: (spaces: VersionedWorkspaces) => void) =>
+    listen<VersionedWorkspaces>("margin://workspaces", (event) => listener(event.payload)),
+  /** The pane with keyboard focus, which "active" app actions act on. */
+  focus: (pane: string | undefined) =>
+    desktop ? invoke("focus_pane", { pane: pane ?? null }) : Promise.resolve(),
+  /** Applies app actions a Lua function asked for, as checked; answers their results. */
+  apply: (actions: AppAction[]) => invoke<ActionResult[]>("apply_actions", { actions }),
+};
 /** Heff, the floating meta-agent: one conversation, outside the thread list. */
 export const heffApi = {
   state: () => invoke<Task>("heff_state"),
@@ -187,6 +202,3 @@ export function localImageUrl(path: string): Promise<string | null> {
   }
   return url;
 }
-/** Tells the backend how a batch of app actions went. */
-export const appActionsDone = (batchId: string, results: ActionResult[]) =>
-  desktop ? invoke("app_actions_done", { batchId, results }) : Promise.resolve();

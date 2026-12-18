@@ -58,6 +58,15 @@ export function loadWorkspaces(): Workspaces {
   }
 }
 
+/** Forgets the workspaces this device saved before the daemon kept them. */
+export function forgetSavedWorkspaces() {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    /* Nothing was saved. */
+  }
+}
+
 export function saveWorkspaces(state: Workspaces) {
   try {
     localStorage.setItem(key, JSON.stringify(state));

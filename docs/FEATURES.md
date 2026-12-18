@@ -79,7 +79,7 @@ Run `ht2 help` for every option. Commands that only read history (`ls`, `status`
 
 ## Daemon
 
-Threads and terminals run in a background process, the daemon, which the app starts when none is running. Quitting the app leaves it running, so threads keep working with no window open; the terminals that window opened close with it. The app talks to the daemon over a socket in the data folder that only your user can open, or a local named pipe on Windows. `ht2 daemon` runs one in the foreground, and `ht2 daemon stop` stops it, interrupting any active turns. Installing an update stops it too.
+Threads, terminals, workspaces and scheduled jobs live in a background process, the daemon, which the app starts when none is running. Quitting the app leaves it running, so threads keep working, jobs run, and agents and `ht2` can change workspaces with no window open; the window shows those changes when it opens. The terminals a window opened close with it. Workspaces are saved in `workspaces.json` in the data folder; the first window after this change brings along the workspaces it saved itself. The app talks to the daemon over a socket in the data folder that only your user can open, or a local named pipe on Windows. `ht2 daemon` runs one in the foreground, and `ht2 daemon stop` stops it, interrupting any active turns. Installing an update stops it too.
 
 ## Data
 

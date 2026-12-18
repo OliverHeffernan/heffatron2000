@@ -342,7 +342,7 @@ heffatron.schedule.add({ name = "Pull", every = "30m", run = function() … end 
 | `catch_up` | `false` skips a run missed while the computer slept, instead of running it on waking. Default `true`. |
 | `run` | The function, called with `{ name, at }` (`at` is when it fell due, `"YYYY-MM-DD HH:MM"`). It can do anything a key binding's function can, such as `heffatron.app` changes and palette steps. |
 
-Times are local. Jobs run only while the app is open, and a run missed while the computer slept happens once when it wakes, however many it missed, unless the job sets `catch_up = false`; runs while the app was closed are skipped. Jobs change when the config reloads. **Run scheduled job…** in the palette runs one now, to try it. An error in a job is shown with its name.
+Times are local. Jobs run in heffatron2000's daemon, so they run with no window open, and their workspace changes are there when you next open one. A run missed while the computer slept happens once when it wakes, however many it missed, unless the job sets `catch_up = false`; runs while the daemon was stopped are skipped. Jobs change when the config reloads. **Run scheduled job…** in the palette runs one now, to try it. An error in a job is shown with its name in an open window and written to `daemon.log` in the app's data folder. Palette steps a job asks for, such as `heffatron.ui.input`, need a window and are skipped without one.
 
 ## Navigation modes
 

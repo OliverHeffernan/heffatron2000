@@ -2,10 +2,12 @@
 pub use ht2_client::model;
 
 pub mod app_actions;
+pub mod apply;
 pub mod attachments;
 pub mod cli;
 pub mod config;
 pub mod daemon;
+pub mod desk;
 pub mod files;
 pub mod git;
 pub mod harness;

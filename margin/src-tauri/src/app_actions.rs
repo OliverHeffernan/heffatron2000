@@ -1,8 +1,8 @@
 //! Changes to heffatron2000's own window that an agent asks for at the end of a turn,
 //! with an `app-actions` block: workspaces, tabs, split panes, browser pages, and text
-//! typed into terminals without pressing Enter. The backend checks what it can, such as
-//! the block's shape, folders, files, links and typed text; the window, which owns the
-//! layout, resolves the panes and tabs named and applies the rest.
+//! typed into terminals without pressing Enter. This checks what it can, such as the
+//! block's shape, folders, files, links and typed text; `apply` then resolves the panes
+//! and tabs named against the daemon's workspaces and applies the rest.
 use crate::model::Task;
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
@@ -104,14 +104,7 @@ impl Open {
     }
 }
 
-#[derive(Deserialize, Serialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum Edge {
-    Left,
-    Right,
-    Top,
-    Bottom,
-}
+pub use ht2_client::layout::Edge;
 
 /// One change to the window. Workspaces, panes and tabs are named by an ID from the
 /// `app` context, "here" (where this thread's chat is), "active" (what is on screen and
@@ -258,7 +251,7 @@ impl AppAction {
             _ => false,
         }
     }
-    fn label(&self) -> Option<&str> {
+    pub fn label(&self) -> Option<&str> {
         match self {
             Self::NewWorkspace { label, .. }
             | Self::OpenTab { label, .. }
@@ -268,7 +261,7 @@ impl AppAction {
         }
     }
     /// Every workspace, pane or tab the action names.
-    fn references(&self) -> Vec<&str> {
+    pub fn references(&self) -> Vec<&str> {
         let all: Vec<Option<&String>> = match self {
             Self::NewWorkspace { .. } | Self::ClearHeffContext {} | Self::NewThread { .. } => {
                 vec![]

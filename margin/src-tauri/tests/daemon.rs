@@ -121,6 +121,7 @@ async fn a_terminal_opened_by_one_client_streams_to_every_client() {
             rows: 24,
             path: None,
             line: None,
+            tab_id: None,
         })
         .await
         .unwrap();
@@ -297,4 +298,156 @@ async fn browser_requests_go_to_the_desktop_client_that_shows_browser_tabs() {
     tokio::time::timeout(Duration::from_secs(5), daemon.stopped())
         .await
         .expect("the daemon stops when asked");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scheduled_job_changes_the_workspaces_with_no_window_open() {
+    use ht2_client::protocol::{VersionedWorkspaces, WorkspacesEdit};
+    let data = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let folder_path = folder.path().to_string_lossy().to_string();
+    std::fs::write(
+        config.path().join("init.lua"),
+        format!(
+            r#"heffatron.schedule.add({{
+  name = "Nightly", at = "03:00",
+  run = function(job) heffatron.app.new_workspace({{ folder = {folder_path:?}, name = "Ran " .. job.at }}) end,
+}})"#
+        ),
+    )
+    .unwrap();
+    let (daemon, address) = start(data.path()).await;
+    daemon.follow_config(config.path().to_path_buf());
+    // A command-line client: no window, no browser tabs.
+    let cli = Client::connect(
+        &LocalSocket,
+        &address,
+        Device {
+            id: "cli".into(),
+            name: "ht2".into(),
+            kind: DeviceKind::Cli,
+        },
+        vec![],
+        None,
+    )
+    .await
+    .unwrap();
+    let mut events = cli.events();
+    // The config loads in the background.
+    let ran = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match cli
+                .call(Call::RunJob {
+                    name: "Nightly".into(),
+                })
+                .await
+            {
+                Ok(_) => return,
+                Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        }
+    })
+    .await;
+    assert!(ran.is_ok(), "the job never ran");
+    let spaces: VersionedWorkspaces = cli.call_as(Call::Workspaces).await.unwrap();
+    let made = &spaces.state.workspaces[0];
+    assert_eq!(
+        made.folder,
+        std::fs::canonicalize(folder.path())
+            .unwrap()
+            .to_string_lossy()
+    );
+    assert!(made.name.starts_with("Ran 20"), "{}", made.name);
+    // Clients hear about it, and agents see it in their context.
+    let heard = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(Event::Workspaces(seen)) = events.recv().await {
+                return seen;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(heard.version, spaces.version);
+    let report = daemon.service().layout().unwrap();
+    assert_eq!(report["workspaces"][0]["id"], made.id.as_str());
+
+    // An edit made from an older version is refused, with the workspaces as they are.
+    let stale: WorkspacesEdit = cli
+        .call_as(Call::SetWorkspaces {
+            base: spaces.version - 1,
+            state: Default::default(),
+        })
+        .await
+        .unwrap();
+    assert!(!stale.accepted);
+    assert_eq!(stale.state.unwrap(), spaces.state);
+    let current: WorkspacesEdit = cli
+        .call_as(Call::SetWorkspaces {
+            base: spaces.version,
+            state: Default::default(),
+        })
+        .await
+        .unwrap();
+    assert!(current.accepted);
+    assert_eq!(current.version, spaces.version + 1);
+    // They survive the daemon.
+    daemon.shutdown().await;
+    drop(cli);
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(data.path().join("workspaces.json")).unwrap())
+            .unwrap();
+    assert_eq!(saved["version"], current.version);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn app_actions_type_into_the_terminal_a_window_shows_in_that_tab() {
+    use ht2_client::{layout, protocol::VersionedWorkspaces};
+    let data = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let (daemon, address) = start(data.path()).await;
+    let window = Client::connect(&LocalSocket, &address, desktop(), vec![], None)
+        .await
+        .unwrap();
+    let shell = layout::Tab::terminal(None);
+    let tab = shell.id.clone();
+    let state = layout::Workspaces {
+        workspaces: vec![layout::new_workspace(
+            &folder.path().to_string_lossy(),
+            shell,
+        )],
+        active: String::new(),
+    };
+    let spaces: VersionedWorkspaces = window.call_as(Call::Workspaces).await.unwrap();
+    window
+        .call(Call::SetWorkspaces {
+            base: spaces.version,
+            state,
+        })
+        .await
+        .unwrap();
+    let mut events = window.events();
+    let session: String = window
+        .call_as(Call::OpenTerminal {
+            task_id: None,
+            folder: Some(folder.path().to_string_lossy().into()),
+            cols: 80,
+            rows: 24,
+            path: None,
+            line: None,
+            tab_id: Some(tab.clone()),
+        })
+        .await
+        .unwrap();
+    let results: serde_json::Value = window
+        .call_as(Call::ApplyActions {
+            actions: serde_json::json!([{ "index": 0, "action": "type", "tab": tab, "text": "echo typed-$((40+2))" }]),
+        })
+        .await
+        .unwrap();
+    assert_eq!(results[0]["ok"], true, "{results}");
+    // Typed at the prompt without Enter, so the sum is never worked out.
+    output_until(&mut events, &session, "typed-$((40+2))").await;
+    daemon.shutdown().await;
 }

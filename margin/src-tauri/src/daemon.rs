@@ -2,7 +2,11 @@
 //! CLIs and terminals, and serves them to clients over the protocol in
 //! [`ht2_client::protocol`], so turns and shells keep running when no window is open.
 use crate::{
-    app_actions, attachments, files,
+    app_actions,
+    apply::Home,
+    attachments,
+    desk::{Desk, WindowRequest},
+    files,
     model::{id, Task},
     paths,
     service::{Action, Service, Update},
@@ -48,10 +52,11 @@ const MAX_LINE: u64 = 300 * 1024 * 1024;
 type Reply = oneshot::Sender<Result<Value, String>>;
 
 pub struct Daemon {
-    service: Arc<Service>,
-    terminals: Arc<Terminals>,
+    pub(crate) service: Arc<Service>,
+    pub(crate) terminals: Arc<Terminals>,
     device: Device,
-    events: broadcast::Sender<Event>,
+    pub(crate) events: broadcast::Sender<Event>,
+    pub(crate) desk: Desk,
     /// Connected clients that load browser tabs, newest last, by connection.
     browsers: Mutex<Vec<(u64, mpsc::UnboundedSender<DaemonFrame>)>>,
     /// Requests sent to clients and not answered yet, with the connection each went to.
@@ -59,7 +64,7 @@ pub struct Daemon {
     next_id: AtomicU64,
     /// Notified when a client asks the daemon to stop.
     stop: Notify,
-    /// What `ht2` asked a window to show while no window was connected, oldest first.
+    /// What a window was asked to show while none was connected, oldest first.
     unshown: Mutex<Vec<Value>>,
 }
 
@@ -69,13 +74,16 @@ impl Daemon {
     pub fn open(data_dir: PathBuf, bin: Option<PathBuf>) -> Result<Arc<Self>, String> {
         let (events, _) = broadcast::channel(EVENT_BACKLOG);
         let sender = events.clone();
+        // Threads' app actions are applied here, once the daemon exists.
+        let (batches, mut batch_queue) = mpsc::unbounded_channel();
         let service = Service::open(data_dir.clone(), move |update| {
             let _ = sender.send(match update {
                 Update::Task(task) => Event::Task(task),
                 Update::Text(text) => Event::Text(text),
                 Update::Heff(task) => Event::Heff(task),
                 Update::AppActions(batch) => {
-                    Event::AppActions(serde_json::to_value(batch).unwrap_or_default())
+                    let _ = batches.send(batch);
+                    return;
                 }
             });
         })?;
@@ -84,17 +92,26 @@ impl Daemon {
             let _ = sender.send(Event::Terminal(event));
         });
         terminals.set_app(data_dir.clone(), bin);
-        Ok(Arc::new(Self {
+        let daemon = Arc::new(Self {
             service,
             terminals,
             device: device(&data_dir)?,
+            desk: Desk::open(&data_dir),
             events,
             browsers: Mutex::default(),
             requests: Mutex::default(),
             next_id: AtomicU64::new(1),
             stop: Notify::new(),
             unshown: Mutex::default(),
-        }))
+        });
+        let weak = Arc::downgrade(&daemon);
+        tokio::spawn(async move {
+            while let Some(batch) = batch_queue.recv().await {
+                let Some(daemon) = weak.upgrade() else { return };
+                tokio::spawn(async move { daemon.apply_thread_batch(batch).await });
+            }
+        });
+        Ok(daemon)
     }
 
     pub fn service(&self) -> &Arc<Service> {
@@ -112,10 +129,11 @@ impl Daemon {
         vec![Capability::Threads, Capability::Terminals]
     }
 
-    /// Tells connected windows what `ht2` asked a window to show. With no window connected,
-    /// it waits for the next one, and a desktop build starts the app; `background` starts it
-    /// behind other windows.
-    pub fn show(&self, request: impl Serialize, background: bool) {
+    /// Asks connected windows for what only a window can do. With none connected, the
+    /// request is dropped, unless `launch`: then it waits for the next window, and a
+    /// desktop build starts the app, behind other windows unless the request raises one.
+    pub fn window(&self, request: WindowRequest, launch: bool) {
+        let background = !request.raises();
         let Ok(request) = serde_json::to_value(request) else {
             return;
         };
@@ -125,6 +143,9 @@ impl Daemon {
             let browsers = self.browsers.lock().unwrap();
             if !browsers.is_empty() {
                 let _ = self.events.send(Event::Window(request));
+                return;
+            }
+            if !launch {
                 return;
             }
             let mut unshown = self.unshown.lock().unwrap();
@@ -303,6 +324,7 @@ impl Daemon {
                     match shells.lock().unwrap().as_mut() {
                         Some(shells) => shells.push(session.clone()),
                         None => {
+                            daemon.desk.closed_shell(session);
                             let _ = daemon.terminals.close(session);
                         }
                     }
@@ -311,11 +333,12 @@ impl Daemon {
             });
         }
         let shells = shells.lock().unwrap().take().unwrap_or_default();
-        let terminals = self.terminals.clone();
+        let daemon = self.clone();
         tokio::task::spawn_blocking(move || {
             for session in shells {
                 // Already closed by the client, or exited.
-                let _ = terminals.close(&session);
+                daemon.desk.closed_shell(&session);
+                let _ = daemon.terminals.close(&session);
             }
         });
         let mut browsers = self.browsers.lock().unwrap();
@@ -383,10 +406,14 @@ impl Daemon {
                 rows,
                 path,
                 line,
+                tab_id,
             } => {
+                let daemon = self.clone();
                 blocking(Box::new(move || {
                     let root = terminal_root(&service, task_id, folder)?;
-                    to_value(terminals.open(&root, cols, rows, path.as_deref(), line)?)
+                    let session = terminals.open(&root, cols, rows, path.as_deref(), line)?;
+                    daemon.desk.opened_shell(tab_id, &session);
+                    to_value(session)
                 }))
                 .await
             }
@@ -412,7 +439,9 @@ impl Daemon {
                 blocking(Box::new(move || to_value(terminals.state(&session_id)?))).await
             }
             Call::CloseTerminal { session_id } => {
+                let daemon = self.clone();
                 blocking(Box::new(move || {
+                    daemon.desk.closed_shell(&session_id);
                     terminals.close(&session_id)?;
                     Ok(Value::Null)
                 }))
@@ -679,14 +708,33 @@ impl Daemon {
                 Ok(Value::Null)
             }
             Call::ClearHeff => to_value(service.clear_heff().await?.without_history()),
-            Call::ReportLayout { layout } => {
-                service.set_layout(layout)?;
+            Call::Workspaces => to_value(self.workspaces()),
+            Call::SetWorkspaces { base, state } => {
+                let daemon = self.clone();
+                blocking(Box::new(move || {
+                    to_value(daemon.set_workspaces(base, state))
+                }))
+                .await
+            }
+            Call::Focus { pane } => {
+                self.focus(pane);
                 Ok(Value::Null)
             }
-            Call::Layout => Ok(service.layout().unwrap_or(Value::Null)),
-            Call::AppActionsDone { batch_id, results } => {
-                let results = serde_json::from_value(results).map_err(|e| e.to_string())?;
-                service.app_actions_done(&batch_id, results)?;
+            Call::Layout => {
+                let daemon = self.clone();
+                blocking(Box::new(move || Ok(daemon.layout_report()))).await
+            }
+            Call::ApplyActions { actions } => {
+                let actions = serde_json::from_value(actions).map_err(|e| e.to_string())?;
+                let batch = app_actions::AppActionBatch {
+                    id: id(),
+                    task_id: String::new(),
+                    actions,
+                };
+                to_value(self.apply(batch, Home::Thread, true, false).await)
+            }
+            Call::RunJob { name } => {
+                self.run_job_now(&name).await?;
                 Ok(Value::Null)
             }
             Call::CheckActions { actions, folder } => {
@@ -707,7 +755,7 @@ impl Daemon {
 
 /// Checks app actions init.lua recorded, against the folder of the workspace they ran in,
 /// and starts the chats they ask for. Answers with the accepted actions, numbered.
-fn check_actions(
+pub(crate) fn check_actions(
     service: &Arc<Service>,
     actions: Value,
     folder: Option<String>,

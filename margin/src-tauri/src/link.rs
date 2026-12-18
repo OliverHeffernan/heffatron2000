@@ -2,16 +2,17 @@
 //! The app starts the daemon when none runs, reconnects when the connection drops, and
 //! hands the daemon's events to the window as the `margin://` events it always had.
 use crate::browser;
+use ht2_client::layout::Workspaces;
 use ht2_client::{
     connection::RequestHandler,
     model::AppState,
     protocol::{Call, Capability, ClientRequest, Device, DeviceKind, Event},
     Client,
 };
-use margin_core::cli::ipc::{BrowserRequest, UiRequest};
+use margin_core::cli::ipc::BrowserRequest;
 use serde::de::DeserializeOwned;
 use std::{path::PathBuf, sync::Arc, time::Duration};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{broadcast::error::RecvError, Mutex};
 
 pub struct Link {
@@ -75,6 +76,15 @@ impl Link {
         *current = Some(client.clone());
         drop(current);
         tokio::spawn(self.clone().forward(client.clone()));
+        if let Ok(spaces) = client
+            .call_as::<ht2_client::protocol::VersionedWorkspaces>(Call::Workspaces)
+            .await
+        {
+            self.keep(&spaces.state);
+            if reconnected {
+                let _ = self.app.emit("margin://workspaces", spaces);
+            }
+        }
         if reconnected {
             // Events were missed while the connection was down; resend every thread.
             if let Ok(state) = client.call_as::<AppState>(Call::State).await {
@@ -84,6 +94,12 @@ impl Link {
             }
         }
         Ok(client)
+    }
+
+    /// Keeps the workspaces' browser tabs for `ht2 browser` to list.
+    fn keep(&self, state: &Workspaces) {
+        let report = margin_core::apply::report(state, None, &[]);
+        *self.app.state::<crate::LastLayout>().0.lock().unwrap() = Some(report);
     }
 
     /// Sends `call` to the daemon and reads its reply as `T`.
@@ -118,11 +134,13 @@ impl Link {
                 Event::Text(text) => app.emit("margin://text", text),
                 Event::Heff(task) => app.emit("margin://heff", task),
                 Event::Terminal(event) => app.emit("margin://terminal", event),
-                Event::AppActions(batch) => app.emit("margin://app-actions", batch),
+                Event::Workspaces(spaces) => {
+                    self.keep(&spaces.state);
+                    app.emit("margin://workspaces", spaces)
+                }
                 Event::Window(request) => {
-                    if let Ok(request) = serde_json::from_value::<UiRequest>(request) {
-                        crate::to_window(app, request);
-                    }
+                    let raise = request["raise"] == true;
+                    crate::to_window(app, request, raise);
                     Ok(())
                 }
                 Event::Unknown => Ok(()),

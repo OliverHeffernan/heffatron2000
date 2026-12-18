@@ -7,34 +7,19 @@ mod update;
 
 use ht2_client::protocol::Call;
 use link::Link;
-use margin_core::{
-    cli::{self, ipc},
-    config,
-    model::*,
-    sidebar,
-};
+use margin_core::{cli, config, model::*, sidebar};
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-/// Window requests from `ht2` that the frontend has not taken yet. They queue
+/// Window requests from the daemon that the frontend has not taken yet. They queue
 /// here so a request that arrives while the app is starting is not lost.
 #[derive(Default)]
-struct CliInbox(Mutex<Vec<ipc::UiRequest>>);
+struct CliInbox(Mutex<Vec<Value>>);
 
-/// Hands an `ht2` request to the window. A chat or page a person asked to see brings the
-/// window forward, as do app actions that ask for focus; anything opened in the
-/// background, such as `ht2 --background` chats and `ht2 browser` tabs, leaves it be.
-pub(crate) fn to_window(handle: &AppHandle, request: ipc::UiRequest) {
-    let raise = match &request {
-        ipc::UiRequest::ShowChat { background, .. } => !background,
-        ipc::UiRequest::ShowBrowser { tab, .. } => tab.is_none(),
-        ipc::UiRequest::AppActions { batch, .. } => batch
-            .actions
-            .iter()
-            .any(|numbered| numbered.action.asks_focus()),
-        ipc::UiRequest::LoadBrowser { .. } => false,
-    };
+/// Hands the daemon's request to the window, such as where to put the keyboard after app
+/// actions. `raise` brings the window forward: only for something a person asked to see.
+pub(crate) fn to_window(handle: &AppHandle, request: Value, raise: bool) {
     handle.state::<CliInbox>().0.lock().unwrap().push(request);
     let _ = handle.emit("margin://cli", ());
     if !raise {
@@ -48,7 +33,7 @@ pub(crate) fn to_window(handle: &AppHandle, request: ipc::UiRequest) {
 }
 
 #[tauri::command]
-fn take_cli_requests(inbox: State<'_, CliInbox>) -> Vec<ipc::UiRequest> {
+fn take_cli_requests(inbox: State<'_, CliInbox>) -> Vec<Value> {
     std::mem::take(&mut inbox.0.lock().unwrap())
 }
 
@@ -66,44 +51,6 @@ fn config_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
 #[derive(Default)]
 struct UserPalette(Mutex<Option<config::Session>>);
 
-/// The scheduled jobs of the last config that ran without errors, each with when it was
-/// scheduled as it is now (see `config::reschedule`).
-#[derive(Default)]
-struct ScheduledJobs(Mutex<Vec<(config::Job, chrono::NaiveDateTime)>>);
-
-/// A scheduled job that fell due, for the window to run with `schedule_run`.
-#[derive(Clone, serde::Serialize)]
-struct DueJob {
-    name: String,
-    /// Local time it fell due, as "YYYY-MM-DD HH:MM".
-    at: String,
-}
-
-/// Checks every minute, just after it starts, which jobs fell due since the last check
-/// and asks the window to run them. Jobs only run while the app is open; one missed while
-/// the computer slept runs once when it wakes.
-fn run_schedule(app: AppHandle) {
-    use chrono::{Local, Timelike};
-    let mut last = Local::now().naive_local();
-    loop {
-        let now = Local::now();
-        let wait = 61 - u64::from(now.second().min(59));
-        std::thread::sleep(std::time::Duration::from_secs(wait.min(30)));
-        let now = Local::now().naive_local();
-        let jobs = app.state::<ScheduledJobs>().0.lock().unwrap().clone();
-        for (job, since) in &jobs {
-            if let Some(at) = config::due(job, last.max(*since), now) {
-                let due = DueJob {
-                    name: job.name.clone(),
-                    at: at.format("%Y-%m-%d %H:%M").to_string(),
-                };
-                let _ = app.emit("margin://schedule", due);
-            }
-        }
-        last = now;
-    }
-}
-
 /// Runs init.lua, keeps its palette commands and applies its settings. A failing run keeps
 /// the last working config and its commands.
 fn reload(app: &AppHandle, dir: &std::path::Path) -> config::Loaded {
@@ -113,10 +60,6 @@ fn reload(app: &AppHandle, dir: &std::path::Path) -> config::Loaded {
     }
     if let Some(config) = &loaded.config {
         browser::set_keymap(&config.keymap);
-        let scheduled = app.state::<ScheduledJobs>();
-        let mut jobs = scheduled.0.lock().unwrap();
-        *jobs = config::reschedule(&jobs, &config.jobs, chrono::Local::now().naive_local());
-        drop(jobs);
     }
     loaded
 }
@@ -213,22 +156,10 @@ fn ui_render(
     Some(session.as_ref()?.render(screen, &cards, &tooltips))
 }
 
-/// Runs a scheduled job that fell due at `at`, or one the palette runs now, like
-/// `palette_run`.
-#[tauri::command(async)]
-async fn schedule_run(
-    palette: State<'_, UserPalette>,
-    link: State<'_, Arc<Link>>,
-    name: String,
-    at: String,
-    layout: Option<serde_json::Value>,
-    folder: Option<String>,
-) -> Result<LuaRun, String> {
-    let recorded = match palette.0.lock().unwrap().as_ref() {
-        Some(session) => session.run_job(&name, &at, layout)?,
-        None => return Err("The config has not loaded.".into()),
-    };
-    check_run(&link, recorded, folder).await
+/// Has the daemon run a scheduled job now, as if it fell due.
+#[tauri::command]
+async fn run_job(link: State<'_, Arc<Link>>, name: String) -> Result<(), String> {
+    link.call::<Value>(Call::RunJob { name }).await.map(drop)
 }
 
 /// Runs the `on_click` function of a status bar, card or tooltip item, or the function of
@@ -617,28 +548,30 @@ async fn send_heff(link: State<'_, Arc<Link>>, text: String) -> Result<(), Strin
 async fn clear_heff(link: State<'_, Arc<Link>>) -> Result<Task, String> {
     link.call(Call::ClearHeff).await
 }
-/// The window's workspaces, panes and tabs, for agents to see in their context. The app
-/// keeps a copy for `ht2 browser`, which lists tabs from it.
+/// The workspaces, as the daemon keeps them, with their version.
 #[tauri::command]
-async fn report_layout(
-    link: State<'_, Arc<Link>>,
-    shown: State<'_, LastLayout>,
-    layout: serde_json::Value,
-) -> Result<(), String> {
-    *shown.0.lock().unwrap() = Some(layout.clone());
-    link.call::<Value>(Call::ReportLayout { layout })
-        .await
-        .map(drop)
+async fn workspaces(link: State<'_, Arc<Link>>) -> Result<Value, String> {
+    link.call(Call::Workspaces).await
 }
+/// Saves the window's edit to the workspaces, made from version `base`.
 #[tauri::command]
-async fn app_actions_done(
+async fn set_workspaces(
     link: State<'_, Arc<Link>>,
-    batch_id: String,
-    results: serde_json::Value,
-) -> Result<(), String> {
-    link.call::<Value>(Call::AppActionsDone { batch_id, results })
-        .await
-        .map(drop)
+    base: u64,
+    state: Value,
+) -> Result<Value, String> {
+    let state = serde_json::from_value(state).map_err(|e| e.to_string())?;
+    link.call(Call::SetWorkspaces { base, state }).await
+}
+/// The pane with keyboard focus, which "active" app actions act on.
+#[tauri::command]
+async fn focus_pane(link: State<'_, Arc<Link>>, pane: Option<String>) -> Result<(), String> {
+    link.call::<Value>(Call::Focus { pane }).await.map(drop)
+}
+/// Applies app actions a Lua function asked for, as checked, and answers their results.
+#[tauri::command]
+async fn apply_actions(link: State<'_, Arc<Link>>, actions: Value) -> Result<Value, String> {
+    link.call(Call::ApplyActions { actions }).await
 }
 #[tauri::command]
 async fn refresh_task(link: State<'_, Arc<Link>>, task_id: String) -> Result<Task, String> {
@@ -684,6 +617,7 @@ async fn open_terminal(
     rows: u16,
     path: Option<String>,
     line: Option<u32>,
+    tab_id: Option<String>,
 ) -> Result<String, String> {
     link.call(Call::OpenTerminal {
         task_id,
@@ -692,6 +626,7 @@ async fn open_terminal(
         rows,
         path,
         line,
+        tab_id,
     })
     .await
 }
@@ -743,7 +678,7 @@ async fn close_terminal(link: State<'_, Arc<Link>>, session_id: String) -> Resul
         .map(drop)
 }
 
-/// The layout the window last reported, for `ht2 browser` to list its tabs from.
+/// The daemon's workspaces as agents see them, for `ht2 browser` to list tabs from.
 #[derive(Default)]
 pub(crate) struct LastLayout(pub(crate) Mutex<Option<serde_json::Value>>);
 
@@ -831,16 +766,14 @@ fn main() {
             }));
             // Threads, agents and terminals live in the daemon, which this connects to,
             // starting it when none runs, so they outlive the window.
+            app.manage(LastLayout::default());
+            app.manage(CliInbox::default());
             let link = Link::new(app.handle().clone(), app.path().app_data_dir()?)?;
             if let Err(error) = tauri::async_runtime::block_on(link.client()) {
                 eprintln!("{error}");
             }
             app.manage(link);
-            app.manage(LastLayout::default());
             app.manage(UserPalette::default());
-            app.manage(ScheduledJobs::default());
-            let schedule = app.handle().clone();
-            std::thread::spawn(move || run_schedule(schedule));
             if let Ok(dir) = config_dir(app.handle()) {
                 reload(app.handle(), &dir);
                 // Rerun init.lua whenever a file in the folder is added, removed or saved.
@@ -858,7 +791,6 @@ fn main() {
                     }
                 });
             }
-            app.manage(CliInbox::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -872,7 +804,7 @@ fn main() {
             ui_click,
             ui_menu,
             ui_tooltip,
-            schedule_run,
+            run_job,
             keymap_run,
             complete_path,
             config_themes,
@@ -917,8 +849,10 @@ fn main() {
             remove_clean_worktrees,
             close_terminal,
             take_cli_requests,
-            report_layout,
-            app_actions_done,
+            workspaces,
+            set_workspaces,
+            focus_pane,
+            apply_actions,
             heff_state,
             send_heff,
             clear_heff,

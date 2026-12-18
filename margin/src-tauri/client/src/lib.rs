@@ -3,6 +3,7 @@
 //! crate, and later the iOS app will through UniFFI, so its public types stay plain data:
 //! no Tauri, no UI.
 pub mod connection;
+pub mod layout;
 pub mod model;
 pub mod protocol;
 pub mod transport;

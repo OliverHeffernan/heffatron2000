@@ -6,6 +6,7 @@
 //! every enum here has an `Unknown` case that a newer message decodes to, a call the
 //! daemon does not know gets an error reply rather than a dropped connection, and new
 //! fields must be optional. The protocol describes data, never a screen.
+use crate::layout::Workspaces;
 use crate::model::{CreateTaskOptions, NewAttachment, StreamedText, Task, TerminalEvent};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -176,6 +177,9 @@ pub enum Call {
         path: Option<String>,
         #[serde(default)]
         line: Option<u32>,
+        /// The tab showing it, so app actions can type into it.
+        #[serde(default)]
+        tab_id: Option<String>,
     },
     WriteTerminal {
         session_id: String,
@@ -335,16 +339,30 @@ pub enum Call {
     },
     ClearHeff,
 
-    /// The window's workspaces, panes and tabs, which agents see in their context.
-    ReportLayout {
-        layout: Value,
+    /// The workspaces and their version, a [`VersionedWorkspaces`].
+    Workspaces,
+    /// Replaces the workspaces with `state`, a client's edit, if they are still at version
+    /// `base`. Answers with a [`WorkspacesEdit`]: when another change came first, the edit
+    /// is refused with the current workspaces, which the client then shows.
+    SetWorkspaces {
+        base: u64,
+        state: Workspaces,
     },
-    /// The layout as last reported.
+    /// The pane with keyboard focus on this client, which "active" app actions act on.
+    Focus {
+        #[serde(default)]
+        pane: Option<String>,
+    },
+    /// The workspaces as agents see them in their context.
     Layout,
-    /// How a batch of app actions went, in order.
-    AppActionsDone {
-        batch_id: String,
-        results: Value,
+    /// Applies app actions that [`Call::CheckActions`] accepted, as the user's own, and
+    /// answers with their results in order.
+    ApplyActions {
+        actions: Value,
+    },
+    /// Runs a scheduled job now, as if it fell due.
+    RunJob {
+        name: String,
     },
     /// Checks app actions that init.lua recorded, as `ht2 actions` does, and starts the
     /// chats they ask for. Answers with the accepted actions, numbered, for the window.
@@ -385,12 +403,29 @@ pub enum Event {
     Heff(Box<Task>),
     /// Output from a terminal, or its exit.
     Terminal(TerminalEvent),
-    /// Window changes a thread's turn asked for. Until layouts move into the daemon, a
-    /// desktop client applies them and reports the results.
-    AppActions(Value),
-    /// What `ht2` asked a window to show. Until layouts move into the daemon, a desktop
-    /// client shows it.
+    /// The workspaces changed, a [`VersionedWorkspaces`].
+    Workspaces(VersionedWorkspaces),
+    /// Something only a window can do, such as bringing a tab forward, loading a browser
+    /// tab's page or showing a message. `raise` brings the window to the front.
     Window(Value),
     #[serde(other)]
     Unknown,
+}
+
+/// The workspaces, numbered by every change, so an edit made from a stale copy is refused.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct VersionedWorkspaces {
+    pub version: u64,
+    pub state: Workspaces,
+}
+
+/// The answer to [`Call::SetWorkspaces`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspacesEdit {
+    pub accepted: bool,
+    pub version: u64,
+    /// The current workspaces, when the edit was refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<Workspaces>,
 }
