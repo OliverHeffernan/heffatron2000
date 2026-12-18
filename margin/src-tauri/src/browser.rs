@@ -214,7 +214,8 @@ fn page_key(app: &AppHandle, id: &str, name: &str, repeat: bool) -> bool {
 #[cfg(target_os = "macos")]
 static VIEWS: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::new());
 
-/// Watches the window's key presses for ones a page has the keyboard for.
+/// Watches the window's key presses for ones a page has the keyboard for, and clicks
+/// that give a page the keyboard.
 #[cfg(target_os = "macos")]
 pub fn watch_keys(app: AppHandle) {
     use objc2::{runtime::AnyObject, MainThreadMarker, Message};
@@ -251,20 +252,24 @@ pub fn watch_keys(app: AppHandle) {
         (103, "F11"),
         (111, "F12"),
     ];
+    let clicks = app.clone();
+    /// The tab whose page `view` is part of.
+    fn page_of(mut view: Option<objc2::rc::Retained<NSView>>) -> Option<String> {
+        loop {
+            let current = view?;
+            let pointer = &*current as *const NSView as usize;
+            if let Some((_, id)) = VIEWS.lock().unwrap().iter().find(|(p, _)| *p == pointer) {
+                return Some(id.clone());
+            }
+            // SAFETY: on the main thread, where views live.
+            view = unsafe { current.superview() };
+        }
+    }
     let pressed = move |event: &NSEvent| -> Option<bool> {
         let mtm = MainThreadMarker::new()?;
         let responder = event.window(mtm)?.firstResponder()?;
         let responder: &AnyObject = &responder;
-        let mut view = responder.downcast_ref::<NSView>().map(|v| v.retain());
-        let id = loop {
-            let current = view?;
-            let pointer = &*current as *const NSView as usize;
-            if let Some((_, id)) = VIEWS.lock().unwrap().iter().find(|(p, _)| *p == pointer) {
-                break id.clone();
-            }
-            // SAFETY: on the main thread, where views live.
-            view = unsafe { current.superview() };
-        };
+        let id = page_of(responder.downcast_ref::<NSView>().map(|v| v.retain()))?;
         let flags = event.modifierFlags();
         let modifiers = [
             flags.contains(NSEventModifierFlags::Control),
@@ -294,15 +299,39 @@ pub fn watch_keys(app: AppHandle) {
     };
     // The monitor lasts as long as the app.
     std::mem::forget(monitor);
+
+    // A click in a page gives it the keyboard without the window's own page hearing of
+    // it, so the window is told which page it was.
+    let clicked = move |event: &NSEvent| -> Option<String> {
+        let mtm = MainThreadMarker::new()?;
+        let content = event.window(mtm)?.contentView()?;
+        // hitTest takes a point in the view's superview, which for the window's frame
+        // view is the window itself.
+        let frame = unsafe { content.superview() }.unwrap_or(content);
+        page_of(frame.hitTest(event.locationInWindow()))
+    };
+    let block = block2::RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
+        // SAFETY: AppKit passes a valid event.
+        if let Some(id) = clicked(unsafe { event.as_ref() }) {
+            let _ = clicks.emit("margin://browser-focus", id);
+        }
+        event.as_ptr()
+    });
+    let mask =
+        NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown | NSEventMask::OtherMouseDown;
+    // SAFETY: the block returns the event unchanged, as AppKit expects.
+    let monitor = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &block) };
+    std::mem::forget(monitor);
 }
 
 /// WebView2 hands a page's shortcut keys (Ctrl, Alt, Escape, function keys) to its
-/// accelerator handler before the page; this sends bound ones to the window instead.
+/// accelerator handler before the page; this sends bound ones to the window instead. It
+/// also tells the window when the page gets the keyboard, as when it is clicked.
 #[cfg(target_os = "windows")]
 fn watch_page_keys(view: &tauri::Webview, app: AppHandle, id: String) -> Result<(), String> {
     use ::windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
     use webview2_com::{
-        AcceleratorKeyPressedEventHandler,
+        AcceleratorKeyPressedEventHandler, FocusChangedEventHandler,
         Microsoft::Web::WebView2::Win32::{
             COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
             COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_PHYSICAL_KEY_STATUS,
@@ -359,7 +388,12 @@ fn watch_page_keys(view: &tauri::Webview, app: AppHandle, id: String) -> Result<
             _ => return None,
         })
     }
+    let (focus_app, focus_id) = (app.clone(), id.clone());
     view.with_webview(move |platform| {
+        let focused = FocusChangedEventHandler::create(Box::new(move |_, _| {
+            let _ = focus_app.emit("margin://browser-focus", focus_id.clone());
+            Ok(())
+        }));
         let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else { return Ok(()) };
             let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
@@ -397,6 +431,8 @@ fn watch_page_keys(view: &tauri::Webview, app: AppHandle, id: String) -> Result<
                 .controller()
                 .add_AcceleratorKeyPressed(&handler, &mut token)
         };
+        // SAFETY: as above.
+        let _ = unsafe { platform.controller().add_GotFocus(&focused, &mut token) };
     })
     .map_err(|e| e.to_string())
 }
@@ -657,7 +693,13 @@ pub fn browser_open(
     }
     #[cfg(target_os = "windows")]
     watch_page_keys(&view, app.clone(), id.clone())?;
-    arrange(&view, x, y, width, height, visible)
+    arrange(&view, x, y, width, height, visible)?;
+    // A new page takes the keyboard as it is added, so the window's keys, such as Enter
+    // at startup, went nowhere; the app keeps it until the page is entered or clicked.
+    if let Some(main) = app.get_webview("main") {
+        let _ = main.set_focus();
+    }
+    Ok(())
 }
 
 /// Moves tab `id` to the given place, or hides it.
@@ -691,6 +733,21 @@ pub fn browser_history(app: AppHandle, id: String, action: String) -> Result<(),
         _ => return Err(format!("Unknown browser action {action}.")),
     };
     webview(&app, &id)?.eval(script).map_err(|e| e.to_string())
+}
+
+/// Runs `script`, which must end in a string, in tab `id`'s page and answers with that
+/// string: the window's own keyboard actions, such as scrolling and finding text.
+#[tauri::command]
+pub async fn browser_script(app: AppHandle, id: String, script: String) -> Result<String, String> {
+    evaluate(&webview(&app, &id)?, script).await
+}
+
+/// Zooms tab `id`'s page; 1 is its normal size.
+#[tauri::command]
+pub fn browser_zoom(app: AppHandle, id: String, scale: f64) -> Result<(), String> {
+    webview(&app, &id)?
+        .set_zoom(scale.clamp(0.25, 5.0))
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

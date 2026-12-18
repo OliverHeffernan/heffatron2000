@@ -40,6 +40,9 @@ pub const COLORS: &[&str] = &[
     "syntax-function",
     "syntax-comment",
     "canvas",
+    "hint",
+    "hint_fg",
+    "hint_border",
 ];
 pub const TERMINAL: &[&str] = &[
     "background",
@@ -93,6 +96,33 @@ pub const ACTIONS: &[&str] = &[
     "chat_search_backward",
     "chat_next_match",
     "chat_previous_match",
+    "chat_page_down",
+    "chat_page_up",
+    "chat_next_message",
+    "chat_previous_message",
+    "browser_down",
+    "browser_up",
+    "browser_left",
+    "browser_right",
+    "browser_half_down",
+    "browser_half_up",
+    "browser_page_down",
+    "browser_page_up",
+    "browser_top",
+    "browser_bottom",
+    "browser_back",
+    "browser_forward",
+    "browser_reload",
+    "browser_address",
+    "browser_copy_url",
+    "browser_zoom_in",
+    "browser_zoom_out",
+    "browser_zoom_reset",
+    "browser_search",
+    "browser_search_backward",
+    "browser_next_match",
+    "browser_previous_match",
+    "browser_hints",
     "prompt_send",
     "command_palette",
     "heff",
@@ -2602,9 +2632,10 @@ pub fn key_name(named: Option<&str>, text: &str, modifiers: [bool; 4]) -> Option
     parse_keys(&notation).ok()?.pop()
 }
 
-/// Whether a browser tab's page gives the key `name` up to the keymap: it starts a BROWSER
-/// binding and is a shortcut rather than typing, so it has Ctrl, Alt or Cmd, or is Escape
-/// or a function key. The rest of the chord is typed in the window, as focus leaves the page.
+/// Whether a browser tab's page gives the key `name` up to the keymap: it starts a PROMPT
+/// binding, the mode a page that has the keyboard is in, and is a shortcut rather than
+/// typing, so it has Ctrl, Alt or Cmd, or is Escape or a function key. The rest of the
+/// chord is typed in the window, as focus leaves the page.
 pub fn page_shortcut(keymap: &[Binding], name: &str) -> bool {
     let inner = name.strip_prefix('<').and_then(|n| n.strip_suffix('>'));
     let shortcut = inner.is_some_and(|inner| {
@@ -2617,7 +2648,7 @@ pub fn page_shortcut(keymap: &[Binding], name: &str) -> bool {
     shortcut
         && keymap
             .iter()
-            .any(|binding| binding.mode == "b" && binding.keys.first().is_some_and(|k| k == name))
+            .any(|binding| binding.mode == "i" && binding.keys.first().is_some_and(|k| k == name))
 }
 
 /// Splits keys in Vim notation, such as `"<C-s>h"` or `" ff"`, into one canonical name

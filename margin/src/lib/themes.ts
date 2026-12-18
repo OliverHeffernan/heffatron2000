@@ -42,12 +42,15 @@ export const terminalLabels = {
   brightCyan: "Bright cyan",
   brightWhite: "Bright white",
 };
+/** Colours a theme may leave unset: canvas, derived from bg, and the link hints browser
+ *  tabs draw over pages. */
+export const optionalColors = ["canvas", "hint", "hint_fg", "hint_border"] as const;
 export interface Theme {
   id: string;
   name: string;
   scheme: "dark" | "light";
-  /** canvas is optional: unset, the stylesheet derives it from bg. */
-  colors: Record<keyof typeof colorLabels, string> & { canvas?: string };
+  /** Optional colours: unset, the stylesheet's apply. */
+  colors: Record<keyof typeof colorLabels, string> & Partial<Record<(typeof optionalColors)[number], string>>;
   terminal: Record<keyof typeof terminalLabels, string>;
 }
 const dark: Theme = {

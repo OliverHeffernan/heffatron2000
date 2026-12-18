@@ -1729,8 +1729,11 @@ html, body, .app-shell { background: var(--canvas); }
   .workspace-view-entering { animation: none; }
 }
 
-/* A browser tab: its address bar, and the space its native page is placed over. */
-.browser-pane { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--bg); }
+/* A browser tab: its address bar, and the space its native page is placed over. The link
+   hints it draws in the page take their colours from these, which heffatron.colors.hint,
+   hint_fg and hint_border replace. */
+:root { --hint: #fde047; --hint_fg: #111111; --hint_border: #a16207; }
+.browser-pane { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--bg); }
 .browser-bar { display: flex; align-items: center; gap: 2px; flex-shrink: 0; padding: 6px 8px; border-bottom: 1px solid var(--border); }
 .browser-bar .icon { min-width: 26px; min-height: 26px; width: 26px; padding: 0; color: var(--muted); }
 .browser-bar .icon:hover { color: var(--fg); }
@@ -1786,3 +1789,7 @@ a.seg-part:hover { text-decoration: underline; }
 .task-card-lua .thread-info-row .seg-small { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: calc(10.5px * var(--font-scale)); }
 .task-card-lua .seg-row-code { color: var(--faint); font: calc(10.5px * var(--font-scale)) var(--mono); }
 .task-card[aria-current="page"].task-card-lua .thread-info-row { color: color-mix(in srgb, var(--fg) 72%, transparent); }
+/* The find box or a notice under a browser tab's bar; the page moves down below it. */
+.browser-find { flex-shrink: 0; max-width: none; margin: 0; border-bottom: 1px solid var(--border); }
+/* Focus targets for the keyboard, never seen: link hints' keys, and the page's own. */
+.browser-hint-keys, .browser-page-keys { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; overflow: hidden; }

@@ -46,6 +46,8 @@ ht2 browser eval [-t ID] SCRIPT…         # run JavaScript in the page and prin
 ht2 browser screenshot [-t ID] [FILE]    # save the visible page as a PNG (default browser-ID.png)
 ```
 
+From the keyboard, a browser tab works like a chat. With the tab focused, `j` and `k` scroll a line, `<C-d>` and `<C-u>` half a screen and `gg` and `G` to the ends; `H` and `L` go back and forward, `o` edits the address, `/` finds in the page, and `f` labels links to follow by typing. Enter, or clicking the page, gives the page the keyboard to type into, and Escape takes it back. See [CONFIG.md](../margin/CONFIG.md#key-bindings) for every binding.
+
 Without `-t`, a command uses the tab `ht2` last opened or used, or the only open tab. Pages open only over http and https and never get the app's own IPC; scripts run through each platform's web view (WKWebView, WebView2, WebKitGTK). A new tab loads once it is on screen, and every command except `open` needs the app to be running already.
 
 ## Heff

@@ -11,7 +11,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { desktop } from "../lib/api";
 import type { Keymap } from "../lib/shortcuts";
-import { themeFrom, type Config, type LoadedConfig, type Theme } from "../lib/themes";
+import { optionalColors, themeFrom, type Config, type LoadedConfig, type Theme } from "../lib/themes";
 
 interface ConfigState {
   config: Config | null;
@@ -55,8 +55,8 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
     root.style.colorScheme = theme.scheme;
     for (const [key, value] of Object.entries(theme.colors))
       root.style.setProperty(`--${key}`, value);
-    // Unset, --canvas falls back to the stylesheet's value derived from --bg.
-    if (!theme.colors.canvas) root.style.removeProperty("--canvas");
+    // Unset, optional colours fall back to the stylesheet's, such as --canvas from --bg.
+    for (const key of optionalColors) if (!theme.colors[key]) root.style.removeProperty(`--${key}`);
     for (const [key, value] of Object.entries(theme.terminal))
       root.style.setProperty(`--terminal-${key}`, value);
   }, [theme]);

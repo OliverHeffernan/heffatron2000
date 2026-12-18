@@ -43,6 +43,12 @@ export const browser = {
   history: (id: string, action: "back" | "forward" | "reload") =>
     invoke("browser_history", { id, action }),
   focus: (id: string) => invoke("browser_focus", { id }),
+  /** Runs `script`, which must end in a string, in the page, and answers that string. */
+  script: (id: string, script: string) => invoke<string>("browser_script", { id, script }),
+  zoom: (id: string, scale: number) => invoke("browser_zoom", { id, scale }),
+  /** A click in tab `id`'s page gave it the keyboard. */
+  listenFocus: (listener: (id: string) => void) =>
+    listen<string>("margin://browser-focus", (event) => listener(event.payload)),
   close: (id: string) => invoke("browser_close", { id }),
   /** The visible page as a PNG data URL. */
   snapshot: (id: string) => invoke<string>("browser_snapshot", { id }),

@@ -13,8 +13,11 @@ fn starter_config_runs_the_dark_theme_and_every_shipped_theme_sets_every_colour(
     for theme in ["dark", "light", "icecold"] {
         fs::write(dir.join("init.lua"), format!("require(\"themes.{theme}\")")).unwrap();
         let config = config::load(&dir).unwrap();
-        // canvas is optional: themes leave it unset so it is derived from bg.
-        for name in COLORS.iter().filter(|name| **name != "canvas") {
+        // canvas and the link hint colours are optional: unset, the stylesheet's apply.
+        for name in COLORS
+            .iter()
+            .filter(|name| !["canvas", "hint", "hint_fg", "hint_border"].contains(*name))
+        {
             assert!(config.colors.contains_key(*name), "{theme} {name}");
         }
         assert_eq!(config.terminal.len(), TERMINAL.len(), "{theme}");
@@ -193,7 +196,9 @@ fn key_presses_are_named_like_bindings() {
     }
     assert_eq!(config::key_name(None, "\u{1b}", NONE), None);
 
-    // A page gives up shortcuts that start a BROWSER binding, never the keys it types.
+    // A page that has the keyboard is in PROMPT mode: it gives up shortcuts that start a
+    // PROMPT binding, never the keys it types, and never BROWSER ones, which are for when
+    // the app has the keyboard.
     let binding = |mode: &str, keys: &[&str]| config::Binding {
         mode: mode.into(),
         keys: keys.iter().map(|k| k.to_string()).collect(),
@@ -202,18 +207,19 @@ fn key_presses_are_named_like_bindings() {
         desc: None,
     };
     let keymap = [
-        binding("b", &["<C-s>", "h"]),
-        binding("b", &["<Esc>"]),
-        binding("b", &["<F5>"]),
-        binding("b", &["g", "g"]),
-        binding("b", &["<CR>"]),
-        binding("b", &["<C-->"]),
+        binding("i", &["<C-s>", "h"]),
+        binding("i", &["<Esc>"]),
+        binding("i", &["<F5>"]),
+        binding("i", &["g", "g"]),
+        binding("i", &["<CR>"]),
+        binding("i", &["<C-->"]),
+        binding("b", &["<C-d>"]),
         binding("t", &["<D-k>"]),
     ];
     for name in ["<C-s>", "<Esc>", "<F5>", "<C-->"] {
         assert!(config::page_shortcut(&keymap, name), "{name}");
     }
-    for name in ["h", "g", "<CR>", "<D-k>", "<C-x>", "<S-Esc>"] {
+    for name in ["h", "g", "<CR>", "<C-d>", "<D-k>", "<C-x>", "<S-Esc>"] {
         assert!(!config::page_shortcut(&keymap, name), "{name}");
     }
 }
@@ -308,19 +314,24 @@ fn lua_drives_themes_keymaps_and_files_and_each_run_starts_fresh() {
 }
 
 #[test]
-fn canvas_colour_is_accepted_and_optional() {
+fn optional_colours_are_accepted_and_optional() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path();
     fs::write(
         dir.join("init.lua"),
-        "heffatron.colors.canvas = \"#0B0C0D\"",
+        "heffatron.colors.canvas = \"#0B0C0D\"\nheffatron.colors.hint_fg = \"#ABCDEF\"",
     )
     .unwrap();
     let loaded = config::read(dir);
     assert!(loaded.error.is_none(), "{:?}", loaded.error);
-    assert_eq!(loaded.config.unwrap().colors["canvas"], "#0b0c0d");
+    let colors = loaded.config.unwrap().colors;
+    assert_eq!(colors["canvas"], "#0b0c0d");
+    assert_eq!(colors["hint_fg"], "#abcdef");
     fs::write(dir.join("init.lua"), "heffatron.colors.bg = \"#000000\"").unwrap();
-    assert!(!config::load(dir).unwrap().colors.contains_key("canvas"));
+    let colors = config::load(dir).unwrap().colors;
+    for name in ["canvas", "hint", "hint_fg", "hint_border"] {
+        assert!(!colors.contains_key(name), "{name}");
+    }
 }
 
 #[test]

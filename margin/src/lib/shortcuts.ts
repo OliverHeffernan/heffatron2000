@@ -46,11 +46,44 @@ export const chatMotions = [
   "chat_search_backward",
   "chat_next_match",
   "chat_previous_match",
+  "chat_page_down",
+  "chat_page_up",
+  "chat_next_message",
+  "chat_previous_message",
 ] as const;
 export type ChatMotion = (typeof chatMotions)[number];
 
+/** BROWSER-mode actions, which a browser tab runs on its page or its bar. */
+export const browserActions = [
+  "browser_down",
+  "browser_up",
+  "browser_left",
+  "browser_right",
+  "browser_half_down",
+  "browser_half_up",
+  "browser_page_down",
+  "browser_page_up",
+  "browser_top",
+  "browser_bottom",
+  "browser_back",
+  "browser_forward",
+  "browser_reload",
+  "browser_address",
+  "browser_copy_url",
+  "browser_zoom_in",
+  "browser_zoom_out",
+  "browser_zoom_reset",
+  "browser_search",
+  "browser_search_backward",
+  "browser_next_match",
+  "browser_previous_match",
+  "browser_hints",
+] as const;
+export type BrowserAction = (typeof browserActions)[number];
+
 /** The navigation mode a focused element belongs to: WORKSPACES > PANES > widget > PROMPT,
- *  and LIST in the command palette. */
+ *  and LIST in the command palette. A browser tab is BROWSER while the app has the
+ *  keyboard and PROMPT while its page does. */
 export function navigationMode(target: Element): string | null {
   if (target.closest(".palette")) return "list";
   if (target.closest(".chat-search")) return "search";
@@ -58,6 +91,11 @@ export function navigationMode(target: Element): string | null {
   // Text boxes in the sidebar and tab bars, such as a tab's new name, type like PROMPT.
   if (target.closest('.sidebar, [role="tablist"]') && target.matches("input, textarea")) return "prompt";
   if (target.closest(".sidebar")) return "workspaces";
+  // A browser tab's find box and link hints take typed keys like the chat's find box;
+  // its address bar, and its page while the page has the keyboard, are PROMPT.
+  if (target.closest(".browser-find, .browser-hint-keys")) return "search";
+  if (target.closest(".browser-bar") && target.matches("input")) return "prompt";
+  if (target.closest(".browser-page-keys")) return "prompt";
   if (target.closest('[role="tablist"]')) return "panes";
   const widget = target.closest<HTMLElement>("[data-widget]")?.dataset.widget;
   if (widget) return widget;

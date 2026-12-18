@@ -18,7 +18,7 @@ heffatron.keymap.set("", "<C-s>h", "pane_left")  -- tmux-style chord in every mo
 | | |
 |---|---|
 | `heffatron.scheme = "dark" \| "light"` | Base theme for any colour left unset. |
-| `heffatron.colors.<name> = "#rrggbb"` | `bg panel code hover fg muted faint border accent green red warning focus input-focus syntax-keyword syntax-string syntax-number syntax-function syntax-comment canvas`. Use `heffatron.colors["input-focus"]` for hyphenated names. |
+| `heffatron.colors.<name> = "#rrggbb"` | `bg panel code hover fg muted faint border accent green red warning focus input-focus syntax-keyword syntax-string syntax-number syntax-function syntax-comment canvas hint hint_fg hint_border`. Use `heffatron.colors["input-focus"]` for hyphenated names. `canvas` is derived from `bg` when unset; `hint`, `hint_fg` and `hint_border` are the fill, text and border of the link hints `f` draws over browser pages (default yellow with dark text), which also use the `mono` font and `font_scale`. |
 | `heffatron.terminal.<name> = "#rrggbb"` | `background foreground cursor selectionBackground black red green yellow blue magenta cyan white brightBlack brightRed brightGreen brightYellow brightBlue brightMagenta brightCyan brightWhite` |
 | `heffatron.keymap.set(mode, keys, action, opts)` | Binds a chord of keys in Vim notation. See [Key bindings](#key-bindings). |
 | `heffatron.keymap.del(mode, keys)` | Removes a binding, the built-in ones included. |
@@ -346,7 +346,9 @@ Times are local. Jobs run only while the app is open, and a run missed while the
 
 ## Navigation modes
 
-Modes nest WORKSPACES > PANES > widget (CHAT, TERMINAL, BROWSER) > PROMPT. `enter` moves down a level and `back` moves up; the mode follows focus, so clicking into the chat box puts you in PROMPT. Enter on a button, link or field keeps its normal meaning. Escape goes to the terminal (for Neovim and shells), so `back` in TERMINAL is Shift+Escape. While a web page in a browser tab has the keyboard, it keeps keys it can type: it gives up only BROWSER bindings that start with Ctrl, Alt or Cmd, Escape or a function key, and the rest of such a chord is typed in the app. The current mode is shown in the status bar. Going back into WORKSPACES while the sidebar is closed pops it out over the panes until you go back down.
+Modes nest WORKSPACES > PANES > widget (CHAT, TERMINAL, BROWSER) > PROMPT. `enter` moves down a level and `back` moves up; the mode follows focus, so clicking into the chat box puts you in PROMPT. Enter on a button, link or field keeps its normal meaning. Escape goes to the terminal (for Neovim and shells), so `back` in TERMINAL is Shift+Escape.
+
+A browser tab works like a chat: in BROWSER mode the app has the keyboard, so `j`, `k`, `gg` and the other browser keys scroll and drive the page. `enter`, or clicking the page, gives the page the keyboard so you can type into it; that is PROMPT mode, as is the address bar, and `back` (Escape) returns to BROWSER mode. While the page has the keyboard it keeps keys it can type: it gives up only PROMPT bindings that start with Ctrl, Alt or Cmd, Escape or a function key, and the rest of such a chord is typed in the app. Scrolling moves the page, or the panel under the middle of the view on sites that scroll one. The current mode is shown in the status bar. Going back into WORKSPACES while the sidebar is closed pops it out over the panes until you go back down.
 
 With `heffatron.panes_mode = false` there is no PANES mode: `enter` from a workspace goes straight into its focused tab's widget, `back` from a widget goes straight to the workspaces, and pane actions such as `pane_left` move into the next pane's widget, so you type into a terminal straight away. Pane actions bound in a widget's mode, such as a tmux-style `<C-s>h`, always do that.
 
@@ -378,14 +380,27 @@ Typing the start of a chord shows the keys so far at the right of the status bar
 | `split_left/down/up/right` | `<C-h>/<C-j>/<C-k>/<C-l>` | PANES: split the focused pane |
 | `previous_tab`, `next_tab` | `y`, `o` | PANES |
 | `rename_tab` | none | Edit the open tab's name in its tab bar; Enter saves, Escape cancels, and an empty name restores the automatic one. Bind it in the modes you want, such as `set("p", "r", "rename_tab")` or `set("", "<A-r>", "rename_tab")` for every mode. The tab's right-click menu and the command palette also rename tabs |
-| `chat_down`, `chat_up` | `j`, `k` | CHAT: scroll |
-| `chat_half_down`, `chat_half_up` | `d`, `u` | CHAT: scroll half a screen |
+| `chat_down`, `chat_up` | `j`, `k` | CHAT: scroll one line |
+| `chat_half_down`, `chat_half_up` | `d`, `u`, and `<C-d>`, `<C-u>` | CHAT: scroll half a screen |
+| `chat_page_down`, `chat_page_up` | `<C-f>`, `<C-b>` | CHAT: scroll a screen |
+| `chat_next_message`, `chat_previous_message` | `]]`, `[[` | CHAT: put the next or previous message at the top |
 | `chat_top`, `chat_bottom` | `gg`, `G` | CHAT: jump to the start or end |
 | `chat_search`, `chat_search_backward` | `/`, `?` | CHAT: search forward or backward (SEARCH mode). Enter jumps to the match, Escape cancels; capitals make it case-sensitive |
 | `chat_next_match`, `chat_previous_match` | `n`, `N` | CHAT: repeat the last search in the same or opposite direction |
 | `copy_message` | `<D-c>` | CHAT: in a message's right-click menu |
+| `browser_down`, `browser_up`, `browser_left`, `browser_right` | `j`, `k`, `h`, `l` | BROWSER: scroll one line |
+| `browser_half_down`, `browser_half_up` | `d`, `u`, and `<C-d>`, `<C-u>` | BROWSER: scroll half a screen |
+| `browser_page_down`, `browser_page_up` | `<C-f>`, `<C-b>` | BROWSER: scroll a screen |
+| `browser_top`, `browser_bottom` | `gg`, `G` | BROWSER: jump to the start or end of the page |
+| `browser_back`, `browser_forward`, `browser_reload` | `H`, `L`, `r` | BROWSER: as the bar's buttons |
+| `browser_address` | `o` | BROWSER: edit the address (PROMPT mode); Enter goes there |
+| `browser_copy_url` | `yy` | BROWSER: copy the page's address |
+| `browser_zoom_in`, `browser_zoom_out`, `browser_zoom_reset` | `<D-=>`, `<D-->`, `<D-0>` | BROWSER and PROMPT: zoom the page |
+| `browser_search`, `browser_search_backward` | `/`, `?` | BROWSER: find in the page (SEARCH mode). Enter finds, Escape cancels; capitals make it case-sensitive |
+| `browser_next_match`, `browser_previous_match` | `n`, `N` | BROWSER: repeat the last find in the same or opposite direction |
+| `browser_hints` | `f` | BROWSER: label the visible links, buttons and fields; type a label to click one, or to type into a field (PROMPT mode). Escape cancels. Style them with `heffatron.colors.hint`, `hint_fg` and `hint_border` |
 | `prompt_send` | `<CR>` | PROMPT |
-| `enter` | `<CR>` | WORKSPACES, PANES, CHAT: go down a level |
+| `enter` | `<CR>` | WORKSPACES, PANES, CHAT, BROWSER: go down a level |
 | `back` | `<Esc>`; `<S-Esc>` in TERMINAL | PANES, CHAT, PROMPT, BROWSER, TERMINAL: go up a level |
 | `command_palette` | `<D-S-p>` | All modes: open or close the command palette |
 | `heff` | `<D-;>` | All modes, terminals included: open or close Heff |

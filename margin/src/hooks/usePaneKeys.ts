@@ -170,6 +170,8 @@ export function usePaneKeys(options: PaneKeys) {
       return true;
     }
     const host = target?.closest(".pane-widget-host");
+    // A browser tab's page and address bar go back to BROWSER mode; the tab handles that.
+    if (mode === "i" && host?.matches('[data-widget="browser"]')) return false;
     if (mode === "i" && host) {
       // Focusing the log must not scroll it: the reader stays where they were.
       host.querySelector<HTMLElement>(".messages")?.focus({ preventScroll: true });

@@ -1,7 +1,18 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowLeft, ArrowRight, LoaderCircle, RotateCw } from "lucide-react";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { desktop } from "../../lib/api";
 import { addressOf, browser, inBackground, openLink, type Place } from "../../lib/browser";
-import { pressKey } from "../../lib/keymap";
+import {
+  findScript,
+  hideHintsScript,
+  pickHintScript,
+  scrollScript,
+  showHintsScript,
+  type Scroll,
+} from "../../lib/browserPage";
+import { pressKey, useKeyActions, type KeyHandler } from "../../lib/keymap";
+import { browserActions } from "../../lib/shortcuts";
 import { setFavicon } from "../panes/tabIcons";
 
 interface BrowserPaneProps {
@@ -32,6 +43,23 @@ function covered() {
   );
 }
 
+/** Link hints in the theme's hint colours and the interface's mono font and size. Fonts
+ *  the app bundles are not the page's, so the system's monospace stands behind them. */
+function hintStyle() {
+  const root = getComputedStyle(document.documentElement);
+  const get = (name: string) => root.getPropertyValue(name).trim();
+  return {
+    background: get("--hint"),
+    color: get("--hint_fg"),
+    border: get("--hint_border"),
+    font: `${get("--mono")}, ui-monospace, Menlo, monospace`,
+    size: Math.round(10 * (parseFloat(get("--font-scale")) || 1.1)),
+  };
+}
+
+/** Zoom levels the zoom actions step through, as in a browser. */
+const ZOOMS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3];
+
 /** How long a snapshot may hold up hiding the page before it is hidden without one. */
 const SNAPSHOT_WAIT = 150;
 
@@ -50,6 +78,152 @@ export default function BrowserPane({ tabId, url, navigated, retitle }: BrowserP
   const [frozen, setFrozen] = useState<string | null>(null);
   const report = useRef({ navigated, retitle });
   report.current = { navigated, retitle };
+  /** Focused while the page has the keyboard, so the window is in PROMPT mode. */
+  const pageKeys = useRef<HTMLDivElement>(null);
+  const addressInput = useRef<HTMLInputElement>(null);
+  const hintKeys = useRef<HTMLInputElement>(null);
+  /** The find box, when open: "/" searches forward, "?" backward. */
+  const [find, setFind] = useState<"/" | "?" | null>(null);
+  const [query, setQuery] = useState("");
+  const [status, setStatus] = useState<string | null>(null);
+  const lastFind = useRef<{ text: string; backward: boolean } | null>(null);
+  const [hinting, setHinting] = useState(false);
+  const hintTyped = useRef("");
+  const zoom = useRef(1);
+
+  const host = () => surface.current?.closest<HTMLElement>("[data-widget]") ?? null;
+  const mine = (target: Element | null) => !!target && !!host()?.contains(target);
+  /** Back to BROWSER mode: the app has the keyboard. */
+  const toBrowser = () => host()?.focus({ preventScroll: true });
+  /** Gives the page the keyboard, in PROMPT mode. */
+  const toPage = () => {
+    const element = pageKeys.current;
+    if (!element) return;
+    element.focus({ preventScroll: true });
+    // A window without the system's focus defers focus events, but the mode must follow.
+    if (!document.hasFocus()) element.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    void browser.focus(tabId).catch(() => {});
+  };
+  const script = (text: string) => browser.script(tabId, text);
+  const fail = (failure: unknown) => setStatus(String(failure));
+
+  const scrolls: Record<string, Scroll> = {
+    browser_down: "down",
+    browser_up: "up",
+    browser_left: "left",
+    browser_right: "right",
+    browser_half_down: "half_down",
+    browser_half_up: "half_up",
+    browser_page_down: "page_down",
+    browser_page_up: "page_up",
+    browser_top: "top",
+    browser_bottom: "bottom",
+  };
+  function runFind(text: string, backward: boolean, fresh: boolean) {
+    void script(findScript(text, backward, fresh))
+      .then((found) => setStatus(found === "true" ? `${backward ? "?" : "/"}${text}` : `Pattern not found: ${text}`))
+      .catch(fail);
+  }
+  function setZoom(step: number) {
+    const index = ZOOMS.findIndex((level) => level >= zoom.current - 0.001);
+    const next = step === 0 ? 1 : ZOOMS[Math.min(ZOOMS.length - 1, Math.max(0, (index < 0 ? 5 : index) + step))];
+    zoom.current = next;
+    void browser.zoom(tabId, next).catch(fail);
+    setStatus(`Zoom ${Math.round(next * 100)}%`);
+  }
+  function run(action: string) {
+    if (action in scrolls) return void script(scrollScript(scrolls[action])).catch(fail);
+    switch (action) {
+      case "browser_back":
+        return void browser.history(tabId, "back");
+      case "browser_forward":
+        return void browser.history(tabId, "forward");
+      case "browser_reload":
+        return void browser.history(tabId, "reload");
+      case "browser_address":
+        return addressInput.current?.focus();
+      case "browser_copy_url":
+        void (desktop ? writeText(address) : navigator.clipboard.writeText(address))
+          .then(() => setStatus("Copied the address"))
+          .catch(fail);
+        return;
+      case "browser_zoom_in":
+        return setZoom(1);
+      case "browser_zoom_out":
+        return setZoom(-1);
+      case "browser_zoom_reset":
+        return setZoom(0);
+      case "browser_search":
+      case "browser_search_backward":
+        setQuery("");
+        setStatus(null);
+        return setFind(action === "browser_search" ? "/" : "?");
+      case "browser_next_match":
+      case "browser_previous_match": {
+        const last = lastFind.current;
+        if (!last) return setStatus("No previous search");
+        return runFind(last.text, last.backward !== (action === "browser_previous_match"), false);
+      }
+      case "browser_hints":
+        void script(showHintsScript(hintStyle()))
+          .then((count) => {
+            if (count === "0") return setStatus("No links to follow");
+            hintTyped.current = "";
+            setHinting(true);
+            requestAnimationFrame(() => hintKeys.current?.focus());
+          })
+          .catch(fail);
+        return;
+    }
+  }
+  const actions: Record<string, KeyHandler> = {};
+  for (const action of browserActions) {
+    actions[action] = ({ target, event }) => {
+      if (!mine(target)) return false;
+      // Held keys repeat only the motions.
+      if (event.repeat && !(action in scrolls)) return true;
+      run(action);
+      return true;
+    };
+  }
+  // Enter in BROWSER mode gives the page the keyboard.
+  actions.enter = ({ target, mode }) => {
+    if (mode !== "b" || !mine(target) || target !== host()) return false;
+    toPage();
+    return true;
+  };
+  // Escape from the page or the address bar comes back to BROWSER mode.
+  actions.back = ({ target, mode }) => {
+    if (mode !== "i" || !mine(target)) return false;
+    toBrowser();
+    return true;
+  };
+  useKeyActions(actions);
+
+  const closeFind = () => {
+    setFind(null);
+    toBrowser();
+  };
+  const submitFind = (event: FormEvent) => {
+    event.preventDefault();
+    // An empty query repeats the last one, as in Vim.
+    const text = query || lastFind.current?.text || "";
+    const backward = find === "?";
+    closeFind();
+    if (!text) return;
+    lastFind.current = { text, backward };
+    runFind(text, backward, true);
+  };
+  const endHints = (next: "browser" | "page" | "stay") => {
+    setHinting(false);
+    if (next === "page") toPage();
+    else if (next === "browser") toBrowser();
+  };
+  useEffect(() => {
+    if (!status) return;
+    const timeout = window.setTimeout(() => setStatus(null), 4000);
+    return () => window.clearTimeout(timeout);
+  }, [status]);
 
   useEffect(() => {
     let frame = 0;
@@ -151,20 +325,29 @@ export default function BrowserPane({ tabId, url, navigated, retitle }: BrowserP
     // from the tab, in BROWSER mode; the page gets the keyboard back unless the key moved
     // focus elsewhere or started a chord, whose next keys the window then takes.
     const unlistenKeys = browser.listenKeys((key) => {
-      const host = surface.current?.closest<HTMLElement>("[data-widget]");
-      if (key.id !== tabId || !host) return;
-      host.focus({ preventScroll: true });
-      if (pressKey(key.name, host, key.repeat)) return;
-      // Once what the key opened, such as the palette, has taken focus.
+      const keys = pageKeys.current;
+      if (key.id !== tabId || !keys) return;
+      keys.focus({ preventScroll: true });
+      if (pressKey(key.name, keys, key.repeat)) return;
+      // Once what the key opened, such as the palette, has taken focus. Escape has
+      // already moved focus to the tab, in BROWSER mode.
       void painted().then(() => {
-        if (document.activeElement === host && !covered()) void browser.focus(tabId).catch(() => {});
+        if (document.activeElement === keys && !covered()) void browser.focus(tabId).catch(() => {});
       });
+    });
+    // A click in the page gave it the keyboard: the window follows, in PROMPT mode.
+    const unlistenFocus = browser.listenFocus((id) => {
+      const keys = pageKeys.current;
+      if (id !== tabId || !keys || document.activeElement === keys) return;
+      keys.focus({ preventScroll: true });
+      if (!document.hasFocus()) keys.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
     });
     return () => {
       alive = false;
       cancelAnimationFrame(frame);
       void unlisten.then((stop) => stop());
       void unlistenKeys.then((stop) => stop());
+      void unlistenFocus.then((stop) => stop());
       // Hidden at once; closed unless it mounts again straight away.
       void browser.place(tabId, { x: 0, y: 0, width: 1, height: 1 }, false).catch(() => {});
       closing.set(
@@ -205,6 +388,7 @@ export default function BrowserPane({ tabId, url, navigated, retitle }: BrowserP
           )}
         </button>
         <input
+          ref={addressInput}
           className="browser-address"
           aria-label="Address"
           spellCheck={false}
@@ -213,6 +397,61 @@ export default function BrowserPane({ tabId, url, navigated, retitle }: BrowserP
           onChange={(event) => setAddress(event.target.value)}
         />
       </form>
+      {find && (
+        <form className="browser-find chat-search" onSubmit={submitFind}>
+          <span aria-hidden="true">{find}</span>
+          <input
+            autoFocus
+            aria-label={find === "?" ? "Find in page backward" : "Find in page"}
+            value={query}
+            spellCheck={false}
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") return;
+              event.preventDefault();
+              closeFind();
+            }}
+            onBlur={() => setFind(null)}
+          />
+        </form>
+      )}
+      {!find && status && (
+        <div className="browser-find chat-search chat-search-status" role="status">
+          {status}
+        </div>
+      )}
+      {hinting && (
+        <input
+          ref={hintKeys}
+          className="browser-hint-keys"
+          aria-label="Type a link hint"
+          value=""
+          readOnly
+          onBlur={() => {
+            void script(hideHintsScript()).catch(() => {});
+            setHinting(false);
+          }}
+          onKeyDown={(event) => {
+            event.preventDefault();
+            if (event.key === "Escape") {
+              void script(hideHintsScript()).catch(() => {});
+              return endHints("browser");
+            }
+            if (!/^[a-z]$/i.test(event.key)) return;
+            hintTyped.current += event.key.toLowerCase();
+            void script(pickHintScript(hintTyped.current))
+              .then((result) => {
+                if (result === "typed") endHints("page");
+                else if (result === "clicked" || result === "none") endHints("browser");
+              })
+              .catch((failure) => {
+                fail(failure);
+                endHints("browser");
+              });
+          }}
+        />
+      )}
+      <div ref={pageKeys} className="browser-page-keys" tabIndex={-1} aria-label="Web page" />
       {error && (
         <div className="banner error" role="alert">
           {error}
@@ -221,7 +460,7 @@ export default function BrowserPane({ tabId, url, navigated, retitle }: BrowserP
       <div
         ref={surface}
         className="browser-surface"
-        onPointerDown={() => void browser.focus(tabId).catch(() => {})}
+        onPointerDown={toPage}
       >
         {frozen && <img className="browser-snapshot" src={frozen} alt="" draggable={false} />}
       </div>
