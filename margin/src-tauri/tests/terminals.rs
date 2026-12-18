@@ -315,6 +315,7 @@ fn editor_close_and_shutdown_reap_neovim_without_overwriting_unsaved_file() {
 #[test]
 fn bridge_models_serialize_the_public_contract() {
     let event = TerminalEvent {
+        offset: 0,
         session_id: "session".into(),
         data: vec![195, 169],
         exited: false,
@@ -322,7 +323,7 @@ fn bridge_models_serialize_the_public_contract() {
     };
     assert_eq!(
         serde_json::to_value(event).unwrap(),
-        serde_json::json!({"sessionId":"session", "data":[195,169], "exited":false, "exitCode":null})
+        serde_json::json!({"sessionId":"session", "offset":0, "data":[195,169], "exited":false, "exitCode":null})
     );
     let branch = margin_core::model::Branch {
         name: "origin/main".into(),

@@ -178,8 +178,17 @@ export interface StreamedText {
   messageId: string;
   text: string;
 }
+export interface TerminalScreen {
+  data: number[];
+  offset: number;
+  cols: number;
+  rows: number;
+}
+
 export interface TerminalEvent {
   sessionId: string;
+  /** Bytes of output before `data`. */
+  offset: number;
   data: number[];
   exited: boolean;
   exitCode: number | null;
@@ -265,6 +274,11 @@ export interface MarginApi {
   ): Promise<{ cwd: string | null; busy: boolean; program: string | null }>;
   resizeTerminal(sessionId: string, cols: number, rows: number): Promise<void>;
   closeTerminal(sessionId: string): Promise<void>;
+  /** Shows a running terminal at this size: its screen as bytes that redraw it, and the
+   *  output offset they cover. Later output follows as terminal events. */
+  attachTerminal(sessionId: string, cols: number, rows: number): Promise<TerminalScreen>;
+  /** Stops showing a terminal, which keeps running. */
+  detachTerminal(sessionId: string): Promise<void>;
   /** Adds an inline terminal to the chat; its transcript reaches the agent with the next turn. */
   addInlineTerminal(taskId: string): Promise<Task>;
   saveTerminalTranscript(taskId: string, messageId: string, text: string, styled?: string): Promise<void>;

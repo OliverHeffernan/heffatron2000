@@ -1,7 +1,7 @@
 //! Native host terminals, deliberately independent of the agent CLIs and their sandboxes.
 use crate::{
     git,
-    model::{id, TerminalEvent},
+    model::{id, TerminalEvent, TerminalScreen},
 };
 #[cfg(not(unix))]
 use portable_pty::ChildKiller;
@@ -60,6 +60,47 @@ struct Session {
     pid: Option<u32>,
     finished: AtomicBool,
     worker: Mutex<Option<JoinHandle<()>>>,
+    /// What the output has drawn, so a client attaching later sees the same screen.
+    screen: Mutex<Screen>,
+    /// The size each viewing device shows the terminal at; the terminal takes the
+    /// smallest, as tmux does, so it fits every one of them.
+    viewers: Mutex<HashMap<String, (u16, u16)>>,
+}
+struct Screen {
+    parser: vt100::Parser,
+    /// Bytes of output so far.
+    offset: u64,
+}
+
+/// A size `size` already checked is at least 1.
+fn nonzero(value: u16) -> std::num::NonZeroU16 {
+    std::num::NonZeroU16::new(value).unwrap_or(std::num::NonZeroU16::MIN)
+}
+
+/// Rows of scrollback kept per terminal, as many as a window's terminal keeps.
+const SCROLLBACK: usize = 5000;
+
+impl Screen {
+    /// Bytes that redraw this screen in an empty terminal of its size: the scrollback
+    /// and screen as lines, then the screen again with its cursor and input modes.
+    fn replay(&self) -> Vec<u8> {
+        let screen = self.parser.screen();
+        let mut out = String::new();
+        if screen.alternate_screen() {
+            // A full-screen program: the shell's scrollback is underneath it.
+            out.push_str("\x1b[?1049h");
+        } else {
+            let mut lines = String::new();
+            let _ = screen.write_contents_formatted_basic(
+                &mut lines,
+                vt100::capture::BasicFormattedCaptureRange::Full(&mut Default::default()),
+            );
+            out.push_str(&lines.replace('\n', "\r\n"));
+            out.push_str("\x1b[m");
+        }
+        out.push_str(&screen.state_formatted());
+        out.into_bytes()
+    }
 }
 fn size(cols: u16, rows: u16) -> Result<PtySize, String> {
     if cols == 0 || rows == 0 || cols > 1000 || rows > 1000 {
@@ -256,6 +297,11 @@ impl Terminals {
             })?;
         drop(pair.slave);
         let session = Arc::new(Session {
+            screen: Mutex::new(Screen {
+                parser: vt100::Parser::new(nonzero(rows), nonzero(cols), SCROLLBACK),
+                offset: 0,
+            }),
+            viewers: Mutex::new(HashMap::new()),
             master: Mutex::new(Some(pair.master)),
             writer: Mutex::new(Some(writer)),
             #[cfg(not(unix))]
@@ -286,12 +332,21 @@ impl Terminals {
                     }
                     match reader.read(&mut bytes) {
                         Ok(0) => break,
-                        Ok(count) => output_emit(TerminalEvent {
-                            session_id: output_id.clone(),
-                            data: bytes[..count].to_vec(),
-                            exited: false,
-                            exit_code: None,
-                        }),
+                        Ok(count) => {
+                            // Sent while the screen is locked, so an attaching client gets
+                            // each byte either in its screen or after it, never both.
+                            let mut screen = output_session.screen.lock().unwrap();
+                            screen.parser.process(&bytes[..count]);
+                            let offset = screen.offset;
+                            screen.offset += count as u64;
+                            output_emit(TerminalEvent {
+                                session_id: output_id.clone(),
+                                offset,
+                                data: bytes[..count].to_vec(),
+                                exited: false,
+                                exit_code: None,
+                            });
+                        }
                         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                             if output_session.finished.load(Ordering::Acquire) {
@@ -308,8 +363,10 @@ impl Terminals {
             running.master.lock().unwrap().take();
             running.writer.lock().unwrap().take();
             let _ = output.join();
+            let offset = running.screen.lock().unwrap().offset;
             emit(TerminalEvent {
                 session_id: event_id.clone(),
+                offset,
                 data: vec![],
                 exited: true,
                 exit_code: status,
@@ -394,7 +451,82 @@ impl Terminals {
             .as_ref()
             .ok_or("Terminal has exited.")?
             .resize(size(cols, rows)?)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        session
+            .screen
+            .lock()
+            .unwrap()
+            .parser
+            .screen_mut()
+            .set_size(nonzero(rows), nonzero(cols));
+        Ok(())
+    }
+
+    /// `viewer` shows the terminal at this size; it takes the smallest any viewer shows.
+    pub fn view(&self, id: &str, viewer: &str, cols: u16, rows: u16) -> Result<(), String> {
+        size(cols, rows)?;
+        let session = self.session(id)?;
+        session
+            .viewers
+            .lock()
+            .unwrap()
+            .insert(viewer.into(), (cols, rows));
+        self.fit(id, &session)
+    }
+
+    /// `viewer` no longer shows the terminal, or, without `id`, any terminal; the
+    /// terminals keep running, sized for the viewers left.
+    pub fn leave(&self, id: Option<&str>, viewer: &str) {
+        let sessions: Vec<(String, Arc<Session>)> = {
+            let state = self.state.lock().unwrap();
+            state
+                .1
+                .iter()
+                .filter(|(session, _)| id.is_none_or(|id| id == session.as_str()))
+                .map(|(session, open)| (session.clone(), open.clone()))
+                .collect()
+        };
+        for (session_id, session) in sessions {
+            if session.viewers.lock().unwrap().remove(viewer).is_some() {
+                let _ = self.fit(&session_id, &session);
+            }
+        }
+    }
+
+    fn fit(&self, id: &str, session: &Session) -> Result<(), String> {
+        let smallest = {
+            let viewers = session.viewers.lock().unwrap();
+            let cols = viewers.values().map(|size| size.0).min();
+            let rows = viewers.values().map(|size| size.1).min();
+            cols.zip(rows)
+        };
+        let Some((cols, rows)) = smallest else {
+            return Ok(());
+        };
+        if session.screen.lock().unwrap().parser.screen().size() == (nonzero(rows), nonzero(cols)) {
+            return Ok(());
+        }
+        self.resize(id, cols, rows)
+    }
+
+    /// The terminal as it looks now, for a client attaching to it.
+    pub fn screen(&self, id: &str) -> Result<TerminalScreen, String> {
+        let session = self.session(id)?;
+        let screen = session.screen.lock().unwrap();
+        let (rows, cols) = screen.parser.screen().size();
+        let (rows, cols) = (rows.get(), cols.get());
+        Ok(TerminalScreen {
+            data: screen.replay(),
+            offset: screen.offset,
+            cols,
+            rows,
+        })
+    }
+
+    /// Whether the session is open and its program still runs.
+    pub fn alive(&self, id: &str) -> bool {
+        self.session(id)
+            .is_ok_and(|session| !session.finished.load(Ordering::Acquire))
     }
     pub fn close(&self, id: &str) -> Result<(), String> {
         // Idempotent so pane disposal may race the shell's natural exit.

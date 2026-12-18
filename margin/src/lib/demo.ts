@@ -800,6 +800,8 @@ export const demoApi: MarginApi = {
   removeCleanWorktrees: async () => [],
   resizeTerminal: terminalUnavailable,
   closeTerminal: terminalUnavailable,
+  attachTerminal: terminalUnavailable,
+  detachTerminal: terminalUnavailable,
   addInlineTerminal: async (taskId) => {
     const task = taskFor(taskId);
     task.messages.push(message("terminal", ""));

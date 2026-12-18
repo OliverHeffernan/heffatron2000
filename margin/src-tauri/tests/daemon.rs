@@ -628,3 +628,170 @@ async fn set(
         })
         .await
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tab_shell_outlives_its_window_and_a_new_one_sees_its_screen() {
+    use ht2_client::{
+        layout,
+        model::TerminalScreen,
+        protocol::{VersionedWorkspaces, WorkspacesEdit},
+    };
+    let data = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let folder_path = folder.path().to_string_lossy().to_string();
+    let (daemon, address) = start(data.path()).await;
+    let shell = layout::Tab::terminal(None);
+    let tab = shell.id.clone();
+    let untouched = layout::Tab::terminal(None);
+    let untouched_id = untouched.id.clone();
+    let mut workspace = layout::new_workspace(&folder_path, shell);
+    let mut other = layout::new_workspace(&folder_path, untouched);
+    other.id = "other".into();
+    workspace.id = "main".into();
+    let window = Client::connect(&LocalSocket, &address, desktop(), vec![], None)
+        .await
+        .unwrap();
+    let made: WorkspacesEdit = window
+        .call_as(Call::SetWorkspaces {
+            base: 0,
+            state: layout::Workspaces {
+                workspaces: vec![workspace.clone(), other],
+                active: "main".into(),
+            },
+        })
+        .await
+        .unwrap();
+    let open = |cols: u16, rows: u16| Call::OpenTerminal {
+        task_id: None,
+        folder: Some(folder_path.clone()),
+        cols,
+        rows,
+        path: None,
+        line: None,
+        tab_id: Some(tab.clone()),
+    };
+    let mut events = window.events();
+    let session: String = window.call_as(open(100, 30)).await.unwrap();
+    window
+        .call(Call::WriteTerminal {
+            session_id: session.clone(),
+            data: "echo first-$((40+2))\r".into(),
+        })
+        .await
+        .unwrap();
+    output_until(&mut events, &session, "first-42").await;
+    // The window quits; the shell keeps running.
+    drop(events);
+    drop(window);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let window = Client::connect(&LocalSocket, &address, desktop(), vec![], None)
+        .await
+        .unwrap();
+    let again: String = window.call_as(open(100, 30)).await.unwrap();
+    assert_eq!(again, session, "the tab gets its running shell back");
+    let screen: TerminalScreen = window
+        .call_as(Call::AttachTerminal {
+            session_id: session.clone(),
+            cols: 100,
+            rows: 30,
+        })
+        .await
+        .unwrap();
+    let drawn = String::from_utf8_lossy(&screen.data);
+    assert!(drawn.contains("first-42"), "{drawn:?}");
+    assert_eq!((screen.cols, screen.rows), (100, 30));
+
+    // A smaller viewer shrinks it; when that viewer goes, it grows back.
+    let phone = Client::connect(
+        &LocalSocket,
+        &address,
+        Device {
+            id: "phone".into(),
+            name: "Phone".into(),
+            kind: DeviceKind::Phone,
+        },
+        vec![],
+        None,
+    )
+    .await
+    .unwrap();
+    let small: TerminalScreen = phone
+        .call_as(Call::AttachTerminal {
+            session_id: session.clone(),
+            cols: 40,
+            rows: 20,
+        })
+        .await
+        .unwrap();
+    assert_eq!((small.cols, small.rows), (40, 20));
+    phone
+        .call(Call::DetachTerminal {
+            session_id: session.clone(),
+        })
+        .await
+        .unwrap();
+    let back: TerminalScreen = window
+        .call_as(Call::AttachTerminal {
+            session_id: session.clone(),
+            cols: 100,
+            rows: 30,
+        })
+        .await
+        .unwrap();
+    assert_eq!((back.cols, back.rows), (100, 30));
+
+    // An action types into a tab no window has opened, starting its shell.
+    let mut events = window.events();
+    let results: serde_json::Value = window
+        .call_as(Call::ApplyActions {
+            actions: serde_json::json!([{ "index": 0, "action": "type", "tab": untouched_id, "text": "echo unseen-$((1+1))", "run": true }]),
+        })
+        .await
+        .unwrap();
+    assert_eq!(results[0]["ok"], true, "{results}");
+    let started: String = window
+        .call_as(Call::OpenTerminal {
+            task_id: None,
+            folder: Some(folder_path.clone()),
+            cols: 80,
+            rows: 24,
+            path: None,
+            line: None,
+            tab_id: Some(untouched_id.clone()),
+        })
+        .await
+        .unwrap();
+    output_until(&mut events, &started, "unseen-2").await;
+
+    // Closing the tab, from any device, closes its shell.
+    let spaces: VersionedWorkspaces = window.call_as(Call::Workspaces).await.unwrap();
+    assert_eq!(spaces.version, made.version);
+    let closed: WorkspacesEdit = window
+        .call_as(Call::SetWorkspaces {
+            base: spaces.version,
+            state: layout::Workspaces {
+                workspaces: vec![spaces.state.workspaces[1].clone()],
+                active: "other".into(),
+            },
+        })
+        .await
+        .unwrap();
+    assert!(closed.accepted);
+    let gone = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let state = window
+                .call(Call::TerminalState {
+                    session_id: session.clone(),
+                })
+                .await;
+            if state.is_err() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    assert!(gone.is_ok(), "the closed tab's shell kept running");
+    daemon.shutdown().await;
+}

@@ -117,6 +117,10 @@ impl Desk {
             .retain(|_, open| open != session);
     }
 
+    pub(crate) fn shell_of(&self, tab: &str) -> Option<String> {
+        self.shells.lock().unwrap().get(tab).cloned()
+    }
+
     fn tab_of_session(&self, session: &str) -> Option<String> {
         let shells = self.shells.lock().unwrap();
         shells
@@ -286,6 +290,23 @@ impl Daemon {
             .service
             .set_layout(apply::report(&spaces.state, focused.as_deref(), tasks));
         let _ = self.events.send(Event::Workspaces(spaces.clone()));
+        // A tab's shell runs until its tab closes, on whichever device closed it.
+        let mut closed = Vec::new();
+        self.desk.shells.lock().unwrap().retain(|tab, session| {
+            let open = spaces.state.find_tab(tab).is_some();
+            if !open {
+                closed.push(session.clone());
+            }
+            open
+        });
+        if !closed.is_empty() {
+            let terminals = self.terminals.clone();
+            std::thread::spawn(move || {
+                for session in closed {
+                    let _ = terminals.close(&session);
+                }
+            });
+        }
     }
 
     /// `device`'s edit. Switching workspace is its own and always accepted; a change to
@@ -447,10 +468,47 @@ impl Daemon {
         results
     }
 
+    /// Starts a shell tab's shell, at a standard size until a window shows it, so actions
+    /// can type into it with no window open.
+    fn start_shell(&self, tab: &str) -> Result<(), String> {
+        if self
+            .desk
+            .shell_of(tab)
+            .is_some_and(|session| self.terminals.alive(&session))
+        {
+            return Ok(());
+        }
+        let folder = {
+            let spaces = self.desk.spaces.lock().unwrap();
+            let (workspace, _, found) = spaces
+                .state
+                .find_tab(tab)
+                .ok_or("that tab is no longer open")?;
+            if found.file.is_some() {
+                return Err("text can only be typed into a shell's terminal tab".into());
+            }
+            found
+                .cwd
+                .clone()
+                .unwrap_or_else(|| workspace.folder.clone())
+        };
+        let root = crate::daemon::terminal_root(&self.service, None, Some(folder))?;
+        let session = self.terminals.open(&root, 80, 24, None, None)?;
+        self.desk.opened_shell(Some(tab.into()), &session);
+        Ok(())
+    }
+
     /// Types text at a terminal tab's prompt, pressing Enter after it only for `run`, once
-    /// a window has started its shell and while no program runs in front of it. Answers
-    /// why it could not.
-    async fn type_into(&self, tab: &str, text: &str, run: bool) -> Option<String> {
+    /// its shell has started and while no program runs in front of it. Answers why it
+    /// could not.
+    async fn type_into(self: &Arc<Self>, tab: &str, text: &str, run: bool) -> Option<String> {
+        let daemon = self.clone();
+        let owned = tab.to_string();
+        match tokio::task::spawn_blocking(move || daemon.start_shell(&owned)).await {
+            Ok(Err(failure)) => return Some(failure),
+            Err(failure) => return Some(failure.to_string()),
+            Ok(Ok(())) => {}
+        }
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut since = None;
         let mut busy = false;
@@ -478,8 +536,7 @@ impl Daemon {
         Some(if busy {
             "a program is running in that terminal, so nothing was typed".into()
         } else {
-            "the terminal has not started; a workspace starts its terminals once a window shows it"
-                .into()
+            "the terminal's shell did not start".into()
         })
     }
 

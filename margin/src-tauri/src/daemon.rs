@@ -290,9 +290,10 @@ impl Daemon {
             let _ = write.shutdown().await;
         });
 
-        // Shells this client opened, closed when it disconnects: a window that quits never
-        // closes its panes' shells, and has no way yet to reattach to them when it opens
-        // again. None once it has disconnected, so a shell that opens later closes at once.
+        // Shells this client opened outside a tab, such as a chat's inline terminal,
+        // closed when it disconnects; a tab's shell keeps running until its tab closes,
+        // and a window reattaches to it. None once it has disconnected, so a shell that
+        // opens later closes at once.
         let shells: Arc<Mutex<Option<Vec<String>>>> = Arc::new(Mutex::new(Some(Vec::new())));
         while let Ok(Some(line)) = lines.next_line().await {
             let frame: Value = match serde_json::from_str(&line) {
@@ -322,9 +323,10 @@ impl Daemon {
             };
             let (daemon, replies, shells) = (self.clone(), replies.clone(), shells.clone());
             let device = hello.device.id.clone();
-            let opens_shell = matches!(call, Call::OpenTerminal { .. });
+            let viewer = connection.to_string();
+            let opens_shell = matches!(call, Call::OpenTerminal { tab_id: None, .. });
             tokio::spawn(async move {
-                let result = daemon.clone().handle(device, call).await;
+                let result = daemon.clone().handle(device, viewer, call).await;
                 if let (true, Ok(Value::String(session))) = (opens_shell, &result) {
                     match shells.lock().unwrap().as_mut() {
                         Some(shells) => shells.push(session.clone()),
@@ -340,6 +342,7 @@ impl Daemon {
         let shells = shells.lock().unwrap().take().unwrap_or_default();
         let daemon = self.clone();
         tokio::task::spawn_blocking(move || {
+            daemon.terminals.leave(None, &connection.to_string());
             for session in shells {
                 // Already closed by the client, or exited.
                 daemon.desk.closed_shell(&session);
@@ -355,7 +358,13 @@ impl Daemon {
             .retain(|_, (to, _)| *to != connection);
     }
 
-    async fn handle(self: Arc<Self>, device: String, call: Call) -> Result<Value, String> {
+    /// `viewer` names the connection, for the terminals it shows.
+    async fn handle(
+        self: Arc<Self>,
+        device: String,
+        viewer: String,
+        call: Call,
+    ) -> Result<Value, String> {
         let service = self.service.clone();
         let terminals = self.terminals.clone();
         // Most calls read the store, run Git or start processes; keep them off the
@@ -415,9 +424,23 @@ impl Daemon {
             } => {
                 let daemon = self.clone();
                 blocking(Box::new(move || {
-                    let root = terminal_root(&service, task_id, folder)?;
-                    let session = terminals.open(&root, cols, rows, path.as_deref(), line)?;
-                    daemon.desk.opened_shell(tab_id, &session);
+                    // A tab's shell outlives the windows showing it: one that opens the
+                    // tab again gets the same shell.
+                    let running = tab_id
+                        .as_deref()
+                        .and_then(|tab| daemon.desk.shell_of(tab))
+                        .filter(|session| terminals.alive(session));
+                    let session = match running {
+                        Some(session) => session,
+                        None => {
+                            let root = terminal_root(&service, task_id, folder)?;
+                            let session =
+                                terminals.open(&root, cols, rows, path.as_deref(), line)?;
+                            daemon.desk.opened_shell(tab_id, &session);
+                            session
+                        }
+                    };
+                    terminals.view(&session, &viewer, cols, rows)?;
                     to_value(session)
                 }))
                 .await
@@ -435,7 +458,25 @@ impl Daemon {
                 rows,
             } => {
                 blocking(Box::new(move || {
-                    terminals.resize(&session_id, cols, rows)?;
+                    terminals.view(&session_id, &viewer, cols, rows)?;
+                    Ok(Value::Null)
+                }))
+                .await
+            }
+            Call::AttachTerminal {
+                session_id,
+                cols,
+                rows,
+            } => {
+                blocking(Box::new(move || {
+                    terminals.view(&session_id, &viewer, cols, rows)?;
+                    to_value(terminals.screen(&session_id)?)
+                }))
+                .await
+            }
+            Call::DetachTerminal { session_id } => {
+                blocking(Box::new(move || {
+                    terminals.leave(Some(&session_id), &viewer);
                     Ok(Value::Null)
                 }))
                 .await

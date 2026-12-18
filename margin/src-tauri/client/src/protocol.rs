@@ -196,6 +196,17 @@ pub enum Call {
     CloseTerminal {
         session_id: String,
     },
+    /// Shows a running terminal on this client at this size: answers its screen as a
+    /// [`crate::model::TerminalScreen`], and its output follows as terminal events.
+    AttachTerminal {
+        session_id: String,
+        cols: u16,
+        rows: u16,
+    },
+    /// This client no longer shows the terminal; it keeps running, sized for the rest.
+    DetachTerminal {
+        session_id: String,
+    },
     /// Removes the Git worktrees closed workspaces were in when they have nothing
     /// uncommitted, keeping `keep` and running threads' folders. Answers with the removed.
     RemoveCleanWorktrees {

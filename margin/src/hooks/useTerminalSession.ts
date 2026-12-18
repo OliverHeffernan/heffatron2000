@@ -104,6 +104,8 @@ export function useTerminalSession(
     setError("");
     let alive = true;
     let session: string | undefined;
+    /** Output the attached screen already shows ends here. */
+    let shown = 0;
     let unsubscribe: (() => void) | undefined;
     let observer: ResizeObserver | undefined;
     let frame = 0;
@@ -166,8 +168,9 @@ export function useTerminalSession(
         return;
       }
       if (event.sessionId !== session) return;
-      if (event.data.length) {
-        terminal.write(new Uint8Array(event.data), () => {
+      const skip = Math.max(0, shown - (event.offset ?? 0));
+      if (event.data.length > skip) {
+        terminal.write(new Uint8Array(event.data.slice(skip)), () => {
           signals.current.onOutput?.();
           activity.current?.(terminal);
         });
@@ -227,10 +230,17 @@ export function useTerminalSession(
       fit.fit();
       const target = path ? { path, line } : undefined;
       sent = `${terminal.cols}x${terminal.rows}`;
-      const id = await api.openTerminal(root, terminal.cols, terminal.rows, target, signals.current.tabId);
+      const tab = signals.current.tabId;
+      // A tab's shell may already run, opened by an earlier window or an app action.
+      const id = await api.openTerminal(root, terminal.cols, terminal.rows, target, tab);
+      const screen = await api.attachTerminal(id, terminal.cols, terminal.rows).catch(() => null);
       if (!alive) {
-        await api.closeTerminal(id);
+        await (tab ? api.detachTerminal(id) : api.closeTerminal(id));
         return;
+      }
+      if (screen) {
+        shown = screen.offset;
+        terminal.write(new Uint8Array(screen.data));
       }
       session = id;
       sessionChange.current?.(id);
@@ -254,8 +264,11 @@ export function useTerminalSession(
       input.dispose();
       unregister();
       unsubscribe?.();
-      // The host also reaps exited sessions, so a failed close needs no handling.
-      if (session) void api.closeTerminal(session).catch(() => undefined);
+      // A tab's shell keeps running until the tab closes, for the next window to show;
+      // the daemon closes it then. Others close with their view. The host also reaps
+      // exited sessions, so a failed close needs no handling.
+      if (session && signals.current.tabId) void api.detachTerminal(session).catch(() => undefined);
+      else if (session) void api.closeTerminal(session).catch(() => undefined);
       if (session) sessionChange.current?.(null);
       terminalRef.current = null;
       if (session) activity.current?.(terminal, true);

@@ -71,9 +71,25 @@ pub struct ModelOption {
 #[serde(rename_all = "camelCase")]
 pub struct TerminalEvent {
     pub session_id: String,
+    /// How many bytes of output came before `data`, so a client that attached with a
+    /// [`TerminalScreen`] skips the output its screen already shows.
+    #[serde(default)]
+    pub offset: u64,
     pub data: Vec<u8>,
     pub exited: bool,
     pub exit_code: Option<u32>,
+}
+
+/// A terminal as it looks now, for a client attaching to it: bytes that redraw its
+/// scrollback, screen, cursor and input modes in an empty terminal of the same size.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalScreen {
+    pub data: Vec<u8>,
+    /// The output `data` covers; later [`TerminalEvent`]s start here.
+    pub offset: u64,
+    pub cols: u16,
+    pub rows: u16,
 }
 
 /// Reply text a coding turn streamed into a thread's message, which the window appends.

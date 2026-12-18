@@ -722,6 +722,28 @@ async fn close_terminal(link: State<'_, Arc<Link>>, session_id: String) -> Resul
         .await
         .map(drop)
 }
+/// Shows a running terminal in this window: its screen now, then its output.
+#[tauri::command]
+async fn attach_terminal(
+    link: State<'_, Arc<Link>>,
+    session_id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<Value, String> {
+    link.call(Call::AttachTerminal {
+        session_id,
+        cols,
+        rows,
+    })
+    .await
+}
+/// This window no longer shows the terminal, which keeps running.
+#[tauri::command]
+async fn detach_terminal(link: State<'_, Arc<Link>>, session_id: String) -> Result<(), String> {
+    link.call::<Value>(Call::DetachTerminal { session_id })
+        .await
+        .map(drop)
+}
 
 /// The daemon's workspaces as agents see them, for `ht2 browser` to list tabs from.
 #[derive(Default)]
@@ -892,6 +914,8 @@ fn main() {
             resize_terminal,
             terminal_state,
             remove_clean_worktrees,
+            attach_terminal,
+            detach_terminal,
             close_terminal,
             take_cli_requests,
             workspaces,

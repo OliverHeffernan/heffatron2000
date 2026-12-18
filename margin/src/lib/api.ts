@@ -71,6 +71,8 @@ export const desktopApi: MarginApi = {
   removeCleanWorktrees: (folders, keep) => invoke("remove_clean_worktrees", { folders, keep }),
   resizeTerminal: (sessionId, cols, rows) => invoke("resize_terminal", { sessionId, cols, rows }),
   closeTerminal: (sessionId) => invoke("close_terminal", { sessionId }),
+  attachTerminal: (sessionId, cols, rows) => invoke("attach_terminal", { sessionId, cols, rows }),
+  detachTerminal: (sessionId) => invoke("detach_terminal", { sessionId }),
   addInlineTerminal: (taskId) => invoke<Task>("add_inline_terminal", { taskId }),
   saveTerminalTranscript: (taskId, messageId, text, styled) =>
     invoke("save_terminal_transcript", { taskId, messageId, text, styled }),
