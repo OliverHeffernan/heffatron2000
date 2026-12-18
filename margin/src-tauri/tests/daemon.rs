@@ -1,8 +1,9 @@
 #![cfg(unix)]
 use ht2_client::{
+    connection::RequestHandler,
     model::AppState,
     protocol::{
-        Call, Capability, DaemonFrame, Device, DeviceKind, Event, Refusal, Welcome,
+        Call, Capability, ClientRequest, DaemonFrame, Device, DeviceKind, Event, Refusal, Welcome,
         PROTOCOL_VERSION,
     },
     transport::LocalSocket,
@@ -82,7 +83,7 @@ async fn a_terminal_opened_by_one_client_streams_to_every_client() {
     let folder = tempfile::tempdir().unwrap();
     let (daemon, address) = start(data.path()).await;
 
-    let desktop = Client::connect(&LocalSocket, &address, desktop())
+    let desktop = Client::connect(&LocalSocket, &address, desktop(), vec![], None)
         .await
         .unwrap();
     let phone = Client::connect(
@@ -93,6 +94,8 @@ async fn a_terminal_opened_by_one_client_streams_to_every_client() {
             name: "Test phone".into(),
             kind: DeviceKind::Phone,
         },
+        vec![],
+        None,
     )
     .await
     .unwrap();
@@ -138,6 +141,25 @@ async fn a_terminal_opened_by_one_client_streams_to_every_client() {
         })
         .await;
     assert!(missing.is_err());
+
+    // A window that quits takes its shells with it, since it cannot reattach to them.
+    drop(desktop);
+    let closed = tokio::time::timeout(Duration::from_secs(10), async {
+        while phone
+            .call(Call::TerminalState {
+                session_id: session.clone(),
+            })
+            .await
+            .is_ok()
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(
+        closed.is_ok(),
+        "the shell outlived the client that opened it"
+    );
     daemon.shutdown().await;
 }
 
@@ -219,4 +241,60 @@ async fn one_daemon_per_data_folder_survives_a_crash_and_keeps_its_identity() {
         .clone();
     let again = Daemon::open(data.path().to_path_buf(), None).unwrap();
     assert_eq!(again.device().id, id);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn browser_requests_go_to_the_desktop_client_that_shows_browser_tabs() {
+    let data = tempfile::tempdir().unwrap();
+    let (daemon, address) = start(data.path()).await;
+    let request = serde_json::json!({ "action": "read", "tab": "t1" });
+
+    // With no client that shows browser tabs, the request fails instead of waiting.
+    let phone = Client::connect(&LocalSocket, &address, desktop(), vec![], None)
+        .await
+        .unwrap();
+    let alone = daemon.browser(&request).await;
+    assert!(alone.unwrap_err().contains("app open"));
+
+    // The desktop client answers what it was asked, echoed back with its own mark.
+    let handler: RequestHandler = Arc::new(|request| {
+        Box::pin(async move {
+            match request {
+                ClientRequest::Browser { request } => {
+                    Ok(serde_json::json!({ "answered": request }))
+                }
+                ClientRequest::Unknown => Err("unknown".into()),
+            }
+        })
+    });
+    let browser = Client::connect(
+        &LocalSocket,
+        &address,
+        desktop(),
+        vec![Capability::Browser],
+        Some(handler),
+    )
+    .await
+    .unwrap();
+    let answer = daemon.browser(&request).await.unwrap();
+    assert_eq!(answer, serde_json::json!({ "answered": request }));
+
+    // Once that client leaves, requests fail again rather than going to the phone.
+    drop(browser);
+    let gone = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if daemon.browser(&request).await.is_err() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(gone.is_ok());
+
+    // A client can stop the daemon, which then reports that it was asked to.
+    phone.call(Call::Shutdown).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), daemon.stopped())
+        .await
+        .expect("the daemon stops when asked");
 }

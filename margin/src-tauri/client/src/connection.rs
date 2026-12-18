@@ -2,8 +2,8 @@
 //! and the daemon's events.
 use crate::{
     protocol::{
-        Call, ClientFrame, DaemonFrame, Device, Event, Hello, Refusal, Welcome, OLDEST_SUPPORTED,
-        PROTOCOL_VERSION,
+        Call, Capability, ClientFrame, ClientRequest, DaemonFrame, Device, Event, Hello, Refusal,
+        Welcome, OLDEST_SUPPORTED, PROTOCOL_VERSION,
     },
     transport::{Stream, Transport},
 };
@@ -11,6 +11,8 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 use std::{
     collections::HashMap,
+    future::Future,
+    pin::Pin,
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex,
@@ -18,9 +20,16 @@ use std::{
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadHalf, WriteHalf},
-    sync::{broadcast, oneshot},
+    sync::{broadcast, oneshot, watch},
 };
 
+/// Answers what the daemon asks of this client, such as an `ht2 browser` request.
+pub type RequestHandler = Arc<
+    dyn Fn(ClientRequest) -> Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>
+        + Send
+        + Sync,
+>;
+type Writer = Arc<tokio::sync::Mutex<WriteHalf<Box<dyn Stream>>>>;
 type Waiting = Arc<Mutex<Option<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>>;
 
 /// How many events a slow subscriber may fall behind before it misses some.
@@ -29,19 +38,24 @@ const EVENT_BACKLOG: usize = 4096;
 pub struct Client {
     /// What the daemon said about itself when it accepted this client.
     pub welcome: Welcome,
-    writer: tokio::sync::Mutex<WriteHalf<Box<dyn Stream>>>,
+    writer: Writer,
     /// Calls waiting for their reply; None once the connection closed.
     waiting: Waiting,
     next_id: AtomicU64,
     events: broadcast::Sender<Event>,
+    /// Becomes true once the daemon closed the connection.
+    closed: watch::Receiver<bool>,
 }
 
 impl Client {
-    /// Connects to the daemon at `address` as `device`.
+    /// Connects to the daemon at `address` as `device`. `capabilities` say what this
+    /// client can do for the daemon, and `handler` does it.
     pub async fn connect(
         transport: &dyn Transport,
         address: &str,
         device: Device,
+        capabilities: Vec<Capability>,
+        handler: Option<RequestHandler>,
     ) -> Result<Self, String> {
         let stream = transport
             .connect(address)
@@ -54,6 +68,7 @@ impl Client {
             &Hello {
                 protocol: PROTOCOL_VERSION,
                 device,
+                capabilities,
             },
         )
         .await?;
@@ -75,13 +90,28 @@ impl Client {
         }
         let waiting: Waiting = Arc::new(Mutex::new(Some(HashMap::new())));
         let (events, _) = broadcast::channel(EVENT_BACKLOG);
-        tokio::spawn(read_frames(lines, waiting.clone(), events.clone()));
+        let (waiting_for_reader, events_for_reader) = (waiting.clone(), events.clone());
+        let writer: Writer = Arc::new(tokio::sync::Mutex::new(write));
+        let reader_writer = writer.clone();
+        let (close, closed) = watch::channel(false);
+        tokio::spawn(async move {
+            read_frames(
+                lines,
+                waiting_for_reader,
+                events_for_reader,
+                reader_writer,
+                handler,
+            )
+            .await;
+            let _ = close.send(true);
+        });
         Ok(Self {
             welcome,
-            writer: tokio::sync::Mutex::new(write),
+            writer,
             waiting,
             next_id: AtomicU64::new(1),
             events,
+            closed,
         })
     }
 
@@ -121,9 +151,28 @@ impl Client {
         self.events.subscribe()
     }
 
+    /// Waits until the daemon closes the connection.
+    pub async fn closed(&self) {
+        let mut closed = self.closed.clone();
+        let _ = closed.wait_for(|closed| *closed).await;
+    }
+
     /// False once the daemon closed the connection.
     pub fn is_open(&self) -> bool {
         self.waiting.lock().unwrap().is_some()
+    }
+}
+
+impl Drop for Client {
+    /// Closes this side of the connection, so the daemon forgets the client. The reader
+    /// task keeps the write half for answering requests, so dropping it is not enough.
+    fn drop(&mut self) {
+        let writer = self.writer.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                let _ = writer.lock().await.shutdown().await;
+            });
+        }
     }
 }
 
@@ -133,6 +182,8 @@ async fn read_frames(
     mut lines: tokio::io::Lines<BufReader<ReadHalf<Box<dyn Stream>>>>,
     waiting: Waiting,
     events: broadcast::Sender<Event>,
+    writer: Writer,
+    handler: Option<RequestHandler>,
 ) {
     while let Ok(Some(line)) = lines.next_line().await {
         // A frame this build cannot read is from a newer daemon; skip it.
@@ -151,6 +202,21 @@ async fn read_frames(
             }
             DaemonFrame::Event { event } => {
                 let _ = events.send(event);
+            }
+            DaemonFrame::Request { id, request } => {
+                let (writer, handler) = (writer.clone(), handler.clone());
+                tokio::spawn(async move {
+                    let result = match handler {
+                        Some(handler) => handler(request).await,
+                        None => Err("This client cannot do that.".into()),
+                    };
+                    let (value, error) = match result {
+                        Ok(value) => (Some(value), None),
+                        Err(error) => (None, Some(error)),
+                    };
+                    let reply = ClientFrame::Reply { id, value, error };
+                    let _ = write_line(&mut *writer.lock().await, &reply).await;
+                });
             }
             DaemonFrame::Unknown => {}
         }

@@ -2,40 +2,65 @@
 //! CLIs and terminals, and serves them to clients over the protocol in
 //! [`ht2_client::protocol`], so turns and shells keep running when no window is open.
 use crate::{
+    app_actions, attachments, files,
     model::{id, Task},
+    paths,
     service::{Action, Service, Update},
+    sidebar,
     terminal::Terminals,
+    thread_info, worktrees,
 };
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use ht2_client::{
-    connection::write_line,
+    connection::{write_line, RequestHandler},
     protocol::{
-        Call, Capability, ClientFrame, DaemonFrame, Device, DeviceKind, Event, Hello, Refusal,
-        Welcome, OLDEST_SUPPORTED, PROTOCOL_VERSION,
+        Call, Capability, ClientFrame, ClientRequest, DaemonFrame, Device, DeviceKind, Event,
+        Hello, Refusal, Welcome, OLDEST_SUPPORTED, PROTOCOL_VERSION,
     },
-    transport::{Listener, Stream},
+    transport::{Listener, LocalSocket, Stream},
+    Client,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    sync::{broadcast, mpsc},
+    sync::{broadcast, mpsc, oneshot, Notify},
 };
 
 /// How many events a slow client may fall behind before it is disconnected to catch up.
 const EVENT_BACKLOG: usize = 4096;
+/// How long a client has to answer a request, such as a browser tab loading a page.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 /// The longest line a client may send: a message with ten 20 MB attachments, in base64.
 const MAX_LINE: u64 = 300 * 1024 * 1024;
+
+/// Where the answer to a request sent to a client goes.
+type Reply = oneshot::Sender<Result<Value, String>>;
 
 pub struct Daemon {
     service: Arc<Service>,
     terminals: Arc<Terminals>,
     device: Device,
     events: broadcast::Sender<Event>,
+    /// Connected clients that load browser tabs, newest last, by connection.
+    browsers: Mutex<Vec<(u64, mpsc::UnboundedSender<DaemonFrame>)>>,
+    /// Requests sent to clients and not answered yet, with the connection each went to.
+    requests: Mutex<HashMap<u64, (u64, Reply)>>,
+    next_id: AtomicU64,
+    /// Notified when a client asks the daemon to stop.
+    stop: Notify,
+    /// What `ht2` asked a window to show while no window was connected, oldest first.
+    unshown: Mutex<Vec<Value>>,
 }
 
 impl Daemon {
@@ -64,6 +89,11 @@ impl Daemon {
             terminals,
             device: device(&data_dir)?,
             events,
+            browsers: Mutex::default(),
+            requests: Mutex::default(),
+            next_id: AtomicU64::new(1),
+            stop: Notify::new(),
+            unshown: Mutex::default(),
         }))
     }
 
@@ -82,11 +112,72 @@ impl Daemon {
         vec![Capability::Threads, Capability::Terminals]
     }
 
-    /// Tells connected clients what `ht2` asked a window to show.
-    pub fn show(&self, request: impl Serialize) {
-        if let Ok(request) = serde_json::to_value(request) {
-            let _ = self.events.send(Event::Window(request));
+    /// Tells connected windows what `ht2` asked a window to show. With no window connected,
+    /// it waits for the next one, and a desktop build starts the app; `background` starts it
+    /// behind other windows.
+    pub fn show(&self, request: impl Serialize, background: bool) {
+        let Ok(request) = serde_json::to_value(request) else {
+            return;
+        };
+        // Under the clients' lock, so a window that connects now either gets this event
+        // or takes it from the queue.
+        let first = {
+            let browsers = self.browsers.lock().unwrap();
+            if !browsers.is_empty() {
+                let _ = self.events.send(Event::Window(request));
+                return;
+            }
+            let mut unshown = self.unshown.lock().unwrap();
+            unshown.push(request);
+            unshown.len() == 1
+        };
+        if first && cfg!(feature = "desktop") {
+            if let Err(error) = crate::cli::launch(background) {
+                eprintln!("ht2 daemon: {error}");
+            }
         }
+    }
+
+    /// Has the newest desktop client that shows browser tabs carry out an `ht2 browser`
+    /// request. Fails when no such client is connected.
+    pub async fn browser(&self, request: impl Serialize) -> Result<Value, String> {
+        let request = serde_json::to_value(request).map_err(|e| e.to_string())?;
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (answer, answered) = oneshot::channel();
+        // Choosing the client and recording the request under the clients' lock means a
+        // client that leaves meanwhile either was never chosen or fails the request.
+        let client = {
+            let browsers = self.browsers.lock().unwrap();
+            let (connection, client) = browsers
+                .last()
+                .cloned()
+                .ok_or("Browser tabs need the heffatron2000 app open on the daemon's computer.")?;
+            self.requests
+                .lock()
+                .unwrap()
+                .insert(id, (connection, answer));
+            client
+        };
+        let frame = DaemonFrame::Request {
+            id,
+            request: ClientRequest::Browser { request },
+        };
+        if client.send(frame).is_err() {
+            self.requests.lock().unwrap().remove(&id);
+            return Err("The heffatron2000 app closed.".into());
+        }
+        let answer = tokio::time::timeout(REQUEST_TIMEOUT, answered).await;
+        self.requests.lock().unwrap().remove(&id);
+        match answer {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err("The heffatron2000 app closed.".into()),
+            Err(_) => Err("The heffatron2000 app did not answer in time.".into()),
+        }
+    }
+
+    /// Waits until a client asks the daemon to stop.
+    pub async fn stopped(&self) {
+        self.stop.notified().await
     }
 
     /// Serves clients from `listener` until the process ends.
@@ -115,8 +206,8 @@ impl Daemon {
         };
         // The client's device is not recorded yet: local clients are the same user, and
         // pairing remote devices comes with the Tailscale transport.
-        match serde_json::from_str::<Hello>(&line) {
-            Ok(hello) if hello.protocol >= OLDEST_SUPPORTED => {}
+        let hello = match serde_json::from_str::<Hello>(&line) {
+            Ok(hello) if hello.protocol >= OLDEST_SUPPORTED => hello,
             Ok(hello) => {
                 let refused = format!(
                     "This app speaks protocol {}, older than the heffatron2000 daemon supports ({OLDEST_SUPPORTED}). Update the app.",
@@ -130,7 +221,7 @@ impl Daemon {
                 let _ = write_line(&mut write, &Refusal { refused }).await;
                 return;
             }
-        }
+        };
         // Subscribe before welcoming, so no event after the welcome is missed.
         let mut events = self.events.subscribe();
         let welcome = Welcome {
@@ -143,6 +234,16 @@ impl Daemon {
         }
 
         let (replies, mut outgoing) = mpsc::unbounded_channel::<DaemonFrame>();
+        let connection = self.next_id.fetch_add(1, Ordering::Relaxed);
+        if hello.capabilities.contains(&Capability::Browser) {
+            let mut browsers = self.browsers.lock().unwrap();
+            browsers.push((connection, replies.clone()));
+            for request in std::mem::take(&mut *self.unshown.lock().unwrap()) {
+                let _ = replies.send(DaemonFrame::Event {
+                    event: Event::Window(request),
+                });
+            }
+        }
         tokio::spawn(async move {
             loop {
                 let frame = tokio::select! {
@@ -164,6 +265,10 @@ impl Daemon {
             let _ = write.shutdown().await;
         });
 
+        // Shells this client opened, closed when it disconnects: a window that quits never
+        // closes its panes' shells, and has no way yet to reattach to them when it opens
+        // again. None once it has disconnected, so a shell that opens later closes at once.
+        let shells: Arc<Mutex<Option<Vec<String>>>> = Arc::new(Mutex::new(Some(Vec::new())));
         while let Ok(Some(line)) = lines.next_line().await {
             let frame: Value = match serde_json::from_str(&line) {
                 Ok(frame) => frame,
@@ -174,6 +279,15 @@ impl Daemon {
             };
             let call = match serde_json::from_value::<ClientFrame>(frame) {
                 Ok(ClientFrame::Call { call, .. }) => call,
+                Ok(ClientFrame::Reply { value, error, .. }) => {
+                    if let Some((_, answer)) = self.requests.lock().unwrap().remove(&id) {
+                        let _ = answer.send(match error {
+                            Some(error) => Err(error),
+                            None => Ok(value.unwrap_or(Value::Null)),
+                        });
+                    }
+                    continue;
+                }
                 Err(_) => {
                     let _ = replies.send(reply(id, Err(
                         "This heffatron2000 daemon does not know that request. Update it with the app.".into(),
@@ -181,11 +295,36 @@ impl Daemon {
                     continue;
                 }
             };
-            let (daemon, replies) = (self.clone(), replies.clone());
+            let (daemon, replies, shells) = (self.clone(), replies.clone(), shells.clone());
+            let opens_shell = matches!(call, Call::OpenTerminal { .. });
             tokio::spawn(async move {
-                let _ = replies.send(reply(id, daemon.handle(call).await));
+                let result = daemon.clone().handle(call).await;
+                if let (true, Ok(Value::String(session))) = (opens_shell, &result) {
+                    match shells.lock().unwrap().as_mut() {
+                        Some(shells) => shells.push(session.clone()),
+                        None => {
+                            let _ = daemon.terminals.close(session);
+                        }
+                    }
+                }
+                let _ = replies.send(reply(id, result));
             });
         }
+        let shells = shells.lock().unwrap().take().unwrap_or_default();
+        let terminals = self.terminals.clone();
+        tokio::task::spawn_blocking(move || {
+            for session in shells {
+                // Already closed by the client, or exited.
+                let _ = terminals.close(&session);
+            }
+        });
+        let mut browsers = self.browsers.lock().unwrap();
+        browsers.retain(|(id, _)| *id != connection);
+        // Requests it will never answer fail now instead of when they time out.
+        self.requests
+            .lock()
+            .unwrap()
+            .retain(|_, (to, _)| *to != connection);
     }
 
     async fn handle(self: Arc<Self>, call: Call) -> Result<Value, String> {
@@ -279,6 +418,361 @@ impl Daemon {
                 }))
                 .await
             }
+            Call::RemoveCleanWorktrees { folders, keep } => {
+                blocking(Box::new(move || {
+                    // Running threads' folders are kept as well as the ones asked for.
+                    let mut keep: Vec<PathBuf> = keep.into_iter().map(Into::into).collect();
+                    keep.extend(
+                        service
+                            .state()?
+                            .tasks
+                            .iter()
+                            .filter(|task| {
+                                ["running", "needsApproval"].contains(&task.status.as_str())
+                            })
+                            .filter(|task| !task.worktree_path.is_empty())
+                            .map(|task| task.worktree_path.clone().into()),
+                    );
+                    let folders: Vec<PathBuf> = folders.into_iter().map(Into::into).collect();
+                    let removed: Vec<String> = worktrees::remove_clean(&folders, &keep)
+                        .iter()
+                        .map(|path| path.to_string_lossy().into_owned())
+                        .collect();
+                    to_value(removed)
+                }))
+                .await
+            }
+            Call::ListModels { harness } => to_value(service.list_models(&harness).await?),
+            Call::CreateTask {
+                repo_path,
+                title,
+                model,
+                options,
+                harness,
+                effort,
+            } => {
+                blocking(Box::new(move || {
+                    let task = service.create_task_with_options(
+                        &repo_path,
+                        &title,
+                        model,
+                        options,
+                        harness.as_deref(),
+                    )?;
+                    let task = match effort {
+                        Some(effort) => service.set_task_effort(&task.id, Some(effort))?,
+                        None => task,
+                    };
+                    to_value(task.without_history())
+                }))
+                .await
+            }
+            Call::NewChat { folder, harness } => {
+                blocking(Box::new(move || {
+                    let path = Path::new(&folder);
+                    let name = path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| folder.clone());
+                    let task = service.create_in_folder(
+                        path,
+                        &format!("Chat in {name}"),
+                        None,
+                        harness.as_deref(),
+                        None,
+                        false,
+                        None,
+                    )?;
+                    to_value(task.without_history())
+                }))
+                .await
+            }
+            Call::SetTaskArchived { task_id, archived } => {
+                blocking(Box::new(move || {
+                    to_value(
+                        service
+                            .set_task_archived(&task_id, archived)?
+                            .without_history(),
+                    )
+                }))
+                .await
+            }
+            Call::RenameTask { task_id, title } => {
+                blocking(Box::new(move || {
+                    to_value(service.rename_task(&task_id, &title)?.without_history())
+                }))
+                .await
+            }
+            Call::SetTaskModel { task_id, model } => {
+                blocking(Box::new(move || {
+                    to_value(service.set_task_model(&task_id, model)?.without_history())
+                }))
+                .await
+            }
+            Call::RefreshTask { task_id } => {
+                blocking(Box::new(move || {
+                    to_value(service.refresh(&task_id)?.without_history())
+                }))
+                .await
+            }
+            Call::SteerMessage {
+                task_id,
+                text,
+                attachments,
+            } => {
+                service.steer(&task_id, text, attachments).await?;
+                Ok(Value::Null)
+            }
+            Call::ProvideSecrets { task_id, values } => {
+                service.provide_secrets(&task_id, values)?;
+                Ok(Value::Null)
+            }
+            Call::CaptureDiff { task_id } => {
+                blocking(Box::new(move || {
+                    service.capture_diff(&task_id)?;
+                    Ok(Value::Null)
+                }))
+                .await
+            }
+            Call::AddInlineTerminal { task_id } => {
+                blocking(Box::new(move || {
+                    to_value(service.add_inline_terminal(&task_id)?.without_history())
+                }))
+                .await
+            }
+            Call::SaveTerminalTranscript {
+                task_id,
+                message_id,
+                text,
+                styled,
+            } => {
+                blocking(Box::new(move || {
+                    service.save_terminal_transcript(&task_id, &message_id, text, styled)?;
+                    Ok(Value::Null)
+                }))
+                .await
+            }
+            Call::TaskWorktree { task_id } => {
+                blocking(Box::new(move || {
+                    to_value(service.task(&task_id)?.worktree_path)
+                }))
+                .await
+            }
+            Call::ProjectBranches { repo_path } => {
+                blocking(Box::new(move || {
+                    to_value(service.list_project_branches(&repo_path)?)
+                }))
+                .await
+            }
+            Call::Branches { task_id } => {
+                blocking(Box::new(move || to_value(service.list_branches(&task_id)?))).await
+            }
+            Call::CompareBranch { task_id, base_ref } => {
+                blocking(Box::new(move || {
+                    to_value(service.compare_branch(&task_id, &base_ref)?)
+                }))
+                .await
+            }
+            Call::ThreadDetails { task_id } => {
+                blocking(Box::new(move || {
+                    to_value(sidebar::thread_details(&service.task(&task_id)?))
+                }))
+                .await
+            }
+            Call::ThreadInfo { path, refresh_pr } => {
+                blocking(Box::new(move || {
+                    to_value(thread_info::thread_info(Path::new(&path), refresh_pr))
+                }))
+                .await
+            }
+            Call::ListFiles { task_id, path } => {
+                blocking(Box::new(move || {
+                    to_value(files::list(&service.task_worktree(&task_id)?, &path)?)
+                }))
+                .await
+            }
+            Call::ReadMarkdown { path, since } => {
+                blocking(Box::new(move || {
+                    to_value(files::read_markdown(Path::new(&path), since)?)
+                }))
+                .await
+            }
+            Call::ReadAttachment { path } => {
+                blocking(Box::new(move || {
+                    let root = service.data_dir().join("attachments");
+                    let (bytes, _) = attachments::read_image(&root, Path::new(&path))?;
+                    to_value(BASE64.encode(bytes))
+                }))
+                .await
+            }
+            Call::ReadImage { path } => {
+                blocking(Box::new(move || {
+                    let (bytes, _) = attachments::read_local_image(Path::new(&path))?;
+                    to_value(BASE64.encode(bytes))
+                }))
+                .await
+            }
+            Call::CompletePath { input, base, files } => {
+                blocking(Box::new(move || {
+                    let home = paths::home().unwrap_or_default();
+                    let base = base
+                        .map(|base| paths::expand(&base, &home))
+                        .unwrap_or_else(|| home.clone());
+                    to_value(paths::complete(&input, &base, files))
+                }))
+                .await
+            }
+            Call::ProjectIcons { repo_paths } => {
+                blocking(Box::new(move || {
+                    let mut icons = sidebar::project_icons(service.data_dir());
+                    let found: HashMap<String, String> = repo_paths
+                        .into_iter()
+                        .filter_map(|path| {
+                            Some((path.clone(), icons.remove(&sidebar::project_id(&path))?))
+                        })
+                        .collect();
+                    to_value(found)
+                }))
+                .await
+            }
+            Call::SetProjectIcon {
+                repo_path,
+                file_name,
+                data,
+            } => {
+                blocking(Box::new(move || {
+                    let bytes = BASE64.decode(data).map_err(|e| e.to_string())?;
+                    // The icon code reads a file and judges it by its extension.
+                    let name = Path::new(&file_name)
+                        .file_name()
+                        .ok_or("The icon has no file name.")?;
+                    let folder = service.data_dir().join("incoming").join(id());
+                    fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+                    let file = folder.join(name);
+                    let result =
+                        fs::write(&file, bytes)
+                            .map_err(|e| e.to_string())
+                            .and_then(|()| {
+                                sidebar::set_project_icon(service.data_dir(), &repo_path, &file)
+                            });
+                    let _ = fs::remove_dir_all(&folder);
+                    result?;
+                    Ok(Value::Null)
+                }))
+                .await
+            }
+            Call::ResetProjectIcon { repo_path } => {
+                blocking(Box::new(move || {
+                    sidebar::reset_project_icon(service.data_dir(), &repo_path)?;
+                    Ok(Value::Null)
+                }))
+                .await
+            }
+            Call::Heff => {
+                blocking(Box::new(move || {
+                    to_value(service.heff()?.without_history())
+                }))
+                .await
+            }
+            Call::SendHeff { text } => {
+                service.send_heff(text)?;
+                Ok(Value::Null)
+            }
+            Call::ClearHeff => to_value(service.clear_heff().await?.without_history()),
+            Call::ReportLayout { layout } => {
+                service.set_layout(layout)?;
+                Ok(Value::Null)
+            }
+            Call::Layout => Ok(service.layout().unwrap_or(Value::Null)),
+            Call::AppActionsDone { batch_id, results } => {
+                let results = serde_json::from_value(results).map_err(|e| e.to_string())?;
+                service.app_actions_done(&batch_id, results)?;
+                Ok(Value::Null)
+            }
+            Call::CheckActions { actions, folder } => {
+                blocking(Box::new(move || check_actions(&service, actions, folder))).await
+            }
+            Call::Shutdown => {
+                // Answer first; the process stops once the reply has had time to leave.
+                let daemon = self.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    daemon.stop.notify_one();
+                });
+                Ok(Value::Null)
+            }
+        }
+    }
+}
+
+/// Checks app actions init.lua recorded, against the folder of the workspace they ran in,
+/// and starts the chats they ask for. Answers with the accepted actions, numbered.
+fn check_actions(
+    service: &Arc<Service>,
+    actions: Value,
+    folder: Option<String>,
+) -> Result<Value, String> {
+    let actions: Vec<app_actions::AppAction> =
+        serde_json::from_value(actions).map_err(|e| e.to_string())?;
+    let root = folder
+        .map(|folder| paths::expand(&folder, Path::new("/")))
+        .or_else(paths::home)
+        .unwrap_or_default();
+    let tasks = service.state()?.tasks;
+    let numbered = |failures: Vec<(usize, String)>| {
+        failures
+            .into_iter()
+            .map(|(index, reason)| format!("change {}: {reason}", index + 1))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let (accepted, rejected) = app_actions::check_in(actions, &root, &tasks);
+    if !rejected.is_empty() {
+        return Err(numbered(rejected));
+    }
+    // New chats, { chat = { prompt, … } }, start here; the window opens them by ID.
+    let (accepted, failed) = service.start_chats(accepted, None);
+    if !failed.is_empty() {
+        return Err(numbered(failed));
+    }
+    to_value(accepted)
+}
+
+/// Connects to the daemon for `data_dir`, starting one when none answers. `capabilities`
+/// and `handler` are the client's, as in [`Client::connect`].
+pub async fn connect(
+    data_dir: &Path,
+    device: Device,
+    capabilities: Vec<Capability>,
+    handler: Option<RequestHandler>,
+) -> Result<Client, String> {
+    let address = LocalSocket::address(data_dir);
+    let attempt = || {
+        Client::connect(
+            &LocalSocket,
+            &address,
+            device.clone(),
+            capabilities.clone(),
+            handler.clone(),
+        )
+    };
+    if let Ok(client) = attempt().await {
+        return Ok(client);
+    }
+    crate::cli::start_daemon(data_dir)?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        match attempt().await {
+            Ok(client) => return Ok(client),
+            Err(error) if std::time::Instant::now() > deadline => {
+                let log = data_dir.join("daemon.log");
+                return Err(format!(
+                    "The heffatron2000 daemon did not start: {error} See {}.",
+                    log.display()
+                ));
+            }
+            Err(_) => {}
         }
     }
 }

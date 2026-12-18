@@ -1,17 +1,19 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod browser;
+mod link;
 mod page;
 mod update;
 
+use ht2_client::protocol::Call;
+use link::Link;
 use margin_core::{
     cli::{self, ipc},
-    config, files,
+    config,
     model::*,
-    service::{Action, Service, Update},
     sidebar,
-    terminal::Terminals,
 };
+use serde_json::Value;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -115,7 +117,6 @@ fn reload(app: &AppHandle, dir: &std::path::Path) -> config::Loaded {
         let mut jobs = scheduled.0.lock().unwrap();
         *jobs = config::reschedule(&jobs, &config.jobs, chrono::Local::now().naive_local());
         drop(jobs);
-        app.state::<Arc<Service>>().apply_config(config);
     }
     loaded
 }
@@ -151,9 +152,9 @@ fn palette_commands(
 /// Runs a palette command from init.lua and returns the window changes it asked for,
 /// checked as app actions are, with folders relative to `folder`.
 #[tauri::command(async)]
-fn palette_run(
+async fn palette_run(
     palette: State<'_, UserPalette>,
-    service: State<'_, Arc<Service>>,
+    link: State<'_, Arc<Link>>,
     id: u64,
     layout: Option<serde_json::Value>,
     folder: Option<String>,
@@ -162,14 +163,14 @@ fn palette_run(
         Some(session) => session.run(id, layout)?,
         None => return Err("The config has no palette commands.".into()),
     };
-    check_run(&service, recorded, folder)
+    check_run(&link, recorded, folder).await
 }
 
 /// Runs the Lua function a key binding names, like `palette_run`.
 #[tauri::command(async)]
-fn keymap_run(
+async fn keymap_run(
     palette: State<'_, UserPalette>,
-    service: State<'_, Arc<Service>>,
+    link: State<'_, Arc<Link>>,
     function: u64,
     layout: Option<serde_json::Value>,
     folder: Option<String>,
@@ -178,15 +179,15 @@ fn keymap_run(
         Some(session) => session.run_binding(function, layout)?,
         None => return Err("The config has not loaded.".into()),
     };
-    check_run(&service, recorded, folder)
+    check_run(&link, recorded, folder).await
 }
 
 /// Calls the function a palette step from `heffatron.ui.input` or `.pick_path` gave with
 /// the answer, like `palette_run`.
 #[tauri::command(async)]
-fn palette_answer(
+async fn palette_answer(
     palette: State<'_, UserPalette>,
-    service: State<'_, Arc<Service>>,
+    link: State<'_, Arc<Link>>,
     callback: u64,
     answer: String,
     layout: Option<serde_json::Value>,
@@ -196,7 +197,7 @@ fn palette_answer(
         Some(session) => session.answer(callback, &answer, layout)?,
         None => return Err("The config has not loaded.".into()),
     };
-    check_run(&service, recorded, folder)
+    check_run(&link, recorded, folder).await
 }
 
 /// Draws the status bar, the chat cards asked for, and the tooltips and sidebar entries of
@@ -215,9 +216,9 @@ fn ui_render(
 /// Runs a scheduled job that fell due at `at`, or one the palette runs now, like
 /// `palette_run`.
 #[tauri::command(async)]
-fn schedule_run(
+async fn schedule_run(
     palette: State<'_, UserPalette>,
-    service: State<'_, Arc<Service>>,
+    link: State<'_, Arc<Link>>,
     name: String,
     at: String,
     layout: Option<serde_json::Value>,
@@ -227,15 +228,15 @@ fn schedule_run(
         Some(session) => session.run_job(&name, &at, layout)?,
         None => return Err("The config has not loaded.".into()),
     };
-    check_run(&service, recorded, folder)
+    check_run(&link, recorded, folder).await
 }
 
 /// Runs the `on_click` function of a status bar, card or tooltip item, or the function of
 /// the menu item chosen (`event` None), like `palette_run`.
 #[tauri::command(async)]
-fn ui_click(
+async fn ui_click(
     palette: State<'_, UserPalette>,
-    service: State<'_, Arc<Service>>,
+    link: State<'_, Arc<Link>>,
     id: u64,
     event: Option<serde_json::Value>,
     layout: Option<serde_json::Value>,
@@ -245,7 +246,7 @@ fn ui_click(
         Some(session) => session.click(id, event, layout)?,
         None => return Err("The config has not loaded.".into()),
     };
-    check_run(&service, recorded, folder)
+    check_run(&link, recorded, folder).await
 }
 
 /// The native right-click menu an item's `menu` gives.
@@ -278,7 +279,8 @@ fn ui_tooltip(
 /// palette commands to run between them.
 #[derive(serde::Serialize)]
 struct LuaRun {
-    actions: Vec<margin_core::app_actions::Numbered>,
+    /// The accepted actions, numbered as the daemon checked them.
+    actions: Value,
     commands: Vec<config::PaletteStep>,
     /// A question for the palette to ask once the rest is done.
     ask: Option<config::Ask>,
@@ -286,56 +288,34 @@ struct LuaRun {
     copy: Option<String>,
 }
 
-fn check_run(
-    service: &Arc<Service>,
+/// Has the daemon check the app actions a Lua function recorded and start the chats they
+/// ask for.
+async fn check_run(
+    link: &Arc<Link>,
     recorded: config::Recorded,
     folder: Option<String>,
 ) -> Result<LuaRun, String> {
-    let actions = recorded.actions;
-    let root = folder
-        .map(|folder| margin_core::paths::expand(&folder, std::path::Path::new("/")))
-        .or_else(margin_core::paths::home)
-        .unwrap_or_default();
-    let tasks = service.state()?.tasks;
-    let (accepted, rejected) = margin_core::app_actions::check_in(actions, &root, &tasks);
-    if !rejected.is_empty() {
-        let reasons: Vec<String> = rejected
-            .into_iter()
-            .map(|(index, reason)| format!("change {}: {reason}", index + 1))
-            .collect();
-        return Err(reasons.join(" "));
-    }
-    // New chats, { chat = { prompt, … } }, start here; the window opens them by ID.
-    let (accepted, failed) = service.start_chats(accepted, None);
-    if !failed.is_empty() {
-        let reasons: Vec<String> = failed
-            .into_iter()
-            .map(|(index, reason)| format!("change {}: {reason}", index + 1))
-            .collect();
-        return Err(reasons.join(" "));
-    }
+    let actions = serde_json::to_value(recorded.actions).map_err(|e| e.to_string())?;
+    let actions = link.call(Call::CheckActions { actions, folder }).await?;
     Ok(LuaRun {
-        actions: accepted,
+        actions,
         commands: recorded.commands,
         ask: recorded.ask,
         copy: recorded.copy,
     })
 }
 
-/// What a partly typed path could become, for the palette's folder and file pickers.
-#[tauri::command(async)]
-fn complete_path(
+/// What a partly typed path on the daemon's computer could become, for the palette's
+/// folder and file pickers.
+#[tauri::command]
+async fn complete_path(
+    link: State<'_, Arc<Link>>,
     input: String,
     base: Option<String>,
     files: bool,
-) -> margin_core::paths::Completion {
-    let home = margin_core::paths::home().unwrap_or_default();
-    let base = base
-        .filter(|base| !base.is_empty())
-        .map(|base| margin_core::paths::expand(&base, &home))
-        .filter(|base| base.is_dir())
-        .unwrap_or(home);
-    margin_core::paths::complete(&input, &base, files)
+) -> Result<Value, String> {
+    let base = base.filter(|base| !base.is_empty());
+    link.call(Call::CompletePath { input, base, files }).await
 }
 
 #[tauri::command(async)]
@@ -365,83 +345,57 @@ fn reveal_folder(path: String) -> Result<(), String> {
     sidebar::reveal(&path)
 }
 /// A new chat in `folder` with agent `harness`, as `ht2` starts one from a terminal.
-#[tauri::command(async)]
-fn new_chat(
-    service: State<'_, Arc<Service>>,
+#[tauri::command]
+async fn new_chat(
+    link: State<'_, Arc<Link>>,
     folder: String,
     harness: Option<String>,
 ) -> Result<Task, String> {
-    let path = std::path::Path::new(&folder);
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| folder.clone());
-    service
-        .create_in_folder(
-            path,
-            &format!("Chat in {name}"),
-            None,
-            harness.as_deref(),
-            None,
-            false,
-            None,
-        )
-        .map(Task::without_history)
+    link.call(Call::NewChat { folder, harness }).await
 }
 
-#[tauri::command(async)]
-fn get_state(service: State<'_, Arc<Service>>) -> Result<AppState, String> {
-    let mut state = service.state()?;
-    state.tasks = state.tasks.into_iter().map(Task::without_history).collect();
-    Ok(state)
+#[tauri::command]
+async fn get_state(link: State<'_, Arc<Link>>) -> Result<AppState, String> {
+    link.call(Call::State).await
 }
-#[tauri::command(async)]
-fn set_task_archived(
-    service: State<'_, Arc<Service>>,
+#[tauri::command]
+async fn set_task_archived(
+    link: State<'_, Arc<Link>>,
     task_id: String,
     archived: bool,
 ) -> Result<Task, String> {
-    service
-        .set_task_archived(&task_id, archived)
-        .map(Task::without_history)
+    link.call(Call::SetTaskArchived { task_id, archived }).await
 }
-#[tauri::command(async)]
-fn rename_task(
-    service: State<'_, Arc<Service>>,
+#[tauri::command]
+async fn rename_task(
+    link: State<'_, Arc<Link>>,
     task_id: String,
     title: String,
 ) -> Result<Task, String> {
-    service
-        .rename_task(&task_id, &title)
-        .map(Task::without_history)
+    link.call(Call::RenameTask { task_id, title }).await
 }
 #[tauri::command]
-fn reveal_worktree(service: State<'_, Arc<Service>>, task_id: String) -> Result<(), String> {
-    sidebar::reveal(std::path::Path::new(&service.task(&task_id)?.worktree_path))
+async fn reveal_worktree(link: State<'_, Arc<Link>>, task_id: String) -> Result<(), String> {
+    let path: String = link.call(Call::TaskWorktree { task_id }).await?;
+    sidebar::reveal(std::path::Path::new(&path))
 }
 #[tauri::command]
-fn open_worktree_terminal(service: State<'_, Arc<Service>>, task_id: String) -> Result<(), String> {
-    sidebar::open_terminal(std::path::Path::new(&service.task(&task_id)?.worktree_path))
+async fn open_worktree_terminal(link: State<'_, Arc<Link>>, task_id: String) -> Result<(), String> {
+    let path: String = link.call(Call::TaskWorktree { task_id }).await?;
+    sidebar::open_terminal(std::path::Path::new(&path))
 }
 /// The icons of these projects as data URLs, by project path; projects without one are left out.
-#[tauri::command(async)]
-fn project_icons(
-    service: State<'_, Arc<Service>>,
+#[tauri::command]
+async fn project_icons(
+    link: State<'_, Arc<Link>>,
     repo_paths: Vec<String>,
-) -> std::collections::HashMap<String, String> {
-    let mut icons = sidebar::project_icons(service.data_dir());
-    repo_paths
-        .into_iter()
-        .filter_map(|path| Some((icons.remove(&sidebar::project_id(&path))?, path)))
-        .map(|(icon, path)| (path, icon))
-        .collect()
+) -> Result<std::collections::HashMap<String, String>, String> {
+    link.call(Call::ProjectIcons { repo_paths }).await
 }
 /// Asks for an image and makes it the project's icon. False when the user cancelled.
 #[tauri::command]
-async fn pick_project_icon(
-    service: State<'_, Arc<Service>>,
-    repo_path: String,
-) -> Result<bool, String> {
+async fn pick_project_icon(link: State<'_, Arc<Link>>, repo_path: String) -> Result<bool, String> {
+    use base64::Engine;
     let Some(file) = rfd::AsyncFileDialog::new()
         .set_title("Choose a project icon")
         .add_filter("Images", &["png", "jpg", "jpeg", "svg", "icns"])
@@ -450,75 +404,73 @@ async fn pick_project_icon(
     else {
         return Ok(false);
     };
-    sidebar::set_project_icon(service.data_dir(), &repo_path, file.path())?;
+    let data = base64::engine::general_purpose::STANDARD.encode(file.read().await);
+    link.call::<Value>(Call::SetProjectIcon {
+        repo_path,
+        file_name: file.file_name(),
+        data,
+    })
+    .await?;
     Ok(true)
 }
-#[tauri::command(async)]
-fn reset_project_icon(service: State<'_, Arc<Service>>, repo_path: String) -> Result<(), String> {
-    sidebar::reset_project_icon(service.data_dir(), &repo_path)
+#[tauri::command]
+async fn reset_project_icon(link: State<'_, Arc<Link>>, repo_path: String) -> Result<(), String> {
+    link.call::<Value>(Call::ResetProjectIcon { repo_path })
+        .await
+        .map(drop)
 }
 #[tauri::command]
-async fn thread_details(
-    service: State<'_, Arc<Service>>,
-    task_id: String,
-) -> Result<sidebar::ThreadDetails, String> {
-    let task = service.task(&task_id)?;
-    tauri::async_runtime::spawn_blocking(move || sidebar::thread_details(&task))
-        .await
-        .map_err(|e| e.to_string())
+async fn thread_details(link: State<'_, Arc<Link>>, task_id: String) -> Result<Value, String> {
+    link.call(Call::ThreadDetails { task_id }).await
 }
 /// The Git state and pull request of a thread's working directory, for its chat's info
 /// panel. `refresh_pr` looks the pull request up again instead of reusing the last minute's.
 #[tauri::command]
 async fn thread_info(
+    link: State<'_, Arc<Link>>,
     path: String,
     refresh_pr: Option<bool>,
-) -> Result<margin_core::thread_info::ThreadInfo, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        margin_core::thread_info::thread_info(
-            std::path::Path::new(&path),
-            refresh_pr.unwrap_or(false),
-        )
+) -> Result<Value, String> {
+    link.call(Call::ThreadInfo {
+        path,
+        refresh_pr: refresh_pr.unwrap_or(false),
     })
     .await
-    .map_err(|e| e.to_string())
 }
-/// An attached image's bytes, sent raw so the app can show it from a blob URL. Reads only
-/// image files inside the app's attachments folder.
+/// Bytes the daemon sent as base64, raw for the window to show from a blob URL.
+fn image_bytes(base64_text: String) -> Result<tauri::ipc::Response, String> {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD
+        .decode(base64_text)
+        .map(tauri::ipc::Response::new)
+        .map_err(|e| e.to_string())
+}
+/// An attached image's bytes. Reads only image files inside the attachments folder.
 #[tauri::command]
 async fn read_attachment(
-    service: State<'_, Arc<Service>>,
+    link: State<'_, Arc<Link>>,
     path: String,
 ) -> Result<tauri::ipc::Response, String> {
-    let root = service.data_dir().join("attachments");
-    tauri::async_runtime::spawn_blocking(move || {
-        margin_core::attachments::read_image(&root, std::path::Path::new(&path))
-    })
-    .await
-    .map_err(|e| e.to_string())?
-    .map(|(bytes, _)| tauri::ipc::Response::new(bytes))
+    image_bytes(link.call(Call::ReadAttachment { path }).await?)
 }
-/// An image file anywhere on disk, for chat messages that show one by its path. Reads
-/// only image files, raw like `read_attachment`.
+/// An image file anywhere on disk, for chat messages that show one by its path.
 #[tauri::command]
-async fn read_local_image(path: String) -> Result<tauri::ipc::Response, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        margin_core::attachments::read_local_image(std::path::Path::new(&path))
-    })
-    .await
-    .map_err(|e| e.to_string())?
-    .map(|(bytes, _)| tauri::ipc::Response::new(bytes))
+async fn read_local_image(
+    link: State<'_, Arc<Link>>,
+    path: String,
+) -> Result<tauri::ipc::Response, String> {
+    image_bytes(link.call(Call::ReadImage { path }).await?)
 }
 #[tauri::command]
-fn list_harnesses(service: State<'_, Arc<Service>>) -> Vec<HarnessInfo> {
-    service.harnesses()
+async fn list_harnesses(link: State<'_, Arc<Link>>) -> Result<Vec<HarnessInfo>, String> {
+    link.call(Call::Harnesses).await
 }
 #[tauri::command]
 async fn list_models(
-    service: State<'_, Arc<Service>>,
+    link: State<'_, Arc<Link>>,
     harness: String,
 ) -> Result<Vec<ModelOption>, String> {
-    service.list_models(&harness).await
+    link.call(Call::ListModels { harness }).await
 }
 #[tauri::command]
 async fn pick_project() -> Option<String> {
@@ -530,7 +482,7 @@ async fn pick_project() -> Option<String> {
 }
 #[tauri::command]
 async fn create_task(
-    service: State<'_, Arc<Service>>,
+    link: State<'_, Arc<Link>>,
     repo_path: String,
     title: String,
     model: Option<String>,
@@ -538,206 +490,194 @@ async fn create_task(
     harness: Option<String>,
     effort: Option<String>,
 ) -> Result<Task, String> {
-    let service = service.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let task = service.create_task_with_options(
-            &repo_path,
-            &title,
-            model,
-            options,
-            harness.as_deref(),
-        )?;
-        match effort {
-            Some(effort) => service.set_task_effort(&task.id, Some(effort)),
-            None => Ok(task),
-        }
-        .map(Task::without_history)
+    link.call(Call::CreateTask {
+        repo_path,
+        title,
+        model,
+        options,
+        harness,
+        effort,
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 async fn list_project_branches(
-    service: State<'_, Arc<Service>>,
+    link: State<'_, Arc<Link>>,
     repo_path: String,
 ) -> Result<Vec<ProjectBranch>, String> {
-    let service = service.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || service.list_project_branches(&repo_path))
-        .await
-        .map_err(|e| e.to_string())?
+    link.call(Call::ProjectBranches { repo_path }).await
 }
 #[tauri::command]
 async fn send_message(
-    service: State<'_, Arc<Service>>,
+    link: State<'_, Arc<Link>>,
     task_id: String,
     text: String,
     attachments: Option<Vec<NewAttachment>>,
 ) -> Result<(), String> {
-    service.start(
-        &task_id,
-        Action::Code(text, attachments.unwrap_or_default()),
-    )
+    link.call::<Value>(Call::SendMessage {
+        task_id,
+        text,
+        attachments: attachments.unwrap_or_default(),
+    })
+    .await
+    .map(drop)
 }
 #[tauri::command]
 async fn steer_message(
-    service: State<'_, Arc<Service>>,
+    link: State<'_, Arc<Link>>,
     task_id: String,
     text: String,
     attachments: Option<Vec<NewAttachment>>,
 ) -> Result<(), String> {
-    let service = service.inner().clone();
-    service
-        .steer(&task_id, text, attachments.unwrap_or_default())
-        .await
+    link.call::<Value>(Call::SteerMessage {
+        task_id,
+        text,
+        attachments: attachments.unwrap_or_default(),
+    })
+    .await
+    .map(drop)
 }
-#[tauri::command(async)]
-fn set_task_model(
-    service: State<'_, Arc<Service>>,
+#[tauri::command]
+async fn set_task_model(
+    link: State<'_, Arc<Link>>,
     task_id: String,
     model: Option<String>,
 ) -> Result<Task, String> {
-    service
-        .set_task_model(&task_id, model)
-        .map(Task::without_history)
+    link.call(Call::SetTaskModel { task_id, model }).await
 }
 #[tauri::command]
 async fn provide_secrets(
-    service: State<'_, Arc<Service>>,
+    link: State<'_, Arc<Link>>,
     task_id: String,
     values: std::collections::HashMap<String, String>,
 ) -> Result<(), String> {
-    service.provide_secrets(&task_id, values)
-}
-#[tauri::command(async)]
-fn capture_diff(service: State<'_, Arc<Service>>, task_id: String) -> Result<(), String> {
-    service.capture_diff(&task_id)
+    link.call::<Value>(Call::ProvideSecrets { task_id, values })
+        .await
+        .map(drop)
 }
 #[tauri::command]
-async fn interrupt(service: State<'_, Arc<Service>>, task_id: String) -> Result<(), String> {
-    service.interrupt(&task_id).await
+async fn capture_diff(link: State<'_, Arc<Link>>, task_id: String) -> Result<(), String> {
+    link.call::<Value>(Call::CaptureDiff { task_id })
+        .await
+        .map(drop)
+}
+#[tauri::command]
+async fn interrupt(link: State<'_, Arc<Link>>, task_id: String) -> Result<(), String> {
+    link.call::<Value>(Call::Interrupt { task_id })
+        .await
+        .map(drop)
 }
 #[tauri::command]
 async fn approve(
-    service: State<'_, Arc<Service>>,
+    link: State<'_, Arc<Link>>,
     task_id: String,
     approval_id: String,
     decision: String,
 ) -> Result<(), String> {
-    service.approve(&task_id, &approval_id, &decision).await
+    link.call::<Value>(Call::Approve {
+        task_id,
+        approval_id,
+        decision,
+    })
+    .await
+    .map(drop)
 }
-#[tauri::command(async)]
-fn add_inline_terminal(service: State<'_, Arc<Service>>, task_id: String) -> Result<Task, String> {
-    service
-        .add_inline_terminal(&task_id)
-        .map(Task::without_history)
+#[tauri::command]
+async fn add_inline_terminal(link: State<'_, Arc<Link>>, task_id: String) -> Result<Task, String> {
+    link.call(Call::AddInlineTerminal { task_id }).await
 }
-#[tauri::command(async)]
-fn save_terminal_transcript(
-    service: State<'_, Arc<Service>>,
+#[tauri::command]
+async fn save_terminal_transcript(
+    link: State<'_, Arc<Link>>,
     task_id: String,
     message_id: String,
     text: String,
     styled: Option<String>,
 ) -> Result<(), String> {
-    service.save_terminal_transcript(&task_id, &message_id, text, styled)
+    link.call::<Value>(Call::SaveTerminalTranscript {
+        task_id,
+        message_id,
+        text,
+        styled,
+    })
+    .await
+    .map(drop)
 }
 /// Heff's conversation, made the first time the window asks for it.
-#[tauri::command(async)]
-fn heff_state(service: State<'_, Arc<Service>>) -> Result<Task, String> {
-    service.heff().map(Task::without_history)
+#[tauri::command]
+async fn heff_state(link: State<'_, Arc<Link>>) -> Result<Task, String> {
+    link.call(Call::Heff).await
 }
 #[tauri::command]
-async fn send_heff(service: State<'_, Arc<Service>>, text: String) -> Result<(), String> {
-    service.inner().clone().send_heff(text)
+async fn send_heff(link: State<'_, Arc<Link>>, text: String) -> Result<(), String> {
+    link.call::<Value>(Call::SendHeff { text }).await.map(drop)
 }
 /// Clears Heff's conversation; the window asks the user to confirm first.
 #[tauri::command]
-async fn clear_heff(service: State<'_, Arc<Service>>) -> Result<Task, String> {
-    service
-        .inner()
-        .clone()
-        .clear_heff()
-        .await
-        .map(Task::without_history)
+async fn clear_heff(link: State<'_, Arc<Link>>) -> Result<Task, String> {
+    link.call(Call::ClearHeff).await
 }
-/// The window's workspaces, panes and tabs, for agents to see in their context.
-#[tauri::command(async)]
-fn report_layout(
-    service: State<'_, Arc<Service>>,
+/// The window's workspaces, panes and tabs, for agents to see in their context. The app
+/// keeps a copy for `ht2 browser`, which lists tabs from it.
+#[tauri::command]
+async fn report_layout(
+    link: State<'_, Arc<Link>>,
+    shown: State<'_, LastLayout>,
     layout: serde_json::Value,
 ) -> Result<(), String> {
-    service.set_layout(layout)
-}
-/// How the window applied a batch of app actions an agent asked for.
-#[tauri::command(async)]
-fn app_actions_done(
-    service: State<'_, Arc<Service>>,
-    batch_id: String,
-    results: Vec<margin_core::app_actions::ActionResult>,
-) -> Result<(), String> {
-    service.app_actions_done(&batch_id, results)
+    *shown.0.lock().unwrap() = Some(layout.clone());
+    link.call::<Value>(Call::ReportLayout { layout })
+        .await
+        .map(drop)
 }
 #[tauri::command]
-async fn refresh_task(service: State<'_, Arc<Service>>, task_id: String) -> Result<Task, String> {
-    let service = service.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        service.refresh(&task_id).map(Task::without_history)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+async fn app_actions_done(
+    link: State<'_, Arc<Link>>,
+    batch_id: String,
+    results: serde_json::Value,
+) -> Result<(), String> {
+    link.call::<Value>(Call::AppActionsDone { batch_id, results })
+        .await
+        .map(drop)
+}
+#[tauri::command]
+async fn refresh_task(link: State<'_, Arc<Link>>, task_id: String) -> Result<Task, String> {
+    link.call(Call::RefreshTask { task_id }).await
 }
 #[tauri::command]
 async fn list_files(
-    service: State<'_, Arc<Service>>,
+    link: State<'_, Arc<Link>>,
     task_id: String,
     path: String,
-) -> Result<Vec<files::FileEntry>, String> {
-    let service = service.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        files::list(&service.task_worktree(&task_id)?, &path)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+) -> Result<Vec<margin_core::files::FileEntry>, String> {
+    link.call(Call::ListFiles { task_id, path }).await
 }
 /// A markdown tab's file, unless it has not changed since `since`.
 #[tauri::command]
 async fn read_markdown(
+    link: State<'_, Arc<Link>>,
     path: String,
     since: Option<u64>,
-) -> Result<Option<files::MarkdownFile>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        files::read_markdown(std::path::Path::new(&path), since)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+) -> Result<Option<margin_core::files::MarkdownFile>, String> {
+    link.call(Call::ReadMarkdown { path, since }).await
 }
 #[tauri::command]
-async fn list_branches(
-    service: State<'_, Arc<Service>>,
-    task_id: String,
-) -> Result<Vec<Branch>, String> {
-    let service = service.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || service.list_branches(&task_id))
-        .await
-        .map_err(|e| e.to_string())?
+async fn list_branches(link: State<'_, Arc<Link>>, task_id: String) -> Result<Vec<Branch>, String> {
+    link.call(Call::Branches { task_id }).await
 }
 #[tauri::command]
 async fn compare_branch(
-    service: State<'_, Arc<Service>>,
+    link: State<'_, Arc<Link>>,
     task_id: String,
     base_ref: String,
 ) -> Result<Snapshot, String> {
-    let service = service.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || service.compare_branch(&task_id, &base_ref))
-        .await
-        .map_err(|e| e.to_string())?
+    link.call(Call::CompareBranch { task_id, base_ref }).await
 }
-#[tauri::command]
 /// A shell or Neovim in a thread's worktree (`task_id`), or in a workspace folder (`folder`).
+#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn open_terminal(
-    service: State<'_, Arc<Service>>,
-    terminals: State<'_, Arc<Terminals>>,
+    link: State<'_, Arc<Link>>,
     task_id: Option<String>,
     folder: Option<String>,
     cols: u16,
@@ -745,88 +685,67 @@ async fn open_terminal(
     path: Option<String>,
     line: Option<u32>,
 ) -> Result<String, String> {
-    let service = service.inner().clone();
-    let terminals = terminals.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let root = margin_core::daemon::terminal_root(&service, task_id, folder)?;
-        terminals.open(&root, cols, rows, path.as_deref(), line)
+    link.call(Call::OpenTerminal {
+        task_id,
+        folder,
+        cols,
+        rows,
+        path,
+        line,
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 async fn write_terminal(
-    terminals: State<'_, Arc<Terminals>>,
+    link: State<'_, Arc<Link>>,
     session_id: String,
     data: String,
 ) -> Result<(), String> {
-    let terminals = terminals.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || terminals.write(&session_id, &data))
+    link.call::<Value>(Call::WriteTerminal { session_id, data })
         .await
-        .map_err(|e| e.to_string())?
+        .map(drop)
 }
 #[tauri::command]
 async fn resize_terminal(
-    terminals: State<'_, Arc<Terminals>>,
+    link: State<'_, Arc<Link>>,
     session_id: String,
     cols: u16,
     rows: u16,
 ) -> Result<(), String> {
-    let terminals = terminals.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || terminals.resize(&session_id, cols, rows))
-        .await
-        .map_err(|e| e.to_string())?
+    link.call::<Value>(Call::ResizeTerminal {
+        session_id,
+        cols,
+        rows,
+    })
+    .await
+    .map(drop)
 }
 /// Removes the Git worktrees a closed workspace was in when they have no uncommitted
 /// changes. `keep` holds folders still in use by other workspaces; running threads'
 /// folders are kept too.
 #[tauri::command]
 async fn remove_clean_worktrees(
-    service: State<'_, Arc<Service>>,
+    link: State<'_, Arc<Link>>,
     folders: Vec<String>,
     keep: Vec<String>,
 ) -> Result<Vec<String>, String> {
-    let mut keep: Vec<std::path::PathBuf> = keep.into_iter().map(Into::into).collect();
-    keep.extend(
-        service
-            .state()?
-            .tasks
-            .iter()
-            .filter(|task| ["running", "needsApproval"].contains(&task.status.as_str()))
-            .filter(|task| !task.worktree_path.is_empty())
-            .map(|task| task.worktree_path.clone().into()),
-    );
-    let folders: Vec<std::path::PathBuf> = folders.into_iter().map(Into::into).collect();
-    let removed = tauri::async_runtime::spawn_blocking(move || {
-        margin_core::worktrees::remove_clean(&folders, &keep)
-    })
-    .await
-    .map_err(|e| e.to_string())?;
-    Ok(removed
-        .iter()
-        .map(|path| path.to_string_lossy().into_owned())
-        .collect())
+    link.call(Call::RemoveCleanWorktrees { folders, keep })
+        .await
 }
 #[tauri::command]
-async fn terminal_state(
-    terminals: State<'_, Arc<Terminals>>,
-    session_id: String,
-) -> Result<margin_core::terminal::TerminalState, String> {
-    let terminals = terminals.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || terminals.state(&session_id))
-        .await
-        .map_err(|e| e.to_string())?
+async fn terminal_state(link: State<'_, Arc<Link>>, session_id: String) -> Result<Value, String> {
+    link.call(Call::TerminalState { session_id }).await
 }
 #[tauri::command]
-async fn close_terminal(
-    terminals: State<'_, Arc<Terminals>>,
-    session_id: String,
-) -> Result<(), String> {
-    let terminals = terminals.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || terminals.close(&session_id))
+async fn close_terminal(link: State<'_, Arc<Link>>, session_id: String) -> Result<(), String> {
+    link.call::<Value>(Call::CloseTerminal { session_id })
         .await
-        .map_err(|e| e.to_string())?
+        .map(drop)
 }
+
+/// The layout the window last reported, for `ht2 browser` to list its tabs from.
+#[derive(Default)]
+pub(crate) struct LastLayout(pub(crate) Mutex<Option<serde_json::Value>>);
 
 fn main() {
     if let Some(args) = cli::invocation() {
@@ -892,7 +811,11 @@ fn main() {
             let report = std::panic::take_hook();
             std::panic::set_hook(Box::new(move |info| {
                 use std::io::Write;
-                if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&crash_log) {
+                if let Ok(mut file) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&crash_log)
+                {
                     let thread = std::thread::current();
                     let _ = writeln!(
                         file,
@@ -906,23 +829,19 @@ fn main() {
                 }
                 report(info);
             }));
-            let handle = app.handle().clone();
-            let service = Service::open(app.path().app_data_dir()?, move |update| {
-                let _ = match update {
-                    Update::Task(task) => handle.emit("margin://task", task),
-                    Update::Text(text) => handle.emit("margin://text", text),
-                    Update::AppActions(batch) => handle.emit("margin://app-actions", batch),
-                    Update::Heff(task) => handle.emit("margin://heff", task),
-                };
-            })?;
-            app.manage(service.clone());
+            // Threads, agents and terminals live in the daemon, which this connects to,
+            // starting it when none runs, so they outlive the window.
+            let link = Link::new(app.handle().clone(), app.path().app_data_dir()?)?;
+            if let Err(error) = tauri::async_runtime::block_on(link.client()) {
+                eprintln!("{error}");
+            }
+            app.manage(link);
+            app.manage(LastLayout::default());
             app.manage(UserPalette::default());
             app.manage(ScheduledJobs::default());
             let schedule = app.handle().clone();
             std::thread::spawn(move || run_schedule(schedule));
             if let Ok(dir) = config_dir(app.handle()) {
-                service.set_config_dir(dir.clone());
-                let _ = config::ensure(&dir, &service.legacy_config_lines().unwrap_or_default());
                 reload(app.handle(), &dir);
                 // Rerun init.lua whenever a file in the folder is added, removed or saved.
                 let handle = app.handle().clone();
@@ -940,37 +859,84 @@ fn main() {
                 });
             }
             app.manage(CliInbox::default());
-            let (handle, data_dir, cli_service) = (app.handle().clone(), app.path().app_data_dir()?, service.clone());
-            tauri::async_runtime::spawn(async move {
-                let pages = handle.clone();
-                let server = match ipc::Server::bind(&data_dir).await {
-                    Ok(server) => server.browser(move |request| browser::handle(pages.clone(), request)),
-                    Err(error) => return eprintln!("ht2 requests are unavailable: {error}"),
-                };
-                server.run(cli_service, move |request| to_window(&handle, request)).await;
-            });
-            let handle = app.handle().clone();
-            let terminals = Terminals::new(move |event| { let _ = handle.emit("margin://terminal", event); });
-            let data_dir = app.path().app_data_dir()?;
-            terminals.set_app(data_dir.clone(), margin_core::terminal::app_bin(&data_dir));
-            app.manage(terminals);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, load_config, reload_config, palette_commands, palette_run, palette_answer, ui_render, ui_click, ui_menu, ui_tooltip, schedule_run, keymap_run, complete_path, config_themes, set_config_theme, set_config_value, reveal_folder, new_chat, set_task_archived, rename_task, reveal_worktree, open_worktree_terminal, project_icons, pick_project_icon, reset_project_icon, thread_details, thread_info, read_attachment, read_local_image, list_harnesses, list_models, pick_project, create_task, list_project_branches, send_message, steer_message, provide_secrets, set_task_model, capture_diff, interrupt, approve, refresh_task, list_files, read_markdown, list_branches, compare_branch, add_inline_terminal, save_terminal_transcript, open_terminal, write_terminal, resize_terminal, terminal_state, remove_clean_worktrees, close_terminal, take_cli_requests, report_layout, app_actions_done, heff_state, send_heff, clear_heff, browser::browser_open, browser::browser_place, browser::browser_navigate, browser::browser_history, browser::browser_focus, browser::browser_script, browser::browser_zoom, browser::browser_close, browser::browser_snapshot, browser::open_external, update::check_for_update, update::install_update])
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                let service = window.state::<Arc<Service>>();
-                let active = service.state().map(|s| s.tasks.iter().any(|t| ["running", "needsApproval"].contains(&t.status.as_str()))).unwrap_or(false);
-                if active && rfd::MessageDialog::new().set_title("Stop active tasks and quit?").set_description("Quitting stops the agent CLI processes. Local changes and conversations are kept, but active turns are not automatically replayed.").set_buttons(rfd::MessageButtons::YesNo).show() != rfd::MessageDialogResult::Yes { api.prevent_close(); }
-            }
-        })
+        .invoke_handler(tauri::generate_handler![
+            get_state,
+            load_config,
+            reload_config,
+            palette_commands,
+            palette_run,
+            palette_answer,
+            ui_render,
+            ui_click,
+            ui_menu,
+            ui_tooltip,
+            schedule_run,
+            keymap_run,
+            complete_path,
+            config_themes,
+            set_config_theme,
+            set_config_value,
+            reveal_folder,
+            new_chat,
+            set_task_archived,
+            rename_task,
+            reveal_worktree,
+            open_worktree_terminal,
+            project_icons,
+            pick_project_icon,
+            reset_project_icon,
+            thread_details,
+            thread_info,
+            read_attachment,
+            read_local_image,
+            list_harnesses,
+            list_models,
+            pick_project,
+            create_task,
+            list_project_branches,
+            send_message,
+            steer_message,
+            provide_secrets,
+            set_task_model,
+            capture_diff,
+            interrupt,
+            approve,
+            refresh_task,
+            list_files,
+            read_markdown,
+            list_branches,
+            compare_branch,
+            add_inline_terminal,
+            save_terminal_transcript,
+            open_terminal,
+            write_terminal,
+            resize_terminal,
+            terminal_state,
+            remove_clean_worktrees,
+            close_terminal,
+            take_cli_requests,
+            report_layout,
+            app_actions_done,
+            heff_state,
+            send_heff,
+            clear_heff,
+            browser::browser_open,
+            browser::browser_place,
+            browser::browser_navigate,
+            browser::browser_history,
+            browser::browser_focus,
+            browser::browser_script,
+            browser::browser_zoom,
+            browser::browser_close,
+            browser::browser_snapshot,
+            browser::open_external,
+            update::check_for_update,
+            update::install_update
+        ])
         .build(tauri::generate_context!())
         .expect("Could not start heffatron2000");
-    app.run(|handle, event| {
-        if let tauri::RunEvent::ExitRequested { .. } = event {
-            handle.state::<Arc<Terminals>>().shutdown();
-            let service = handle.state::<Arc<Service>>().inner().clone();
-            tauri::async_runtime::block_on(service.shutdown());
-        }
-    });
+    // Quitting leaves the daemon, and the turns and shells it runs, going.
+    app.run(|_, _| {});
 }

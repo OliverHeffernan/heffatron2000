@@ -1,6 +1,7 @@
 //! In-app updates from the latest GitHub release (`plugins.updater` in
 //! tauri.conf.json). Development builds never check.
-use margin_core::{service::Service, terminal::Terminals};
+use crate::link::Link;
+use ht2_client::{model::AppState, protocol::Call};
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager, State};
@@ -54,8 +55,8 @@ pub async fn install_update(app: AppHandle, pending: State<'_, Pending>) -> Resu
         .download(|_, _| {}, || {})
         .await
         .map_err(|e| e.to_string())?;
-    let service = app.state::<Arc<Service>>().inner().clone();
-    let active = service.state().is_ok_and(|state| {
+    let link = app.state::<Arc<Link>>().inner().clone();
+    let active = link.call::<AppState>(Call::State).await.is_ok_and(|state| {
         state
             .tasks
             .iter()
@@ -72,9 +73,13 @@ pub async fn install_update(app: AppHandle, pending: State<'_, Pending>) -> Resu
     {
         return Ok(false);
     }
-    // Stop everything first: on Windows `install` starts the installer and exits.
-    app.state::<Arc<Terminals>>().shutdown();
-    service.shutdown().await;
+    // Stop the daemon first, so the new version starts its own, and because on Windows
+    // `install` starts the installer and exits.
+    if let Ok(client) = link.client().await {
+        if client.call(Call::Shutdown).await.is_ok() {
+            client.closed().await;
+        }
+    }
     if let Err(error) = update.install(bytes) {
         // The agents are already stopped, so restart the current version cleanly.
         rfd::AsyncMessageDialog::new()

@@ -6,9 +6,10 @@
 //! every enum here has an `Unknown` case that a newer message decodes to, a call the
 //! daemon does not know gets an error reply rather than a dropped connection, and new
 //! fields must be optional. The protocol describes data, never a screen.
-use crate::model::{NewAttachment, StreamedText, Task, TerminalEvent};
+use crate::model::{CreateTaskOptions, NewAttachment, StreamedText, Task, TerminalEvent};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
 
 /// The version this build speaks. Raise it when a change is not backward compatible.
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -61,6 +62,9 @@ pub enum Capability {
 pub struct Hello {
     pub protocol: u32,
     pub device: Device,
+    /// What this client can do for the daemon, such as load browser tabs.
+    #[serde(default)]
+    pub capabilities: Vec<Capability>,
 }
 
 /// The daemon's first line, once it accepts the client.
@@ -89,6 +93,14 @@ pub struct Refusal {
 pub enum ClientFrame {
     /// A request; the daemon answers with a [`DaemonFrame::Reply`] carrying the same `id`.
     Call { id: u64, call: Call },
+    /// The answer to the daemon's [`DaemonFrame::Request`] with this `id`.
+    Reply {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
 }
 
 /// A line from the daemon after the handshake.
@@ -109,6 +121,12 @@ pub enum DaemonFrame {
     },
     Event {
         event: Event,
+    },
+    /// Something only a client can do, such as driving a browser tab it shows. The client
+    /// answers with a [`ClientFrame::Reply`] carrying the same `id`.
+    Request {
+        id: u64,
+        request: ClientRequest,
     },
     #[serde(other)]
     Unknown,
@@ -174,6 +192,185 @@ pub enum Call {
     CloseTerminal {
         session_id: String,
     },
+    /// Removes the Git worktrees closed workspaces were in when they have nothing
+    /// uncommitted, keeping `keep` and running threads' folders. Answers with the removed.
+    RemoveCleanWorktrees {
+        folders: Vec<String>,
+        keep: Vec<String>,
+    },
+
+    /// The models an agent CLI offers.
+    ListModels {
+        harness: String,
+    },
+    CreateTask {
+        repo_path: String,
+        title: String,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        options: Option<CreateTaskOptions>,
+        #[serde(default)]
+        harness: Option<String>,
+        #[serde(default)]
+        effort: Option<String>,
+    },
+    /// A chat in `folder`, as `ht2` starts one from a terminal.
+    NewChat {
+        folder: String,
+        #[serde(default)]
+        harness: Option<String>,
+    },
+    SetTaskArchived {
+        task_id: String,
+        archived: bool,
+    },
+    RenameTask {
+        task_id: String,
+        title: String,
+    },
+    SetTaskModel {
+        task_id: String,
+        #[serde(default)]
+        model: Option<String>,
+    },
+    /// Re-reads a thread's checkout, such as after the user changed files.
+    RefreshTask {
+        task_id: String,
+    },
+    /// Adds a message to the running turn.
+    SteerMessage {
+        task_id: String,
+        text: String,
+        #[serde(default)]
+        attachments: Vec<NewAttachment>,
+    },
+    ProvideSecrets {
+        task_id: String,
+        values: HashMap<String, String>,
+    },
+    CaptureDiff {
+        task_id: String,
+    },
+    AddInlineTerminal {
+        task_id: String,
+    },
+    SaveTerminalTranscript {
+        task_id: String,
+        message_id: String,
+        text: String,
+        #[serde(default)]
+        styled: Option<String>,
+    },
+    /// The folder a thread works in.
+    TaskWorktree {
+        task_id: String,
+    },
+    /// Branches of the project at `repo_path`, for a new thread to start from.
+    ProjectBranches {
+        repo_path: String,
+    },
+    /// Branches a thread's changes can be compared with.
+    Branches {
+        task_id: String,
+    },
+    CompareBranch {
+        task_id: String,
+        base_ref: String,
+    },
+    /// Commits, checks and pull request of a thread, for its sidebar entry.
+    ThreadDetails {
+        task_id: String,
+    },
+    /// The Git state and pull request of a folder, for a chat's info panel.
+    ThreadInfo {
+        path: String,
+        #[serde(default)]
+        refresh_pr: bool,
+    },
+    ListFiles {
+        task_id: String,
+        path: String,
+    },
+    /// A Markdown file, or null when it has not changed since `since`.
+    ReadMarkdown {
+        path: String,
+        #[serde(default)]
+        since: Option<u64>,
+    },
+    /// An attached image, as base64.
+    ReadAttachment {
+        path: String,
+    },
+    /// An image file anywhere on the daemon's disk, as base64.
+    ReadImage {
+        path: String,
+    },
+    /// What a partly typed path on the daemon's disk could become.
+    CompletePath {
+        input: String,
+        #[serde(default)]
+        base: Option<String>,
+        #[serde(default)]
+        files: bool,
+    },
+    /// Custom icons for the projects at `repo_paths`, as data URLs by path.
+    ProjectIcons {
+        repo_paths: Vec<String>,
+    },
+    /// Sets a project's icon from an image file's bytes, in base64.
+    SetProjectIcon {
+        repo_path: String,
+        file_name: String,
+        data: String,
+    },
+    ResetProjectIcon {
+        repo_path: String,
+    },
+
+    /// Heff's conversation, made the first time it is asked for.
+    Heff,
+    SendHeff {
+        text: String,
+    },
+    ClearHeff,
+
+    /// The window's workspaces, panes and tabs, which agents see in their context.
+    ReportLayout {
+        layout: Value,
+    },
+    /// The layout as last reported.
+    Layout,
+    /// How a batch of app actions went, in order.
+    AppActionsDone {
+        batch_id: String,
+        results: Value,
+    },
+    /// Checks app actions that init.lua recorded, as `ht2 actions` does, and starts the
+    /// chats they ask for. Answers with the accepted actions, numbered, for the window.
+    CheckActions {
+        actions: Value,
+        #[serde(default)]
+        folder: Option<String>,
+    },
+
+    /// Stops the agent CLIs and shells, then the daemon itself.
+    Shutdown,
+}
+
+/// What the daemon asks of a client.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ClientRequest {
+    /// An `ht2 browser` request for a client with [`Capability::Browser`], in the form
+    /// `ht2` sends it.
+    Browser { request: Value },
+    #[serde(other)]
+    Unknown,
 }
 
 /// What the daemon tells its clients as it happens.

@@ -75,7 +75,11 @@ ht2 ls | status | cd | diff | wait | archive | config | doctor | install
 ht2 browse [ADDRESS]              # turn this tab into a browser tab
 ```
 
-Run `ht2 help` for every option. Commands that only read history (`ls`, `status`, `cd`, `diff`, `wait`) open the database read-only and work while the app is closed. Commands that change something ask the running app, starting it if needed, over a localhost port with a random token stored in `cli.json` in the app's data folder, readable only by your user. `--wait` waits for the first turn to finish, outside the app only. `ht2` cannot answer approvals; do that in the chat.
+Run `ht2 help` for every option. Commands that only read history (`ls`, `status`, `cd`, `diff`, `wait`) open the database read-only and work while the app is closed. Commands that change something ask the daemon, starting the app if needed, over a localhost port with a random token stored in `cli.json` in the app's data folder, readable only by your user. `--wait` waits for the first turn to finish, outside the app only. `ht2` cannot answer approvals; do that in the chat.
+
+## Daemon
+
+Threads and terminals run in a background process, the daemon, which the app starts when none is running. Quitting the app leaves it running, so threads keep working with no window open; the terminals that window opened close with it. The app talks to the daemon over a socket in the data folder that only your user can open, or a local named pipe on Windows. `ht2 daemon` runs one in the foreground, and `ht2 daemon stop` stops it, interrupting any active turns. Installing an update stops it too.
 
 ## Data
 

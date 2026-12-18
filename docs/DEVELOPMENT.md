@@ -46,7 +46,8 @@ The frontend has no unit tests by design: check it by typechecking, building and
 ## Layout
 
 - `margin/src`: workspaces, panes and tabs, chat and terminal widgets, the native IPC bridge, and the browser demo.
-- `margin/src-tauri/src`: agent protocol clients, thread orchestration, terminals, Git worktrees and snapshots, SQLite persistence, the `ht2` CLI, the Lua config, and desktop commands.
+- `margin/src-tauri/src`: agent protocol clients, thread orchestration, terminals, Git worktrees and snapshots, SQLite persistence, the `ht2` CLI, the Lua config, the daemon (`daemon.rs`), and the desktop app, which is a client of the daemon (`main.rs`, `link.rs`).
+- `margin/src-tauri/client`: the `ht2-client` crate shared by every client of the daemon: the data model, the versioned protocol and the transports.
 - `margin/src-tauri/tests`: service, CLI, terminal, worktree, config and protocol integration tests.
 
 ## Build packages

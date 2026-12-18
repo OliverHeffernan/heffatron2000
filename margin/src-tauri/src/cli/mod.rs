@@ -56,7 +56,8 @@ Usage:
   ht2 doctor              Check git, Neovim, the agent CLIs and the app
   ht2 install             Put ht2 on your PATH for this build of the app
   ht2 daemon              Run heffatron2000's threads and terminals without a window, until
-                          stopped with Ctrl+C
+                          stopped with Ctrl+C. The app starts one itself when none runs
+  ht2 daemon stop         Stop the running daemon, with its agents and shells
 
 Inside a heffatron2000 terminal, the chat replaces that terminal's tab. Anywhere else,
 it opens in the workspace for this folder, which is created if there is none.
@@ -794,12 +795,17 @@ fn run(args: Vec<String>) -> Result<i32, String> {
 fn daemon(rest: &[String]) -> Result<i32, String> {
     use crate::daemon::Daemon;
     use ht2_client::transport::LocalSocket;
-    Args::parse(rest, &[])?
-        .single()?
-        .map_or(Ok(()), |_| Err("daemon takes no arguments."))?;
+    let stop = match Args::parse(rest, &[])?.single()? {
+        None => false,
+        Some("stop") => true,
+        Some(other) => return Err(format!("Unknown daemon command {other}. See ht2 help.")),
+    };
     let data_dir = data_dir()?;
     std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
     let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
+    if stop {
+        return runtime.block_on(stop_daemon(&data_dir));
+    }
     runtime.block_on(async move {
         // Fails when another daemon serves this data folder.
         let address = LocalSocket::address(&data_dir);
@@ -821,18 +827,54 @@ fn daemon(rest: &[String]) -> Result<i32, String> {
         service.set_config_dir(dir.clone());
         let _ = config::ensure(&dir, &service.legacy_config_lines().unwrap_or_default());
         follow_config(service.clone(), dir);
-        let server = ipc::Server::bind(&data_dir).await?;
+        let browsers = daemon.clone();
+        let server = ipc::Server::bind(&data_dir).await?.browser(move |request| {
+            let browsers = browsers.clone();
+            async move { browsers.browser(request).await }
+        });
         let shown = daemon.clone();
-        tokio::spawn(server.run(service, move |request| shown.show(request)));
+        tokio::spawn(server.run(service, move |request| {
+            let background = match &request {
+                ipc::UiRequest::ShowChat { background, .. } => *background,
+                ipc::UiRequest::ShowBrowser { tab, .. } => tab.is_some(),
+                ipc::UiRequest::LoadBrowser { .. } | ipc::UiRequest::AppActions { .. } => true,
+            };
+            shown.show(request, background)
+        }));
         tokio::spawn(daemon.clone().serve(listener));
         eprintln!(
             "heffatron2000 daemon on {} is listening at {address}. Stop it with Ctrl+C.",
             daemon.device().name
         );
-        stopped().await;
+        tokio::select! {
+            _ = stopped() => {}
+            _ = daemon.stopped() => {}
+        }
         daemon.shutdown().await;
         Ok(0)
     })
+}
+
+/// `ht2 daemon stop`: asks the running daemon to stop its agents and shells and exit.
+async fn stop_daemon(data_dir: &Path) -> Result<i32, String> {
+    use ht2_client::{
+        protocol::{Call, Device, DeviceKind},
+        transport::LocalSocket,
+        Client,
+    };
+    let device = Device {
+        id: "ht2".into(),
+        name: "ht2".into(),
+        kind: DeviceKind::Cli,
+    };
+    let address = LocalSocket::address(data_dir);
+    let Ok(client) = Client::connect(&LocalSocket, &address, device, vec![], None).await else {
+        println!("No heffatron2000 daemon is running.");
+        return Ok(0);
+    };
+    client.call(Call::Shutdown).await?;
+    println!("Stopped the heffatron2000 daemon.");
+    Ok(0)
 }
 
 /// Applies init.lua's agent settings now and whenever a file in the config folder changes.
@@ -1243,7 +1285,47 @@ fn send(request: Request, background: bool) -> Result<Value, String> {
     ipc::call(&dir, &request).unwrap_or_else(|| Err("heffatron2000 stopped answering.".into()))
 }
 
-fn launch(background: bool) -> Result<(), String> {
+/// Starts `ht2 daemon` for `data_dir` in the background, detached from this process so
+/// it outlives the app or terminal that started it. Its output goes to daemon.log there.
+pub fn start_daemon(data_dir: &Path) -> Result<(), String> {
+    let exe = std::fs::canonicalize(std::env::current_exe().map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(data_dir.join("daemon.log"))
+        .map_err(|e| e.to_string())?;
+    let mut command = Command::new(&exe);
+    command
+        .args(["--cli", "daemon"])
+        .env("HT2_DATA_DIR", data_dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(log.try_clone().map_err(|e| e.to_string())?)
+        .stderr(log);
+    detach(&mut command);
+    command
+        .spawn()
+        .map_err(|e| format!("Could not start the heffatron2000 daemon: {e}"))?;
+    Ok(())
+}
+
+/// Lets `command` outlive this process, its terminal and Ctrl+C there.
+fn detach(command: &mut Command) {
+    #[cfg(unix)]
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(command, || {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(command, 0x0000_0008 | 0x0000_0200);
+}
+
+/// Opens the desktop app, behind other windows when `background`.
+pub fn launch(background: bool) -> Result<(), String> {
     let exe = std::fs::canonicalize(std::env::current_exe().map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     // `open` starts an app bundle the way Finder does, optionally behind other windows.
@@ -1270,15 +1352,7 @@ fn launch(background: bool) -> Result<(), String> {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     // Detach so closing the terminal or pressing Ctrl+C does not quit the app.
-    #[cfg(unix)]
-    unsafe {
-        std::os::unix::process::CommandExt::pre_exec(&mut command, || {
-            libc::setsid();
-            Ok(())
-        });
-    }
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0000_0008 | 0x0000_0200);
+    detach(&mut command);
     command
         .spawn()
         .map_err(|e| format!("Could not start heffatron2000: {e}"))?;

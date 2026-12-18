@@ -1,0 +1,156 @@
+//! The window's connection to its daemon, which owns the threads, agents and terminals.
+//! The app starts the daemon when none runs, reconnects when the connection drops, and
+//! hands the daemon's events to the window as the `margin://` events it always had.
+use crate::browser;
+use ht2_client::{
+    connection::RequestHandler,
+    model::AppState,
+    protocol::{Call, Capability, ClientRequest, Device, DeviceKind, Event},
+    Client,
+};
+use margin_core::cli::ipc::{BrowserRequest, UiRequest};
+use serde::de::DeserializeOwned;
+use std::{path::PathBuf, sync::Arc, time::Duration};
+use tauri::{AppHandle, Emitter};
+use tokio::sync::{broadcast::error::RecvError, Mutex};
+
+pub struct Link {
+    app: AppHandle,
+    data_dir: PathBuf,
+    device: Device,
+    client: Mutex<Option<Arc<Client>>>,
+}
+
+impl Link {
+    pub fn new(app: AppHandle, data_dir: PathBuf) -> Result<Arc<Self>, String> {
+        let device = Device {
+            id: device_id(&data_dir)?,
+            name: "heffatron2000 app".into(),
+            kind: DeviceKind::Desktop,
+        };
+        Ok(Arc::new(Self {
+            app,
+            data_dir,
+            device,
+            client: Mutex::new(None),
+        }))
+    }
+
+    /// The open connection, connecting first, and starting the daemon, when there is none.
+    pub async fn client(self: &Arc<Self>) -> Result<Arc<Client>, String> {
+        let mut current = self.client.lock().await;
+        if let Some(client) = current.as_ref().filter(|client| client.is_open()) {
+            return Ok(client.clone());
+        }
+        let app = self.app.clone();
+        let handler: RequestHandler = Arc::new(move |request| {
+            let app = app.clone();
+            Box::pin(async move {
+                match request {
+                    ClientRequest::Browser { request } => {
+                        let request: BrowserRequest =
+                            serde_json::from_value(request).map_err(|e| e.to_string())?;
+                        browser::handle(app, request).await
+                    }
+                    ClientRequest::Unknown => {
+                        Err("This app is too old for that request. Update it.".into())
+                    }
+                }
+            })
+        });
+        let client = Arc::new(
+            margin_core::daemon::connect(
+                &self.data_dir,
+                self.device.clone(),
+                vec![
+                    Capability::Browser,
+                    Capability::RevealFiles,
+                    Capability::SystemPicker,
+                ],
+                Some(handler),
+            )
+            .await?,
+        );
+        let reconnected = current.is_some();
+        *current = Some(client.clone());
+        drop(current);
+        tokio::spawn(self.clone().forward(client.clone()));
+        if reconnected {
+            // Events were missed while the connection was down; resend every thread.
+            if let Ok(state) = client.call_as::<AppState>(Call::State).await {
+                for task in state.tasks {
+                    let _ = self.app.emit("margin://task", task);
+                }
+            }
+        }
+        Ok(client)
+    }
+
+    /// Sends `call` to the daemon and reads its reply as `T`.
+    pub async fn call<T: DeserializeOwned>(self: &Arc<Self>, call: Call) -> Result<T, String> {
+        self.client().await?.call_as(call).await
+    }
+
+    /// Hands the daemon's events to the window until the connection closes, then
+    /// reconnects, so the window keeps hearing about threads after the daemon restarts.
+    fn forward(
+        self: Arc<Self>,
+        client: Arc<Client>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        Box::pin(async move { self.follow(client).await })
+    }
+
+    async fn follow(self: Arc<Self>, client: Arc<Client>) {
+        let mut events = client.events();
+        loop {
+            let event = tokio::select! {
+                event = events.recv() => event,
+                _ = client.closed() => break,
+            };
+            let event = match event {
+                Ok(event) => event,
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => break,
+            };
+            let app = &self.app;
+            let _ = match event {
+                Event::Task(task) => app.emit("margin://task", task),
+                Event::Text(text) => app.emit("margin://text", text),
+                Event::Heff(task) => app.emit("margin://heff", task),
+                Event::Terminal(event) => app.emit("margin://terminal", event),
+                Event::AppActions(batch) => app.emit("margin://app-actions", batch),
+                Event::Window(request) => {
+                    if let Ok(request) = serde_json::from_value::<UiRequest>(request) {
+                        crate::to_window(app, request);
+                    }
+                    Ok(())
+                }
+                Event::Unknown => Ok(()),
+            };
+        }
+        // Reconnect, unless another call already did.
+        loop {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            if self.client().await.is_ok() {
+                return;
+            }
+        }
+    }
+}
+
+/// The ID this app keeps in `desktop.json`, made on first start.
+fn device_id(data_dir: &std::path::Path) -> Result<String, String> {
+    let path = data_dir.join("desktop.json");
+    if let Some(id) = std::fs::read(&path)
+        .ok()
+        .and_then(|body| serde_json::from_slice::<serde_json::Value>(&body).ok())
+        .and_then(|saved| saved["id"].as_str().map(String::from))
+    {
+        return Ok(id);
+    }
+    let id = margin_core::model::id();
+    std::fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
+    let body = serde_json::to_vec(&serde_json::json!({ "id": id })).map_err(|e| e.to_string())?;
+    std::fs::write(&path, body).map_err(|e| e.to_string())?;
+    Ok(id)
+}

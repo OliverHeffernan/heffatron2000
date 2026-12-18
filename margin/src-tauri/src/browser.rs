@@ -9,12 +9,11 @@ use base64::Engine;
 use margin_core::{
     app_actions::browser_tabs,
     cli::ipc::{BrowserRequest, UiRequest},
-    service::Service,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
-    sync::{Arc, Mutex},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 #[cfg(not(target_os = "macos"))]
@@ -1076,7 +1075,7 @@ fn tabs(app: &AppHandle) -> Vec<Tab> {
             loaded: true,
         })
         .collect();
-    let layout = app.state::<Arc<Service>>().layout();
+    let layout = app.state::<crate::LastLayout>().0.lock().unwrap().clone();
     for found in layout.as_ref().map(browser_tabs).unwrap_or_default() {
         match tabs.iter_mut().find(|tab| tab.id == found.id) {
             Some(tab) => tab.workspace = Some(found.workspace),

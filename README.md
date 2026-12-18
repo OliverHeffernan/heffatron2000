@@ -69,7 +69,7 @@ macOS 13 or later, on Apple silicon or Intel (one universal app):
 curl -fsSL https://raw.githubusercontent.com/OliverHeffernan/heffatron2000/main/scripts/install.sh | sh
 ```
 
-This downloads the latest release, installs `heffatron2000.app` into `/Applications` (or `~/Applications` when `/Applications` is not writable; set `HT2_APP_DIR` to choose), and links `ht2` into `~/.local/bin`. If that folder is not on your PATH, it adds it to your login shell's profile (`~/.zprofile`, `~/.bash_profile` or `~/.profile`); set `HT2_NO_MODIFY_PATH=1` to skip that. Quit heffatron2000 before running it.
+This downloads the latest release, installs `heffatron2000.app` into `/Applications` (or `~/Applications` when `/Applications` is not writable; set `HT2_APP_DIR` to choose), and links `ht2` into `~/.local/bin`. If that folder is not on your PATH, it adds it to your login shell's profile (`~/.zprofile`, `~/.bash_profile` or `~/.profile`); set `HT2_NO_MODIFY_PATH=1` to skip that. Quit heffatron2000 and run `ht2 daemon stop` before running it.
 
 **Gatekeeper:** releases are not signed with an Apple Developer ID or notarised; they only carry an ad-hoc signature. The script removes the `com.apple.quarantine` attribute from the installed app so macOS does not block its first launch (files downloaded with `curl` are not normally quarantined, so this is a safeguard). If you download the `.dmg` from the release page in a browser instead, run `xattr -dr com.apple.quarantine /Applications/heffatron2000.app` after copying the app, or allow it in **System Settings → Privacy & Security → Open Anyway**.
 
@@ -85,7 +85,7 @@ Both scripts download from the repository's GitHub releases without signing in, 
 
 ### Updating
 
-An installed app checks the latest release when it starts and every four hours. When a newer version is published, a notice appears at the bottom of the sidebar. **Restart to update** downloads the update, verifies its signature, installs it and restarts the app. If any thread has an active turn (running, reviewing, asking or waiting for approval), it first asks whether to stop it, as quitting does; answering No keeps everything running and leaves the notice in place. The close button hides the notice until the next version.
+An installed app checks the latest release when it starts and every four hours. When a newer version is published, a notice appears at the bottom of the sidebar. **Restart to update** downloads the update, verifies its signature, installs it and restarts the app. If any thread has an active turn (running, reviewing, asking or waiting for approval), it first asks whether to stop it; answering No keeps everything running and leaves the notice in place. The close button hides the notice until the next version.
 
 Running the install command again also updates to the latest release.
 
