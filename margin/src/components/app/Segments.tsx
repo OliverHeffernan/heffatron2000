@@ -17,6 +17,7 @@ import {
   CircleAlert,
   Clock,
   Folder,
+  FolderPlus,
   GitBranch,
   GitCommitHorizontal,
   GitPullRequest,
@@ -25,6 +26,9 @@ import {
   LoaderCircle,
   MessageCircleQuestion,
   MessageSquare,
+  Minus,
+  PanelLeft,
+  Plus,
   ShieldAlert,
   SquareTerminal,
   X,
@@ -47,6 +51,10 @@ import {
 const icons: Record<string, LucideIcon> = {
   "chevron-right": ChevronRight,
   folder: Folder,
+  "folder-plus": FolderPlus,
+  plus: Plus,
+  minus: Minus,
+  "panel-left": PanelLeft,
   "git-branch": GitBranch,
   "git-commit": GitCommitHorizontal,
   "git-pull-request": GitPullRequest,
@@ -231,7 +239,9 @@ function PartView({ part, size, select }: { part: Part; size: number; select: (i
   const { props, popover, active } = useItem(part, select);
   const fg = color(part.fg);
   const bg = color(part.bg);
-  const icon = part.icon ? <Icon name={part.icon} size={part.small ? size - 1 : size} fg={fg} /> : null;
+  // A button's icon is the size of the app's own icon buttons.
+  const iconSize = part.style === "button" ? 16 : part.small ? size - 1 : size;
+  const icon = part.icon ? <Icon name={part.icon} size={iconSize} fg={fg} /> : null;
   const content: ReactNode = (
     <>
       {part.text}
@@ -248,7 +258,8 @@ function PartView({ part, size, select }: { part: Part; size: number; select: (i
   if (part.bold) style.fontWeight = 600;
   const className = [
     "seg-part",
-    part.style && `seg-${part.style}`,
+    // "button" is a square icon button, like the sidebar header's; seg-button is any clickable part.
+    part.style && (part.style === "button" ? "seg-icon-button" : `seg-${part.style}`),
     part.style === "mode" && "status-bar-mode",
     part.style === "badge" && "thread-info-pr-state",
     part.small && "seg-small",
@@ -282,7 +293,14 @@ function PartView({ part, size, select }: { part: Part; size: number; select: (i
   if (part.thread || part.click !== null) {
     return (
       <>
-        <button type="button" className={`seg-button ${part.click !== null ? "seg-clickable " : ""}${className}`} style={style} {...props}>
+        <button
+          type="button"
+          className={`seg-button ${part.click !== null ? "seg-clickable " : ""}${className}`}
+          style={style}
+          // An icon alone is named by its tooltip text, for screen readers.
+          aria-label={!part.text && !part.parts.length && part.tooltip?.kind === "text" ? part.tooltip.text : undefined}
+          {...props}
+        >
           {icon}
           {content}
         </button>

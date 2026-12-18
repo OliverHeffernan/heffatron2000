@@ -7,7 +7,7 @@
   align-items: center;
   justify-content: center;
   /* Inset from the pane's edges, tighter when the pane is small. */
-  padding: clamp(8px, 4%, 24px);
+  padding: clamp(8px, 4%, calc(24px * var(--density)));
 }
 .pane-modal-scrim {
   position: absolute;
@@ -15,7 +15,7 @@
   background: color-mix(in srgb, var(--canvas, var(--bg)) 38%, transparent);
   backdrop-filter: blur(6px) saturate(1.1);
   -webkit-backdrop-filter: blur(6px) saturate(1.1);
-  animation: pane-modal-fade 160ms ease-out both;
+  animation: pane-modal-fade calc(160ms * var(--motion-scale)) ease-out both;
 }
 .pane-modal {
   position: relative;
@@ -34,16 +34,16 @@
   border-radius: var(--island-radius, 10px);
   box-shadow: 0 18px 60px rgb(0 0 0 / 0.32), 0 0 0 1px rgb(0 0 0 / 0.06);
   outline: none;
-  animation: pane-modal-in 180ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
+  animation: pane-modal-in calc(180ms * var(--motion-scale)) cubic-bezier(0.2, 0.9, 0.3, 1) both;
 }
-.pane-modal-closing .pane-modal-scrim { animation: pane-modal-fade 140ms ease-in reverse both; }
-.pane-modal-closing .pane-modal { animation: pane-modal-out 140ms ease-in both; }
+.pane-modal-closing .pane-modal-scrim { animation: pane-modal-fade calc(140ms * var(--motion-scale)) ease-in reverse both; }
+.pane-modal-closing .pane-modal { animation: pane-modal-out calc(140ms * var(--motion-scale)) ease-in both; }
 .pane-modal-header {
   display: flex;
   flex: none;
   align-items: center;
-  gap: 12px;
-  padding: 10px 10px 10px 16px;
+  gap: calc(12px * var(--density));
+  padding: calc(10px * var(--density)) calc(10px * var(--density)) calc(10px * var(--density)) calc(16px * var(--density));
   border-bottom: 1px solid color-mix(in srgb, var(--fg) 10%, transparent);
 }
 .pane-modal-heading { flex: 1; min-width: 0; }
@@ -59,12 +59,12 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 10px;
+  gap: calc(4px * var(--density)) calc(10px * var(--density));
   margin-top: 2px;
   color: var(--muted);
   font-size: calc(11px * var(--font-scale));
 }
-.pane-modal-actions { display: flex; flex: none; align-items: center; gap: 4px; }
+.pane-modal-actions { display: flex; flex: none; align-items: center; gap: calc(4px * var(--density)); }
 .pane-modal-content { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 /* Widgets inside draw over the panel's own translucent background. */
 .pane-modal-content .workspace { background: transparent; }

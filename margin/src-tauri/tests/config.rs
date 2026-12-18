@@ -1,4 +1,4 @@
-use margin_core::config::{self, ACTIONS, COLORS, KEYMAP, TERMINAL};
+use margin_core::config::{self, ACTIONS, COLORS, KEYMAP, OPTIONAL_COLORS, TERMINAL};
 use std::fs;
 
 #[test]
@@ -13,11 +13,8 @@ fn starter_config_runs_the_dark_theme_and_every_shipped_theme_sets_every_colour(
     for theme in ["dark", "light", "icecold"] {
         fs::write(dir.join("init.lua"), format!("require(\"themes.{theme}\")")).unwrap();
         let config = config::load(&dir).unwrap();
-        // canvas and the link hint colours are optional: unset, the stylesheet's apply.
-        for name in COLORS
-            .iter()
-            .filter(|name| !["canvas", "hint", "hint_fg", "hint_border"].contains(*name))
-        {
+        // Optional colours are left unset so they are derived from the others.
+        for name in COLORS.iter().filter(|name| !OPTIONAL_COLORS.contains(name)) {
             assert!(config.colors.contains_key(*name), "{theme} {name}");
         }
         assert_eq!(config.terminal.len(), TERMINAL.len(), "{theme}");
@@ -40,6 +37,63 @@ fn starter_config_runs_the_dark_theme_and_every_shipped_theme_sets_every_colour(
         fs::read_to_string(dir.join("themes/light.lua")).unwrap(),
         edited_light
     );
+}
+
+#[test]
+fn example_themes_load_and_reach_existing_configs_once_without_overwriting() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("heffatron2000");
+    assert!(config::read(&dir).error.is_none());
+    // A new config gets every example, and each one, like the built-in themes, loads
+    // and sets every colour itself.
+    let names = config::themes(&dir).names;
+    for theme in ["dark", "light", "icecold"].into_iter().chain(
+        config::EXAMPLES
+            .iter()
+            .map(|path| &path["themes/".len()..path.len() - ".lua".len()]),
+    ) {
+        assert!(names.iter().any(|name| name == theme), "{theme}");
+        fs::write(dir.join("init.lua"), format!("require(\"themes.{theme}\")")).unwrap();
+        let config = config::load(&dir).unwrap_or_else(|e| panic!("{theme}: {e}"));
+        for name in COLORS.iter().filter(|name| !OPTIONAL_COLORS.contains(name)) {
+            assert!(config.colors.contains_key(*name), "{theme} {name}");
+        }
+        assert_eq!(config.terminal.len(), TERMINAL.len(), "{theme}");
+    }
+
+    // A config from before the examples, without the record of offered ones, gets the
+    // missing examples; one the user already has a file of that name for is kept.
+    let paper = dir.join("themes/paper.lua");
+    let hacker = dir.join("themes/hacker.lua");
+    fs::remove_file(dir.join(config::OFFERED_EXAMPLES)).unwrap();
+    fs::remove_file(&paper).unwrap();
+    fs::write(&hacker, "heffatron.scheme = \"dark\" -- mine").unwrap();
+    assert!(config::read(&dir).error.is_none());
+    assert!(fs::read_to_string(&paper).unwrap().starts_with("-- Paper"));
+    assert_eq!(
+        fs::read_to_string(&hacker).unwrap(),
+        "heffatron.scheme = \"dark\" -- mine"
+    );
+
+    // An example the user deleted stays deleted, and edits survive later runs.
+    fs::remove_file(&paper).unwrap();
+    fs::write(&hacker, "-- edited").unwrap();
+    assert!(config::read(&dir).error.is_none());
+    assert!(!paper.exists());
+    assert_eq!(fs::read_to_string(&hacker).unwrap(), "-- edited");
+
+    // An example added to a later version reaches a config that has been offered the rest.
+    let record = dir.join(config::OFFERED_EXAMPLES);
+    let offered = fs::read_to_string(&record).unwrap();
+    fs::write(&record, offered.replace("themes/crayon.lua\n", "")).unwrap();
+    fs::remove_file(dir.join("themes/crayon.lua")).unwrap();
+    assert!(config::read(&dir).error.is_none());
+    assert!(dir.join("themes/crayon.lua").exists());
+    assert!(!paper.exists());
+    assert!(fs::read_to_string(&record)
+        .unwrap()
+        .lines()
+        .any(|line| line == "themes/crayon.lua"));
 }
 
 #[test]
@@ -410,14 +464,22 @@ fn init_lua_replaces_the_settings_panel_and_keeps_paths_saved_by_older_versions(
     assert_eq!(loaded.model.as_deref(), Some("saved-model"));
     assert_eq!(loaded.sidebar, "left");
     assert_eq!(loaded.font_scale, 1.1);
+    assert_eq!(
+        (loaded.corner_scale, loaded.island_gap, loaded.shadows),
+        (1.0, 10.0, true)
+    );
 
     fs::write(
         dir.join("init.lua"),
-        "heffatron.agent = 'claude'\nheffatron.sidebar = 'right'\nheffatron.font_scale = 1.25",
+        "heffatron.agent = 'claude'\nheffatron.sidebar = 'right'\nheffatron.font_scale = 1.25\nheffatron.corner_scale = 0\nheffatron.island_gap = 2.5\nheffatron.shadows = false",
     )
     .unwrap();
     let loaded = config::load(&dir).unwrap();
     assert_eq!(loaded.font_scale, 1.25);
+    assert_eq!(
+        (loaded.corner_scale, loaded.island_gap, loaded.shadows),
+        (0.0, 2.5, false)
+    );
     service.apply_config(&loaded);
     let state = service.state().unwrap();
     assert_eq!(state.settings.harness, "claude");
@@ -435,10 +497,101 @@ fn init_lua_replaces_the_settings_panel_and_keeps_paths_saved_by_older_versions(
         ("heffatron.sidebar = 'top'", "\"left\" or \"right\""),
         ("heffatron.font_scale = 3", "a number from 0.5 to 2"),
         ("heffatron.font_scale = 'big'", "a number from 0.5 to 2"),
+        (
+            "heffatron.corner_scale = -1",
+            "a number from 0 (square) to 3",
+        ),
+        (
+            "heffatron.island_gap = 41",
+            "a number of pixels from 0 to 40",
+        ),
+        ("heffatron.shadows = 'no'", "true or false"),
     ] {
         fs::write(dir.join("init.lua"), source).unwrap();
         let error = config::load(&dir).unwrap_err();
         assert!(error.contains(expected), "{source}: {error}");
+    }
+}
+
+#[test]
+fn terminal_options_and_font_features_start_from_defaults_and_reject_bad_values() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let run = |lua: &str| {
+        fs::write(dir.join("init.lua"), lua).unwrap();
+        config::load(dir)
+    };
+    let defaults = run("").unwrap();
+    assert_eq!(
+        defaults.terminal_options,
+        config::TerminalOptions {
+            cursor: "block".into(),
+            cursor_blink: true,
+            line_height: 1.0,
+            padding: 8.0,
+            font_weight: "normal".into(),
+            font_size: None,
+        }
+    );
+    assert_eq!(defaults.font_features, None);
+
+    // A whole table resets the fields it leaves out to their defaults.
+    let set = run(r#"
+        heffatron.terminal_options.padding = 20
+        heffatron.terminal_options = { cursor = "bar", font_weight = 500 }
+        heffatron.terminal_options.font_size = 15
+        assert(heffatron.terminal_options.cursor == "bar")
+        local features = { "ss02", "-calt" }
+        heffatron.font_features = features
+        features[1] = "not a tag"
+        "#)
+    .unwrap();
+    assert_eq!(
+        set.terminal_options,
+        config::TerminalOptions {
+            cursor: "bar".into(),
+            cursor_blink: true,
+            line_height: 1.0,
+            padding: 8.0,
+            font_weight: "500".into(),
+            font_size: Some(15.0),
+        }
+    );
+    assert_eq!(
+        set.font_features,
+        Some(vec!["ss02".to_string(), "-calt".to_string()])
+    );
+
+    for (lua, expected) in [
+        (
+            "heffatron.terminal_options.cursor = 'beam'",
+            "\"block\", \"bar\" or \"underline\"",
+        ),
+        (
+            "heffatron.terminal_options = { blink = true }",
+            "unknown heffatron.terminal_options field \"blink\"",
+        ),
+        (
+            "heffatron.terminal_options.font_weight = 450",
+            "a weight from 100 to 900 in hundreds",
+        ),
+        (
+            "heffatron.font_features = { 'ss1' }",
+            "a list of OpenType feature tags",
+        ),
+        (
+            "heffatron.font_features = { 'ss01; color: red' }",
+            "a list of OpenType feature tags",
+        ),
+        (
+            "heffatron.tab_style = 'folder'",
+            "\"pill\" or \"underline\"",
+        ),
+        ("heffatron.chat_width = 100", "from 320 to 4000"),
+        ("heffatron.motion_scale = -1", "from 0 (no animation) to 3"),
+    ] {
+        let error = run(lua).unwrap_err();
+        assert!(error.contains(expected), "{lua}: {error}");
     }
 }
 

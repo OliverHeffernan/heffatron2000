@@ -17,6 +17,7 @@ import {
   type PaneRegion,
   type SplitEdge,
 } from "../lib/layout";
+import { motionMs, reducedMotion } from "../lib/motion";
 
 /** A tab dragged onto another tab bar or a pane edge, with the browser's drag and drop. */
 type Drag = { kind: "tab" | "pane"; id: string };
@@ -41,8 +42,6 @@ interface GroupDrag {
   started: boolean;
   target: string | null;
 }
-
-const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /** Drag and drop between panes. Dropping a tab on a tab bar moves it; on a pane body,
  *  it splits that pane on the nearest edge. A tab group dragged by its tab bar lifts the
@@ -93,10 +92,10 @@ export function usePaneDrag({
         clear();
         continue;
       }
-      element.style.transition = "transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1)";
+      element.style.transition = `transform ${motionMs(220)}ms cubic-bezier(0.2, 0.8, 0.2, 1)`;
       element.style.transform = "";
       element.addEventListener("transitionend", clear, { once: true });
-      window.setTimeout(clear, 300);
+      window.setTimeout(clear, motionMs(300));
     }
   }
   function groupDown(event: PointerEvent<HTMLElement>, paneId: string) {

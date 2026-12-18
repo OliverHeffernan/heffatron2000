@@ -12,7 +12,7 @@ export interface Part {
   /** A theme colour name, such as "accent", or "#rrggbb". */
   fg: string | null;
   bg: string | null;
-  style: "pill" | "badge" | "mode" | "keys" | "code" | null;
+  style: "pill" | "badge" | "mode" | "keys" | "code" | "button" | null;
   bold: boolean;
   small: boolean;
   grow: boolean;
@@ -52,6 +52,10 @@ export interface Segment {
 }
 export interface Rendered {
   statusbar: { left: Segment[]; right: Segment[] };
+  /** The title band, shown on macOS when heffatron.titlebar.layout is "band". */
+  titlebar: { left: Segment[]; center: Segment[]; right: Segment[] };
+  /** The bar above the sidebar's workspaces. */
+  sidebarHeader: { left: Segment[]; right: Segment[] };
   /** Rows by thread ID; no rows hides the card. */
   chatCards: Record<string, Segment[]>;
   workspaceTooltips: Record<string, Segment[]>;

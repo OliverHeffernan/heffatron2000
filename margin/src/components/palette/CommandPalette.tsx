@@ -3,6 +3,7 @@ import { flushSync } from "react-dom";
 import { ChevronRight, Command, CornerDownLeft, LoaderCircle } from "lucide-react";
 import { errorText } from "../../lib/format";
 import { fuzzyMatch } from "../../lib/fuzzy";
+import { motionMs } from "../../lib/motion";
 import { formatKeys, keysFor, matchesAction } from "../../lib/shortcuts";
 import { useConfig } from "../ConfigProvider";
 import { toast } from "../app/Toasts";
@@ -106,7 +107,7 @@ export function CommandPalette({ open, root, onClose }: CommandPaletteProps) {
       setMounted(true);
       return;
     }
-    const timer = window.setTimeout(() => setMounted(false), closeMs);
+    const timer = window.setTimeout(() => setMounted(false), motionMs(closeMs));
     return () => window.clearTimeout(timer);
   }, [open]);
 

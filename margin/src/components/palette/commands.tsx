@@ -69,6 +69,9 @@ export interface PaletteContext {
   renameWorkspace: (id: string, name: string) => void;
   closeWorkspace: (id: string) => void;
   toggleSidebar: () => void;
+  hideSidebar: () => void;
+  /** A workspace in the home folder, as the new_workspace key does. */
+  newWorkspace: () => void;
   selectThread: (id: string) => void;
   update: (task: Task) => void;
   /** Opens the palette at a level, such as a command's picker. */
@@ -174,6 +177,13 @@ export function builtinCommands(context: PaletteContext): PaletteItem[] {
         placements: [{ id: "workspace", label: "Open workspace", keys: "enter" }],
         submit: (path) => context.createWorkspace(path),
       }),
+    },
+    {
+      id: "workspace.new-home",
+      title: "New workspace in home folder",
+      icon: icon(FolderPlus),
+      keywords: "add create",
+      run: context.newWorkspace,
     },
     {
       id: "workspace.switch",
@@ -681,6 +691,13 @@ export function builtinCommands(context: PaletteContext): PaletteItem[] {
       icon: icon(PanelLeft),
       keywords: "toggle workspaces",
       run: context.toggleSidebar,
+    },
+    {
+      id: "view.hide-sidebar",
+      title: "Hide sidebar",
+      icon: icon(PanelLeft),
+      keywords: "close workspaces",
+      run: context.hideSidebar,
     },
     {
       id: "view.shortcuts",

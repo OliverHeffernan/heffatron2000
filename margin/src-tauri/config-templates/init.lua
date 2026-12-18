@@ -18,6 +18,16 @@
 --   heffatron.fonts = { ui = "Inter", mono = "Fira Code", terminal = "Menlo" }
 --                                            installed fonts to use; bundled ones fill gaps
 --   heffatron.chat_full_width = true         chat fills its pane instead of 820px
+--   heffatron.corner_scale = 1               roundness of every corner, 0 (square) to 3
+--   heffatron.island_gap = 10                pixels between islands, 0 to 40
+--   heffatron.shadows = false                flat islands without shadows
+--   heffatron.density = 1                    padding inside controls, 0.5 to 2
+--   heffatron.tab_style = "underline"        flat tabs instead of pills in a tray
+--   heffatron.motion_scale = 1               animation length, 0 (none) to 3
+--   heffatron.titlebar.layout = "band"       macOS window buttons: "align", "band" or "inside"
+--   heffatron.sidebar_header.right = { … }   buttons above the sidebar, like statusbar
+--   heffatron.terminal_options = { cursor = "bar", line_height = 1.2 }
+--                                            more look settings: CONFIG.md, Appearance
 --   heffatron.heff = { agent = "claude", model = "name" }  Heff's own agent and model
 --   heffatron.notifications = "bottom-right" corner for notifications (or top-left, ...)
 --   heffatron.system_notifications = false   no OS notifications when chats finish or need you

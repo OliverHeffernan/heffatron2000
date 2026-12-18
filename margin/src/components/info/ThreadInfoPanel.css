@@ -26,19 +26,19 @@
   backdrop-filter: blur(14px) saturate(1.2);
   -webkit-backdrop-filter: blur(14px) saturate(1.2);
   border: 1px solid var(--border);
-  border-radius: 9px;
+  border-radius: calc(9px * var(--corner-scale));
   box-shadow: 0 6px 22px rgb(0 0 0 / 0.14);
   pointer-events: auto;
   transition:
-    width 200ms cubic-bezier(0.2, 0.9, 0.3, 1),
-    height 200ms cubic-bezier(0.2, 0.9, 0.3, 1),
-    border-radius 200ms cubic-bezier(0.2, 0.9, 0.3, 1),
-    box-shadow 200ms ease-out,
-    background-color 120ms ease-out,
-    opacity 180ms ease-in;
-  animation: thread-info-in 160ms ease-out;
+    width calc(200ms * var(--motion-scale)) cubic-bezier(0.2, 0.9, 0.3, 1),
+    height calc(200ms * var(--motion-scale)) cubic-bezier(0.2, 0.9, 0.3, 1),
+    border-radius calc(200ms * var(--motion-scale)) cubic-bezier(0.2, 0.9, 0.3, 1),
+    box-shadow calc(200ms * var(--motion-scale)) ease-out,
+    background-color calc(120ms * var(--motion-scale)) ease-out,
+    opacity calc(180ms * var(--motion-scale)) ease-in;
+  animation: thread-info-in calc(160ms * var(--motion-scale)) ease-out;
 }
-.thread-info-shell.folded { border-radius: 11px; box-shadow: none; }
+.thread-info-shell.folded { border-radius: calc(11px * var(--corner-scale)); box-shadow: none; }
 .thread-info-shell.folded:hover { background: var(--hover); }
 .thread-info-shell.leaving { opacity: 0; pointer-events: none; }
 @keyframes thread-info-in { from { opacity: 0; transform: translateY(-3px); } }
@@ -50,18 +50,18 @@
   position: absolute;
   top: 0;
   right: 0;
-  transition: opacity 180ms ease-out 20ms, visibility 0s;
+  transition: opacity calc(180ms * var(--motion-scale)) ease-out calc(20ms * var(--motion-scale)), visibility calc(0s * var(--motion-scale));
 }
 .thread-info-shell.folded .thread-info,
 .thread-info-shell.open .thread-info-chip {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transition: opacity 110ms ease-out, visibility 0s 110ms;
+  transition: opacity calc(110ms * var(--motion-scale)) ease-out, visibility calc(0s * var(--motion-scale)) calc(110ms * var(--motion-scale));
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .thread-info-shell { transition: opacity 120ms linear; animation: none; }
+  .thread-info-shell { transition: opacity calc(120ms * var(--motion-scale)) linear; animation: none; }
   .thread-info,
   .thread-info-chip,
   .thread-info-shell.folded .thread-info,
@@ -71,13 +71,13 @@
 .thread-info {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: calc(5px * var(--density));
   box-sizing: border-box;
   width: 248px;
   max-width: var(--thread-info-max-width, 248px);
   max-height: var(--thread-info-max-height, 60vh);
   overflow: auto;
-  padding: 8px 10px 8px 10px;
+  padding: calc(8px * var(--density)) calc(10px * var(--density)) calc(8px * var(--density)) calc(10px * var(--density));
   font-size: calc(12px * var(--font-scale));
   scrollbar-width: thin;
 }
@@ -85,26 +85,26 @@
 .thread-info-fold { position: absolute; top: 4px; right: 4px; width: 20px; height: 20px; min-height: 0; padding: 0; color: var(--faint); }
 .thread-info-fold:hover { color: var(--fg); }
 
-.thread-info-row { display: flex; align-items: center; gap: 6px; min-width: 0; padding-right: 18px; color: var(--muted); }
+.thread-info-row { display: flex; align-items: center; gap: calc(6px * var(--density)); min-width: 0; padding-right: calc(18px * var(--density)); color: var(--muted); }
 .thread-info-row > svg { flex: none; color: var(--faint); }
 .thread-info-branch { min-width: 0; overflow: hidden; color: var(--fg); font-family: var(--mono); font-size: calc(11.5px * var(--font-scale)); text-overflow: ellipsis; white-space: nowrap; }
 .thread-info-faint { color: var(--faint); }
-.thread-info-delta { flex-wrap: wrap; gap: 0 8px; padding-left: 19px; font-family: var(--mono); font-size: calc(11px * var(--font-scale)); }
+.thread-info-delta { flex-wrap: wrap; gap: 0 calc(8px * var(--density)); padding-left: calc(19px * var(--density)); font-family: var(--mono); font-size: calc(11px * var(--font-scale)); }
 .thread-info-added { color: var(--green); }
 .thread-info-removed { color: var(--red); }
 .thread-info-pr { color: var(--accent); text-decoration: none; font-variant-numeric: tabular-nums; }
 .thread-info-pr:hover { text-decoration: underline; }
-.thread-info-pr-state { padding: 0 6px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted); font-size: calc(10.5px * var(--font-scale)); line-height: 16px; }
+.thread-info-pr-state { padding: 0 calc(6px * var(--density)); border: 1px solid var(--border); border-radius: calc(999px * var(--corner-scale)); color: var(--muted); font-size: calc(10.5px * var(--font-scale)); line-height: 16px; }
 .thread-info-pr-state.open { color: var(--green); border-color: color-mix(in srgb, var(--green) 45%, transparent); }
 .thread-info-pr-state.merged { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
 .thread-info-pr-state.closed { color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, transparent); }
 
-.thread-info-subs { display: flex; flex-direction: column; gap: 2px; min-height: 0; }
-.thread-info-row + .thread-info-subs { margin-top: 2px; padding-top: 6px; border-top: 1px solid var(--border); }
-.thread-info-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding-right: 18px; color: var(--muted); font-size: calc(11px * var(--font-scale)); }
+.thread-info-subs { display: flex; flex-direction: column; gap: calc(2px * var(--density)); min-height: 0; }
+.thread-info-row + .thread-info-subs { margin-top: 2px; padding-top: calc(6px * var(--density)); border-top: 1px solid var(--border); }
+.thread-info-heading { display: flex; align-items: baseline; justify-content: space-between; gap: calc(8px * var(--density)); padding-right: calc(18px * var(--density)); color: var(--muted); font-size: calc(11px * var(--font-scale)); }
 .thread-info-row + .thread-info-subs .thread-info-heading { padding-right: 0; }
 .thread-info-subs ul { max-height: 216px; margin: 0 -4px; padding: 0; overflow: auto; list-style: none; scrollbar-width: thin; }
-.thread-info-sub { display: flex; align-items: center; justify-content: flex-start; gap: 8px; width: 100%; min-height: 24px; padding: 2px 4px; border: 0; border-radius: 5px; color: var(--fg); background: none; font: inherit; text-align: left; cursor: pointer; }
+.thread-info-sub { display: flex; align-items: center; justify-content: flex-start; gap: calc(8px * var(--density)); width: 100%; min-height: 24px; padding: calc(2px * var(--density)) calc(4px * var(--density)); border: 0; border-radius: calc(5px * var(--corner-scale)); color: var(--fg); background: none; font: inherit; text-align: left; cursor: pointer; }
 .thread-info-sub:hover { background: var(--hover); }
 .thread-info-sub:focus-visible { outline: 1px solid var(--focus); outline-offset: -1px; }
 .thread-info-sub-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -113,12 +113,12 @@
 .thread-info-chip {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: calc(5px * var(--density));
   box-sizing: border-box;
   width: max-content;
   min-height: 0;
   height: 20px;
-  padding: 0 8px;
+  padding: 0 calc(8px * var(--density));
   color: var(--muted);
   background: none;
   border: 0;
@@ -128,6 +128,6 @@
   cursor: pointer;
 }
 .thread-info-shell.folded:hover .thread-info-chip { color: var(--fg); }
-.thread-info-chip:focus-visible { outline: 1px solid var(--focus); outline-offset: -2px; border-radius: 11px; }
+.thread-info-chip:focus-visible { outline: 1px solid var(--focus); outline-offset: -2px; border-radius: calc(11px * var(--corner-scale)); }
 .thread-info-shell .thread-info-chip:hover,
 .thread-info-shell .thread-info-chip:active { background: none; }

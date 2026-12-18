@@ -10,6 +10,7 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { desktop } from "../lib/api";
+import { macTitlebar } from "./app/TitlebarSpacer";
 import type { Keymap } from "../lib/shortcuts";
 import { optionalColors, themeFrom, type Config, type LoadedConfig, type Theme } from "../lib/themes";
 
@@ -55,7 +56,7 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
     root.style.colorScheme = theme.scheme;
     for (const [key, value] of Object.entries(theme.colors))
       root.style.setProperty(`--${key}`, value);
-    // Unset, optional colours fall back to the stylesheet's, such as --canvas from --bg.
+    // Unset, these fall back to the stylesheet's values derived from the other colours.
     for (const key of optionalColors) if (!theme.colors[key]) root.style.removeProperty(`--${key}`);
     for (const [key, value] of Object.entries(theme.terminal))
       root.style.setProperty(`--terminal-${key}`, value);
@@ -65,8 +66,39 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
     if (!config) return;
     const root = document.documentElement.style;
     root.setProperty("--font-scale", String(config.fontScale));
-    if (config.chatFullWidth) root.setProperty("--chat-width", "none");
-    else root.removeProperty("--chat-width");
+    root.setProperty("--corner-scale", String(config.cornerScale ?? 1));
+    root.setProperty("--island-gap", `${config.islandGap ?? 10}px`);
+    root.setProperty("--island-border-width", `${config.islandBorder ?? 1}px`);
+    root.setProperty("--tab-bar-height", `${config.tabBarHeight ?? 40}px`);
+    root.setProperty("--motion-scale", String(config.motionScale ?? 1));
+    root.setProperty("--density", String(config.density ?? 1));
+    root.setProperty("--chat-line-height", String(config.chatLineHeight ?? 1.5));
+    root.setProperty("--chat-paragraph-spacing", `${config.chatParagraphSpacing ?? 12}px`);
+    root.setProperty("--terminal-padding", `${config.terminalOptions?.padding ?? 8}px`);
+    // 100% rather than none, so the stylesheet can take min() of it.
+    root.setProperty("--chat-width", config.chatFullWidth ? "100%" : `${config.chatWidth ?? 820}px`);
+    // Tags are checked by the backend (four letters or digits, maybe after a "-").
+    const features = config.fontFeatures;
+    if (features) {
+      const list = features.map((tag) => (tag.startsWith("-") ? `"${tag.slice(1)}" 0` : `"${tag}"`));
+      root.setProperty("--ui-font-features", list.length ? list.join(", ") : "normal");
+    } else root.removeProperty("--ui-font-features");
+    const titlebar = macTitlebar ? (config.titlebar ?? "align") : "native";
+    Object.assign(document.documentElement.dataset, {
+      shadows: config.shadows === false ? "off" : "on",
+      focusGlow: config.focusGlow === false ? "off" : "on",
+      tabStyle: config.tabStyle ?? "pill",
+      tabIcons: config.tabIcons === false ? "off" : "on",
+      statusBar: config.statusBar === false ? "off" : "on",
+      // The "inside" layout moves the stripe's sidebar button up beside the window buttons.
+      toolStripe: config.toolStripe === false || titlebar === "inside" ? "off" : "on",
+      // Windows and Linux keep their system title bar, so the layouts are macOS only.
+      titlebar,
+      // Only macOS windows are transparent; see set_vibrancy in main.rs.
+      vibrancy: config.vibrancy && macTitlebar ? "on" : "off",
+      // Inter's features only suit Inter, so another interface font gets its own defaults.
+      uiFont: config.fonts?.ui ? "custom" : "bundled",
+    });
     // The backend allows only plain family names, so quoting one is safe.
     for (const [role, variable] of [
       ["ui", "--sans"],

@@ -1,4 +1,4 @@
--- The app's own status bar, workspace tooltip and chat card, made with the same API as
+-- The app's own status bar, title band, sidebar header, workspace tooltip and chat card, made with the same API as
 -- init.lua and run before it. Each is kept in heffatron.ui.defaults, so init.lua can put
 -- them back after replacing them, or build on them. They use the builders
 -- (heffatron.ui.part, .row and .card); plain tables such as { text = "…", fg = "red" }
@@ -17,6 +17,24 @@ function defaults.location()
   local workspace = app.workspace(app.focused().workspace)
   if not workspace then return nil end
   return row(workspace.name, part():icon("chevron-right"):fg("faint"), part(workspace.folder):fg("fg"))
+end
+
+-- The workspace on screen's name, for the middle of the title band.
+function defaults.title()
+  local workspace = app.workspace(app.focused().workspace)
+  if not workspace then return nil end
+  return part(workspace.name):fg("muted")
+end
+
+-- Buttons for the bar above the sidebar: a new workspace in the home folder, and hiding
+-- the sidebar.
+function defaults.new_workspace()
+  return part():icon("folder-plus"):style("button"):tooltip("New workspace")
+    :on_click(function() app.command("workspace.new-home") end)
+end
+function defaults.hide_sidebar()
+  return part():icon("minus"):style("button"):tooltip("Hide workspaces")
+    :on_click(function() app.command("view.hide-sidebar") end)
 end
 
 -- The keys of a chord typed so far.
@@ -124,6 +142,8 @@ end
 
 heffatron.statusbar.left = { defaults.mode, defaults.location }
 heffatron.statusbar.right = { defaults.chord }
+heffatron.titlebar.center = { defaults.title }
+heffatron.sidebar_header.right = { defaults.hide_sidebar, defaults.new_workspace }
 ui.workspace_tooltip = defaults.workspace_tooltip
 ui.workspace_row = defaults.workspace_row
 ui.chat_card = defaults.chat_card

@@ -34,6 +34,7 @@ There is no settings panel. `~/.config/heffatron2000/init.lua` is the whole conf
 - **Vim-style modes** (WORKSPACES > PANES > CHAT or TERMINAL > PROMPT) and key bindings in Vim notation, including tmux-style chords and keys bound to Lua functions.
 - **Your own commands** in the command palette, including ones with several steps, such as "pick a repo, pick a branch, open a workspace with a chat in it".
 - **Your own interface**: Lua draws the status bar, each workspace's sidebar entry and the chat cards.
+- **Your own look**: corner roundness, gaps between islands, tab style, density, motion, the macOS title bar, the terminal cursor and more, with example themes to start from.
 - **Scheduled jobs**, themes as plain Lua files, fonts, the default agent and model, and more.
 
 ```lua

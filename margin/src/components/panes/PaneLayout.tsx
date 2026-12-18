@@ -24,6 +24,7 @@ import {
 } from "../../lib/layout";
 import { confirmClose, tabsOf, type Busy } from "../../lib/closeGuard";
 import { enterWidget } from "../../lib/keymap";
+import { motionMs, reducedMotion } from "../../lib/motion";
 import { navigationMode } from "../../lib/shortcuts";
 import { useConfig } from "../ConfigProvider";
 import type { TabStatus } from "../../lib/tabStatus";
@@ -89,13 +90,13 @@ export function PaneLayout(props: PaneLayoutProps) {
       })
       .map(({ node }) => node.activeTab!);
     openBefore.current = new Map(panes.map(({ node }) => [node.id, node.activeTab]));
-    if (next.length && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (next.length && !reducedMotion()) {
       setRevealed(new Set(next));
     }
   }, [layout]);
   useEffect(() => {
     if (!revealed.size) return;
-    const timeout = window.setTimeout(() => setRevealed(new Set()), 600);
+    const timeout = window.setTimeout(() => setRevealed(new Set()), motionMs(600));
     return () => window.clearTimeout(timeout);
   }, [revealed]);
   const enabled = () =>
@@ -237,7 +238,7 @@ export function PaneLayout(props: PaneLayoutProps) {
   }, [active, mode, setMode]);
   useEffect(() => {
     if (!animating) return;
-    const timeout = window.setTimeout(() => setAnimating(false), 280);
+    const timeout = window.setTimeout(() => setAnimating(false), motionMs(280));
     return () => window.clearTimeout(timeout);
   }, [animating, layout]);
   useEffect(() => {

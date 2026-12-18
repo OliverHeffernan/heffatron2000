@@ -2,7 +2,7 @@
 .task-list-working {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: calc(1px * var(--density));
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
@@ -17,7 +17,7 @@
   flex: 0 1 auto;
   max-height: 50%;
   margin-top: auto;
-  padding-top: 6px;
+  padding-top: calc(6px * var(--density));
   border-top: 1px solid var(--border);
 }
 
@@ -33,7 +33,7 @@
 }
 
 .task-row.has-archive-action .task-card {
-  padding-right: 32px;
+  padding-right: calc(32px * var(--density));
 }
 
 .task-archive-action {
@@ -84,20 +84,20 @@
   top: 6px;
   bottom: 6px;
   width: 2px;
-  border-radius: 1px;
+  border-radius: calc(1px * var(--corner-scale));
   background: var(--accent);
 }
 
 .task-row .task-card {
   position: relative;
-  gap: 2px;
-  border-radius: 4px;
+  gap: calc(2px * var(--density));
+  border-radius: calc(4px * var(--corner-scale));
 }
 
 .task-card-project {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: calc(6px * var(--density));
   width: 100%;
   min-width: 0;
   color: var(--muted);
@@ -150,7 +150,7 @@
   flex-shrink: 0;
   width: 14px;
   height: 14px;
-  border-radius: 3px;
+  border-radius: calc(3px * var(--corner-scale));
   object-fit: cover;
 }
 
@@ -167,24 +167,24 @@
 }
 
 .task-card-renaming {
-  padding: 4px 6px;
+  padding: calc(4px * var(--density)) calc(6px * var(--density));
 }
 
 .task-rename {
   width: 100%;
   min-height: 0;
-  padding: 3px 6px;
+  padding: calc(3px * var(--density)) calc(6px * var(--density));
   font-size: calc(13px * var(--font-scale));
 }
 
 .sidebar-toast {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: calc(8px * var(--density));
   margin: 6px 8px;
-  padding: 7px 10px;
+  padding: calc(7px * var(--density)) calc(10px * var(--density));
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: calc(6px * var(--corner-scale));
   background: var(--panel);
   font-size: calc(11.5px * var(--font-scale));
   color: var(--muted);
@@ -215,7 +215,7 @@
 /* A new workspace's row opens a space in the list, then fades in. */
 .task-row-entering {
   overflow: hidden;
-  animation: task-row-enter 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation: task-row-enter calc(320ms * var(--motion-scale)) cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 @keyframes task-row-enter {
   from { max-height: 0; opacity: 0; transform: translateY(-4px); }
@@ -233,18 +233,18 @@
   z-index: 60;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: calc(5px * var(--density));
   box-sizing: border-box;
   width: 248px;
   max-height: calc(100vh - 12px);
   overflow: auto;
-  padding: 8px 10px;
+  padding: calc(8px * var(--density)) calc(10px * var(--density));
   color: var(--fg);
   background: color-mix(in srgb, var(--panel) 88%, transparent);
   backdrop-filter: blur(14px) saturate(1.2);
   -webkit-backdrop-filter: blur(14px) saturate(1.2);
   border: 1px solid var(--border);
-  border-radius: 9px;
+  border-radius: calc(9px * var(--corner-scale));
   box-shadow: var(--popup-shadow);
   font-size: calc(12px * var(--font-scale));
   scrollbar-width: thin;
@@ -252,7 +252,7 @@
 }
 .workspace-info[data-placed] {
   visibility: visible;
-  animation: workspace-info-in 140ms ease-out;
+  animation: workspace-info-in calc(140ms * var(--motion-scale)) ease-out;
 }
 /* No room beside the sidebar: it lies over the rows instead, so it is opaque. */
 .workspace-info.inside { background: var(--panel); }

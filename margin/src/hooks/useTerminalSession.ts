@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { registerTerminalInput } from "../lib/keymap";
-import { Terminal } from "@xterm/xterm";
+import { Terminal, type FontWeight } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { useConfig } from "../components/ConfigProvider";
@@ -8,6 +8,7 @@ import { api, desktop } from "../lib/api";
 import { openLink } from "../lib/browser";
 import type { FileReference } from "../lib/fileReferences";
 import { errorText } from "../lib/format";
+import type { TerminalOptions } from "../lib/themes";
 import type { TerminalEvent, TerminalRoot } from "../lib/types";
 
 /** Loads the bundled icon fallback, which xterm needs before it measures its cells. */
@@ -17,13 +18,31 @@ async function loadIconFont() {
 }
 
 /** The terminal's font: the stylesheet's terminal stack, with heffatron.fonts.terminal in
- *  front once ConfigProvider applies it, at the size of chat paragraph text (the root's
- *  13px × font scale). */
-function terminalFont() {
+ *  front once ConfigProvider applies it, at heffatron.terminal_options.font_size when set,
+ *  else the size of chat paragraph text (the root's 13px × font scale). */
+function terminalFont(options?: TerminalOptions) {
   const root = getComputedStyle(document.documentElement);
   return {
     fontFamily: root.getPropertyValue("--terminal-mono").trim() || "monospace",
-    fontSize: parseFloat(root.fontSize) || 13,
+    fontSize: options?.fontSize ?? (parseFloat(root.fontSize) || 13),
+  };
+}
+
+const weights = ["100", "200", "300", "400", "500", "600", "700", "800", "900"];
+
+/** The cursor, row height and weights from heffatron.terminal_options. Bold text stays
+ *  heavier than the normal weight: bold over normal, else three steps up to at most 900. */
+function terminalLook(options?: TerminalOptions) {
+  const weight = options?.fontWeight ?? "normal";
+  const step = weight === "bold" ? 6 : weights.indexOf(weight);
+  // Anything but "bold" and "100" to "900" is the normal weight.
+  const normal = step < 0;
+  return {
+    cursorStyle: options?.cursor ?? "block",
+    cursorBlink: options?.cursorBlink ?? true,
+    lineHeight: options?.lineHeight ?? 1,
+    fontWeight: (normal ? "normal" : weight) as FontWeight,
+    fontWeightBold: (normal ? "bold" : weights[Math.min(step + 3, 8)]) as FontWeight,
   };
 }
 
@@ -81,15 +100,25 @@ export function useTerminalSession(
   // ConfigProvider has updated the root's font variables before this runs.
   const fontScale = config?.fontScale;
   const terminalFontName = config?.fonts?.terminal;
+  const options = useRef(config?.terminalOptions);
+  options.current = config?.terminalOptions;
+  const { cursor, cursorBlink, lineHeight, padding, fontWeight, fontSize } =
+    config?.terminalOptions ?? {};
   useEffect(() => {
     const terminal = terminalRef.current;
     if (!terminal) return;
-    const { fontFamily, fontSize } = terminalFont();
-    if (terminal.options.fontFamily === fontFamily && terminal.options.fontSize === fontSize) return;
-    terminal.options.fontFamily = fontFamily;
-    terminal.options.fontSize = fontSize;
+    const look = { ...terminalLook(options.current), ...terminalFont(options.current) };
+    const changed = (Object.keys(look) as (keyof typeof look)[]).filter(
+      (key) => terminal.options[key] !== look[key],
+    );
+    if (!changed.length) return;
+    Object.assign(terminal.options, look);
+    if (changed.some((key) => key !== "cursorStyle" && key !== "cursorBlink")) refit.current();
+  }, [fontScale, terminalFontName, cursor, cursorBlink, lineHeight, fontWeight, fontSize]);
+  // The padding is CSS on xterm's element, which leaves the host's size as it was.
+  useEffect(() => {
     refit.current();
-  }, [fontScale, terminalFontName]);
+  }, [padding]);
   const path = file?.path;
   const line = file?.line;
   const opening = path ? "Opening Neovim…" : "Opening local shell…";
@@ -108,9 +137,8 @@ export function useTerminalSession(
     let exited = false;
     const early: TerminalEvent[] = [];
     const terminal = new Terminal({
-      cursorBlink: true,
-      ...terminalFont(),
-      lineHeight: 1,
+      ...terminalLook(options.current),
+      ...terminalFont(options.current),
       // Drawn box, block and powerline glyphs fill their cells, so rows meet without gaps.
       customGlyphs: true,
       theme: palette.current,

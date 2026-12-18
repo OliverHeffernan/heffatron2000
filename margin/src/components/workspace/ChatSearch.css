@@ -1,10 +1,10 @@
 .chat-search {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: calc(4px * var(--density));
   max-width: var(--chat-width);
   margin: 0 auto;
-  padding: 4px 12px;
+  padding: calc(4px * var(--density)) calc(12px * var(--density));
   font-family: var(--mono);
   font-size: calc(12px * var(--font-scale));
   color: var(--fg);

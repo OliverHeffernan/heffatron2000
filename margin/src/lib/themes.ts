@@ -42,15 +42,26 @@ export const terminalLabels = {
   brightCyan: "Bright cyan",
   brightWhite: "Bright white",
 };
-/** Colours a theme may leave unset: canvas, derived from bg, and the link hints browser
- *  tabs draw over pages. */
-export const optionalColors = ["canvas", "hint", "hint_fg", "hint_border"] as const;
+/** Colours a theme may set; unset, the stylesheet derives them. See OPTIONAL_COLORS in config.rs. */
+export const optionalColors = [
+  "canvas",
+  "selection",
+  "row-hover",
+  "control-border",
+  "island-border",
+  "island-header",
+  // The link hints browser tabs draw over pages.
+  "hint",
+  "hint_fg",
+  "hint_border",
+] as const;
+export type OptionalColor = (typeof optionalColors)[number];
 export interface Theme {
   id: string;
   name: string;
   scheme: "dark" | "light";
-  /** Optional colours: unset, the stylesheet's apply. */
-  colors: Record<keyof typeof colorLabels, string> & Partial<Record<(typeof optionalColors)[number], string>>;
+  /** Optional colours: unset, the stylesheet derives them from the others. */
+  colors: Record<keyof typeof colorLabels, string> & Partial<Record<OptionalColor, string>>;
   terminal: Record<keyof typeof terminalLabels, string>;
 }
 const dark: Theme = {
@@ -163,10 +174,54 @@ export interface Config {
   diff?: "inline" | "side-by-side";
   /** The chat column fills its pane instead of stopping at 820px. */
   chatFullWidth?: boolean;
+  /** Multiplies every rounded corner; 0 squares them. */
+  cornerScale?: number;
+  /** Pixels between islands, and between an island and the window's edge. */
+  islandGap?: number;
+  /** Islands and raised controls cast shadows. */
+  shadows?: boolean;
+  /** The chat column's widest in pixels; narrower panes shrink it. */
+  chatWidth?: number;
+  chatLineHeight?: number;
+  /** Pixels between paragraphs, lists and code blocks in chat. */
+  chatParagraphSpacing?: number;
+  tabBarHeight?: number;
+  tabStyle?: "pill" | "underline";
+  tabIcons?: boolean;
+  /** Island border width in pixels; 0 hides it. */
+  islandBorder?: number;
+  focusGlow?: boolean;
+  /** Multiplies every animation's duration; 0 turns animation off. */
+  motionScale?: number;
+  /** Multiplies padding and spacing inside controls, cards and messages. */
+  density?: number;
+  statusBar?: boolean;
+  toolStripe?: boolean;
+  /** macOS: the canvas shows the desktop, blurred. */
+  vibrancy?: boolean;
+  /** OpenType feature tags for interface text, "-tag" turning one off; null uses the font's defaults. */
+  fontFeatures?: string[] | null;
+  terminalOptions?: TerminalOptions;
+  /** macOS: where the window buttons sit. */
+  titlebar?: "align" | "band" | "inside";
+  /** With the "inside" layout, the sidebar button left of the first tab. */
+  titlebarSidebarButton?: boolean;
   /** Tell the OS when a chat finishes, fails or needs the user while it is off screen. */
   systemNotifications?: boolean;
   /** Jobs from heffatron.schedule.add, by name, with how each is scheduled. */
   jobs?: { name: string; summary: string }[];
+}
+export interface TerminalOptions {
+  cursor: "block" | "bar" | "underline";
+  cursorBlink: boolean;
+  /** Row height as a multiple of the font's. */
+  lineHeight: number;
+  /** Pixels between the text and the terminal's edge. */
+  padding: number;
+  /** "normal", "bold" or "100" to "900". */
+  fontWeight: string;
+  /** Pixels; null follows the chat's text size. */
+  fontSize: number | null;
 }
 export type NotificationCorner = "bottom-right" | "bottom-left" | "top-right" | "top-left";
 export interface LoadedConfig {

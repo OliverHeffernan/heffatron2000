@@ -5,16 +5,16 @@
   display: grid;
   place-items: center;
   background: color-mix(in srgb, var(--bg) 45%, transparent);
-  animation: close-confirm-fade 160ms ease-out both;
+  animation: close-confirm-fade calc(160ms * var(--motion-scale)) ease-out both;
 }
 .close-confirm {
   width: min(420px, calc(100vw - 48px));
-  padding: 18px 20px 16px;
-  border-radius: 14px;
+  padding: calc(18px * var(--density)) calc(20px * var(--density)) calc(16px * var(--density));
+  border-radius: calc(14px * var(--corner-scale));
   background: var(--panel);
   border: 1px solid color-mix(in srgb, var(--fg) 12%, transparent);
   box-shadow: var(--popup-shadow);
-  animation: close-confirm-pop 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: close-confirm-pop calc(260ms * var(--motion-scale)) cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 .close-confirm h2 {
   margin: 0 0 8px;
@@ -34,7 +34,7 @@
 .close-confirm-actions {
   display: flex;
   justify-content: flex-end;
-  gap: 8px;
+  gap: calc(8px * var(--density));
 }
 .close-confirm-actions .danger {
   background: var(--red);
@@ -49,5 +49,5 @@
   from { opacity: 0; transform: scale(0.95); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .close-confirm { animation: close-confirm-fade 140ms ease-out both; }
+  .close-confirm { animation: close-confirm-fade calc(140ms * var(--motion-scale)) ease-out both; }
 }

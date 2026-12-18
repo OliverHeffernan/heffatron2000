@@ -116,8 +116,30 @@ fn reload(app: &AppHandle, dir: &std::path::Path) -> config::Loaded {
         *jobs = config::reschedule(&jobs, &config.jobs, chrono::Local::now().naive_local());
         drop(jobs);
         app.state::<Arc<Service>>().apply_config(config);
+        set_vibrancy(app, config.vibrancy);
     }
     loaded
+}
+
+/// heffatron.vibrancy: macOS blurs the desktop behind the window, which the stylesheet
+/// lets show through a translucent canvas. The window is transparent on macOS only:
+/// tauri.macos.conf.json repeats the window from tauri.conf.json with `transparent`, so
+/// keep the two in step. Other systems ignore the setting.
+fn set_vibrancy(app: &AppHandle, on: bool) {
+    #[cfg(target_os = "macos")]
+    if let Some(window) = app.get_webview_window("main") {
+        use tauri::window::{Effect, EffectState, EffectsBuilder};
+        let effects = on.then(|| {
+            EffectsBuilder::new()
+                .effect(Effect::UnderWindowBackground)
+                .state(EffectState::FollowsWindowActiveState)
+                .build()
+        });
+        // Best effort: without the effect the canvas stays as the theme draws it.
+        let _ = window.set_effects(effects);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, on);
 }
 
 // Commands marked async run off the window's thread: the others run on it, so one

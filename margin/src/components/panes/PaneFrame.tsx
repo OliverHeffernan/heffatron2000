@@ -2,6 +2,8 @@ import { useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import type { TabStatus } from "../../lib/tabStatus";
 import type { PaneDragHandlers } from "../../hooks/usePaneDrag";
 import type { PaneRegion, WidgetTab } from "../../lib/layout";
+import { reducedMotion } from "../../lib/motion";
+import { SidebarButton } from "../app/SidebarButton";
 import { TitlebarSpacer } from "../app/TitlebarSpacer";
 import { PaneTab } from "./PaneTab";
 import { tabIcon } from "./tabIcons";
@@ -49,7 +51,7 @@ function useLeavingTabs(
   useLayoutEffect(() => {
     const ids = new Set(tabs.map((item) => item.id));
     const gone = shown.current.filter((tab) => !ids.has(tab.item.id));
-    if (gone.length && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (gone.length && !reducedMotion()) {
       setLeaving((current) => [...current.filter((tab) => !ids.has(tab.item.id)), ...gone]);
     }
     shown.current = tabs.map((item, index) => ({
@@ -134,6 +136,8 @@ export function PaneFrame(props: PaneFrameProps) {
         onDrop={(event) => drag.drop(event, pane.id)}
       >
         <TitlebarSpacer />
+        {/* The top-left pane's first tab is where the "inside" layout keeps it. */}
+        {region.x < 0.01 && region.y < 0.01 && <SidebarButton />}
         <div
           className={`pane-tabs${pane.tabs.length + leaving.length > 1 ? " pane-tabs-tray" : ""}`}
           role="tablist"
