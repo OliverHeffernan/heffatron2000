@@ -285,7 +285,9 @@ async fn a_portal_reaches_a_members_loopback_port_only_with_full_scope() {
     });
     let address = format!("{}@{}", pi.daemon.group.key(), pi.address);
     let transport = |dir: &Path| -> Arc<dyn ht2_client::transport::Transport> {
-        Arc::new(Tailnet::new(Arc::new(Identity::load_or_create(dir).unwrap())))
+        Arc::new(Tailnet::new(Arc::new(
+            Identity::load_or_create(dir).unwrap(),
+        )))
     };
 
     // The laptop's key serves the port here, and bytes go both ways through it.
