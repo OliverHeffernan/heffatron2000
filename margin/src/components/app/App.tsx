@@ -48,6 +48,7 @@ import { toast } from "./Toasts";
 import { CloseConfirm } from "./CloseConfirm";
 import { ConfigError } from "./ConfigError";
 import { ErrorBanner } from "./ErrorBanner";
+import { RemoteBar } from "./RemoteBar";
 import { StatusBar } from "./StatusBar";
 import { macTitlebar, TitlebarSpacer } from "./TitlebarSpacer";
 
@@ -612,6 +613,7 @@ export function App() {
           </SelectThread.Provider>
         </AllTasks.Provider>
       </div>
+      <RemoteBar />
       <StatusBar mode={navMode} workspace={workspace} />
       <CommandPalette open={paletteOpen} root={paletteRoot.current} onClose={() => setPaletteOpen(false)} />
       {loaded && <Heff />}

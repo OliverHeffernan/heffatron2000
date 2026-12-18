@@ -63,6 +63,13 @@ Usage:
   ht2 daemon enable       Start the daemon at login, and at boot on Linux (disable undoes it)
   ht2 update [--check]    Update this ht2 and its daemon, on machines without the app
 
+  ht2 pair                Print a code (and QR code) that pairs another device with this one's
+                          group (--scope read|chat|full, default full)
+  ht2 pair CODE           Join the group of the device that printed CODE
+  ht2 devices             The group's devices: which answer, their versions and config commits
+  ht2 unpair DEVICE       Remove a device from the group, on every member
+  ht2 home DEVICE         Make a device's daemon the group's home
+
 Inside a heffatron2000 terminal, the chat replaces that terminal's tab. Anywhere else,
 it opens in the workspace for this folder, which is created if there is none.
 
@@ -640,7 +647,8 @@ fn run(args: Vec<String>) -> Result<i32, String> {
             command @ ("new" | "ls" | "list" | "status" | "resume" | "browse" | "b" | "open"
             | "browser" | "cd" | "diff" | "wait" | "archive" | "unarchive" | "config"
             | "doctor" | "install" | "help" | "version" | "workspace" | "workspaces"
-            | "tab" | "pane" | "actions" | "layout" | "daemon" | "update"),
+            | "tab" | "pane" | "actions" | "layout" | "daemon" | "update" | "pair"
+            | "unpair" | "devices" | "home"),
         ) => (command, &args[1..]),
         Some("-h" | "--help") => ("help", &args[1..]),
         Some("-V" | "--version") => ("version", &args[1..]),
@@ -788,6 +796,7 @@ fn run(args: Vec<String>) -> Result<i32, String> {
         }
         "doctor" => doctor(),
         "daemon" => daemon(rest),
+        "pair" | "unpair" | "devices" | "home" => devices(command, rest),
         "update" => {
             let args = Args::parse(rest, &[("check", None, false), ("force", None, false)])?;
             args.single()?;
@@ -870,6 +879,10 @@ fn daemon(rest: &[String]) -> Result<i32, String> {
             "heffatron2000 daemon on {} is listening at {address}. Stop it with Ctrl+C.",
             daemon.device().name
         );
+        match daemon.listen_on_tailnet().await {
+            Ok(remote) => eprintln!("Other devices in its group reach it at {remote}."),
+            Err(error) => eprintln!("{error}"),
+        }
         tokio::select! {
             _ = stopped() => {}
             _ = daemon.stopped() => {}
@@ -877,6 +890,173 @@ fn daemon(rest: &[String]) -> Result<i32, String> {
         daemon.shutdown().await;
         Ok(0)
     })
+}
+
+/// Calls this computer's daemon, starting it if none runs.
+fn daemon_call<T: serde::de::DeserializeOwned>(
+    call: ht2_client::protocol::Call,
+) -> Result<T, String> {
+    use ht2_client::protocol::{Device, DeviceKind};
+    let data_dir = data_dir()?;
+    let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
+    runtime.block_on(async {
+        let device = Device {
+            id: "ht2".into(),
+            name: "ht2".into(),
+            kind: DeviceKind::Cli,
+        };
+        let client = crate::daemon::connect(&data_dir, device, vec![], None).await?;
+        client.call_as(call).await
+    })
+}
+
+/// A device in the group by name, or by a prefix of its key.
+fn find_device(name: &str) -> Result<ht2_client::protocol::Member, String> {
+    use ht2_client::protocol::{Call, Group};
+    let group: Group = daemon_call(Call::Group)?;
+    let live = group.members.into_iter().filter(|member| !member.revoked);
+    let matches: Vec<_> = live
+        .filter(|member| member.name.eq_ignore_ascii_case(name) || member.key.starts_with(name))
+        .collect();
+    match matches.len() {
+        1 => Ok(matches.into_iter().next().unwrap()),
+        0 => Err(format!(
+            "No device in the group is called {name}. See ht2 devices."
+        )),
+        _ => Err(format!(
+            "More than one device is called {name}; use its key from ht2 devices --json."
+        )),
+    }
+}
+
+/// `ht2 pair`, `ht2 unpair`, `ht2 devices` and `ht2 home`.
+fn devices(command: &str, rest: &[String]) -> Result<i32, String> {
+    use ht2_client::protocol::{Call, DeviceStatus, Member, PairingCode, Scope};
+    match command {
+        "pair" => {
+            let args = Args::parse(rest, &[("scope", None, true)])?;
+            if let Some(code) = args.single()? {
+                let joined: Member = daemon_call(Call::Join { code: code.into() })?;
+                println!(
+                    "Joined the group of {}. See every device with ht2 devices.",
+                    joined.name
+                );
+                return Ok(0);
+            }
+            let scope = match args.value("scope").as_deref() {
+                None | Some("full") => Scope::Full,
+                Some("chat") => Scope::Chat,
+                Some("read") => Scope::Read,
+                Some(other) => {
+                    return Err(format!("Unknown scope {other}: use read, chat or full."))
+                }
+            };
+            let made: PairingCode = daemon_call(Call::PairingCode { scope })?;
+            if let Ok(qr) = qrcode::QrCode::new(made.code.as_bytes()) {
+                let drawn = qr
+                    .render::<qrcode::render::unicode::Dense1x2>()
+                    .dark_color(qrcode::render::unicode::Dense1x2::Light)
+                    .light_color(qrcode::render::unicode::Dense1x2::Dark)
+                    .quiet_zone(true)
+                    .build();
+                println!("{drawn}");
+            }
+            println!("On the other device, run:\n\n  ht2 pair {}\n", made.code);
+            println!(
+                "The code works once, for {} minutes, and gives that device {} access to every device in this group.",
+                made.expires_in_secs / 60,
+                format!("{scope:?}").to_lowercase()
+            );
+            Ok(0)
+        }
+        "unpair" => {
+            let name = Args::parse(rest, &[])?
+                .single()?
+                .ok_or("Name the device to remove: ht2 unpair DEVICE")?
+                .to_string();
+            let device = find_device(&name)?;
+            let removed: Member = daemon_call(Call::Unpair { key: device.key })?;
+            println!(
+                "Removed {} from the group. Every member will refuse it.",
+                removed.name
+            );
+            Ok(0)
+        }
+        "home" => {
+            let name = Args::parse(rest, &[])?
+                .single()?
+                .ok_or("Name the device: ht2 home DEVICE")?
+                .to_string();
+            let device = find_device(&name)?;
+            daemon_call::<Value>(Call::SetHome { key: device.key })?;
+            println!("{} is now the group's home.", device.name);
+            Ok(0)
+        }
+        _ => {
+            let args = Args::parse(rest, &[("json", None, false)])?;
+            args.single()?;
+            let statuses: Vec<DeviceStatus> = daemon_call(Call::Devices)?;
+            if args.has("json") {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&statuses).map_err(|e| e.to_string())?
+                );
+                return Ok(0);
+            }
+            for status in &statuses {
+                let member = &status.member;
+                let mut notes = Vec::new();
+                if status.this {
+                    notes.push("this device".to_string());
+                }
+                if status.home {
+                    notes.push("home".to_string());
+                }
+                let kind = format!("{:?}", member.kind).to_lowercase();
+                let scope = format!("{:?}", member.scope).to_lowercase();
+                println!(
+                    "{}{} ({kind}, {scope} access){}",
+                    member.name,
+                    if notes.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" [{}]", notes.join(", "))
+                    },
+                    member
+                        .address
+                        .as_deref()
+                        .map(|address| format!(" at {address}"))
+                        .unwrap_or_default(),
+                );
+                match (&status.welcome, &status.error) {
+                    (Some(welcome), _) => {
+                        let can: Vec<String> = welcome
+                            .capabilities
+                            .iter()
+                            .map(|capability| format!("{capability:?}").to_lowercase())
+                            .collect();
+                        println!(
+                            "  online, version {}, config at {}, can run {}",
+                            welcome.version.as_deref().unwrap_or("unknown"),
+                            welcome
+                                .config_commit
+                                .as_deref()
+                                .map_or("no commit", |commit| &commit[..commit.len().min(8)]),
+                            can.join(", ")
+                        );
+                    }
+                    (None, Some(error)) => println!("  unavailable: {error}"),
+                    (None, None) => {
+                        println!("  a client; it connects to daemons, so it is not checked")
+                    }
+                }
+            }
+            if statuses.len() <= 1 {
+                println!("\nNo other devices yet. Pair one with ht2 pair.");
+            }
+            Ok(0)
+        }
+    }
 }
 
 /// Reports the daemon on this computer: its name, version and what it can do.

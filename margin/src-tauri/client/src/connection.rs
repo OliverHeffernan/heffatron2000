@@ -157,6 +157,11 @@ impl Client {
         let _ = closed.wait_for(|closed| *closed).await;
     }
 
+    /// Hangs up; the daemon then closes its side, and [`Client::closed`] returns.
+    pub async fn close(&self) {
+        let _ = self.writer.lock().await.shutdown().await;
+    }
+
     /// False once the daemon closed the connection.
     pub fn is_open(&self) -> bool {
         self.waiting.lock().unwrap().is_some()

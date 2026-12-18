@@ -27,9 +27,10 @@ import {
   X,
   Eraser,
   Sparkles,
+  Monitor,
 } from "lucide-react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { api, desktop } from "../../lib/api";
+import { api, desktop, devicesApi } from "../../lib/api";
 import type { AppAction } from "../../lib/appActions";
 import { interruptible } from "../../lib/format";
 import { loadHarnesses } from "../../lib/harnesses";
@@ -703,6 +704,53 @@ export function builtinCommands(context: PaletteContext): PaletteItem[] {
           icon: icon(Command),
           run: () => copy(`heffatron.app.command("${item.id}")`, "the call"),
         })),
+      }),
+    },
+  ]);
+  add("Devices", [
+    {
+      id: "device.show",
+      title: "Show device…",
+      description: "Another computer's threads, workspaces and terminals in this window",
+      icon: icon(Monitor),
+      keywords: "remote computer daemon pi tailscale group pair",
+      open: () => ({
+        kind: "list",
+        title: "Show device",
+        empty: "No other devices. Pair one with ht2 pair in a terminal.",
+        items: async () => {
+          const [devices, shown] = await Promise.all([devicesApi.list(), devicesApi.shown()]);
+          const daemons = devices.filter((device) => device.member.kind === "daemon");
+          return [
+            ...(shown
+              ? [
+                  {
+                    id: "device:local",
+                    title: "This computer",
+                    description: "Back to this computer's daemon",
+                    icon: icon(Monitor),
+                    run: () => devicesApi.show(null).catch((failure) => toast(errorText(failure), "error")),
+                  },
+                ]
+              : []),
+            ...daemons.map((device) => ({
+              id: `device:${device.member.key}`,
+              title: device.member.name,
+              description: [
+                device.this ? (shown ? "shown now" : "this computer") : device.member.address,
+                device.home ? "home" : "",
+                device.error ? `unavailable: ${device.error}` : device.welcome?.version ? `version ${device.welcome.version}` : "",
+              ]
+                .filter(Boolean)
+                .join(" · "),
+              icon: icon(Monitor),
+              run: () =>
+                device.this
+                  ? undefined
+                  : devicesApi.show(device.member.key).catch((failure) => toast(errorText(failure), "error")),
+            })),
+          ];
+        },
       }),
     },
   ]);

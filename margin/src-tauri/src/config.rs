@@ -89,6 +89,12 @@ pub fn git(query: &GitQuery) -> Result<Value, String> {
 
 /// This computer's name, as other devices will show it.
 pub fn computer_name() -> String {
+    if let Some(name) = std::env::var("HT2_DEVICE_NAME")
+        .ok()
+        .filter(|name| !name.trim().is_empty())
+    {
+        return name.trim().into();
+    }
     #[cfg(unix)]
     {
         let mut buffer = [0u8; 256];

@@ -7,6 +7,8 @@ pub mod connection;
 pub mod layout;
 pub mod model;
 pub mod protocol;
+#[cfg(feature = "tls")]
+pub mod tailnet;
 pub mod transport;
 
 pub use connection::Client;

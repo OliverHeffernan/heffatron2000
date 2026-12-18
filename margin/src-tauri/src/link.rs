@@ -3,6 +3,7 @@
 //! hands the daemon's events to the window as the `margin://` events it always had.
 use crate::browser;
 use ht2_client::layout::Workspaces;
+use ht2_client::tailnet::{Identity, Tailnet};
 use ht2_client::{
     connection::RequestHandler,
     model::AppState,
@@ -11,7 +12,11 @@ use ht2_client::{
 };
 use margin_core::cli::ipc::BrowserRequest;
 use serde::de::DeserializeOwned;
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{broadcast::error::RecvError, Mutex};
 
@@ -20,6 +25,18 @@ pub struct Link {
     data_dir: PathBuf,
     device: Device,
     client: Mutex<Option<Arc<Client>>>,
+    /// Another computer's daemon the window shows instead of this computer's.
+    remote: std::sync::Mutex<Option<Remote>>,
+    /// This computer's key, which its daemon paired with the group, for reaching others.
+    identity: OnceLock<Arc<Identity>>,
+}
+
+/// A daemon in the group, on another computer.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct Remote {
+    pub key: String,
+    pub name: String,
+    pub address: String,
 }
 
 impl Link {
@@ -34,7 +51,43 @@ impl Link {
             data_dir,
             device,
             client: Mutex::new(None),
+            remote: std::sync::Mutex::new(None),
+            identity: OnceLock::new(),
         }))
+    }
+
+    /// This computer's key, kept in the data folder its daemon uses.
+    pub fn identity(&self) -> Result<Arc<Identity>, String> {
+        if let Some(identity) = self.identity.get() {
+            return Ok(identity.clone());
+        }
+        let loaded = Identity::load_or_create(&self.data_dir).map_err(|e| e.to_string())?;
+        Ok(self.identity.get_or_init(|| Arc::new(loaded)).clone())
+    }
+
+    /// The other computer's daemon the window shows, if it does not show this computer's.
+    pub fn remote(&self) -> Option<Remote> {
+        self.remote.lock().unwrap().clone()
+    }
+
+    /// Fails when the window shows another computer, whose files this one cannot open.
+    pub fn local_only(&self, what: &str) -> Result<(), String> {
+        match self.remote() {
+            None => Ok(()),
+            Some(remote) => Err(format!(
+                "{what} works only for this computer; the window shows {}.",
+                remote.name
+            )),
+        }
+    }
+
+    /// Shows another computer's daemon, or with None this computer's again: hangs up on
+    /// the current daemon, and the next call connects to the other.
+    pub async fn show(self: &Arc<Self>, remote: Option<Remote>) {
+        *self.remote.lock().unwrap() = remote;
+        if let Some(client) = self.client.lock().await.take() {
+            client.close().await;
+        }
     }
 
     /// The open connection, connecting first, and starting the daemon, when there is none.
@@ -59,19 +112,31 @@ impl Link {
                 }
             })
         });
-        let client = Arc::new(
-            margin_core::daemon::connect(
-                &self.data_dir,
+        let client = Arc::new(match self.remote() {
+            // Another computer's pages, files and dialogs are not this window's to show.
+            Some(remote) => Client::connect(
+                &Tailnet::new(self.identity()?),
+                &format!("{}@{}", remote.key, remote.address),
                 self.device.clone(),
-                vec![
-                    Capability::Browser,
-                    Capability::RevealFiles,
-                    Capability::SystemPicker,
-                ],
-                Some(handler),
+                vec![],
+                None,
             )
-            .await?,
-        );
+            .await
+            .map_err(|error| format!("Could not reach {}: {error}", remote.name))?,
+            None => {
+                margin_core::daemon::connect(
+                    &self.data_dir,
+                    self.device.clone(),
+                    vec![
+                        Capability::Browser,
+                        Capability::RevealFiles,
+                        Capability::SystemPicker,
+                    ],
+                    Some(handler),
+                )
+                .await?
+            }
+        });
         let reconnected = current.is_some();
         *current = Some(client.clone());
         drop(current);

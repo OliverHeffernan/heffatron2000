@@ -296,7 +296,8 @@ fn set_config_value(
 }
 /// Shows a folder in Finder, Explorer or the file manager.
 #[tauri::command]
-fn reveal_folder(path: String) -> Result<(), String> {
+fn reveal_folder(link: State<'_, Arc<Link>>, path: String) -> Result<(), String> {
+    link.local_only("Revealing a folder")?;
     let path = std::path::PathBuf::from(path);
     if !path.is_dir() {
         return Err(format!("{} is not a folder.", path.display()));
@@ -335,11 +336,13 @@ async fn rename_task(
 }
 #[tauri::command]
 async fn reveal_worktree(link: State<'_, Arc<Link>>, task_id: String) -> Result<(), String> {
+    link.local_only("Revealing a worktree")?;
     let path: String = link.call(Call::TaskWorktree { task_id }).await?;
     sidebar::reveal(std::path::Path::new(&path))
 }
 #[tauri::command]
 async fn open_worktree_terminal(link: State<'_, Arc<Link>>, task_id: String) -> Result<(), String> {
+    link.local_only("Opening the system terminal")?;
     let path: String = link.call(Call::TaskWorktree { task_id }).await?;
     sidebar::open_terminal(std::path::Path::new(&path))
 }
@@ -432,12 +435,59 @@ async fn list_models(
     link.call(Call::ListModels { harness }).await
 }
 #[tauri::command]
-async fn pick_project() -> Option<String> {
-    rfd::AsyncFileDialog::new()
+async fn pick_project(link: State<'_, Arc<Link>>) -> Result<Option<String>, String> {
+    link.local_only("The folder picker")?;
+    Ok(rfd::AsyncFileDialog::new()
         .set_title("Choose a folder")
         .pick_folder()
         .await
-        .map(|p| p.path().to_string_lossy().into())
+        .map(|p| p.path().to_string_lossy().into()))
+}
+/// The group's devices, as the daemon the window shows sees them.
+#[tauri::command]
+async fn devices(link: State<'_, Arc<Link>>) -> Result<Value, String> {
+    link.call(Call::Devices).await
+}
+/// The other computer the window shows, or null for this one.
+#[tauri::command]
+fn shown_device(link: State<'_, Arc<Link>>) -> Option<link::Remote> {
+    link.remote()
+}
+/// Shows the daemon with `key`, on another computer in the group, or with null this
+/// computer's. Keeps showing the current one when the other does not answer.
+#[tauri::command]
+async fn show_device(link: State<'_, Arc<Link>>, key: Option<String>) -> Result<(), String> {
+    use ht2_client::protocol::Group;
+    let link = link.inner().clone();
+    let target = match key {
+        None => None,
+        Some(key) => {
+            let group: Group = link.call(Call::Group).await?;
+            let member = group
+                .members
+                .into_iter()
+                .find(|member| member.key == key && !member.revoked)
+                .ok_or("That device is not in the group.")?;
+            if member.key == link.identity()?.fingerprint {
+                None
+            } else {
+                Some(link::Remote {
+                    address: member.address.ok_or(
+                        "That device is a client, not a daemon, so it has nothing to show.",
+                    )?,
+                    key: member.key,
+                    name: member.name,
+                })
+            }
+        }
+    };
+    let previous = link.remote();
+    link.show(target).await;
+    if let Err(error) = link.client().await {
+        link.show(previous).await;
+        return Err(error);
+    }
+    Ok(())
 }
 #[tauri::command]
 async fn create_task(
@@ -927,6 +977,9 @@ fn main() {
             take_cli_requests,
             workspaces,
             set_workspaces,
+            devices,
+            shown_device,
+            show_device,
             preferences,
             set_preference,
             focus_pane,

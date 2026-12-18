@@ -81,7 +81,7 @@ irm https://raw.githubusercontent.com/OliverHeffernan/heffatron2000/main/scripts
 
 This runs the latest installer silently for your user only (no administrator rights), then puts `ht2` in `%LOCALAPPDATA%\heffatron2000\bin` and adds that folder to your user PATH. The installer is not code-signed, so SmartScreen may warn if you run a downloaded setup `.exe` yourself.
 
-Linux without the app, such as a Raspberry Pi on 64-bit Raspberry Pi OS (x64 or arm64), runs the same `install.sh`. It installs `ht2` into `~/.local/bin` and starts the daemon at boot as a systemd user service, so threads, terminals and scheduled jobs run there with no screen; set `HT2_NO_SERVICE=1` to skip the service. Features that need a screen, such as browser tabs, are not available on that machine.
+Linux without the app, such as a Raspberry Pi on 64-bit Raspberry Pi OS (x64 or arm64), runs the same `install.sh`. It installs `ht2` into `~/.local/bin` and starts the daemon at boot as a systemd user service, so threads, terminals and scheduled jobs run there with no screen; set `HT2_NO_SERVICE=1` to skip the service. Features that need a screen, such as browser tabs, are not available on that machine. To reach it from your other computers, install Tailscale on each, then pair them with `ht2 pair` (see [Devices](docs/FEATURES.md#devices)).
 
 Both scripts download from the repository's GitHub releases without signing in, so they only work once the repository and its releases are public and the first release exists (see [Releases and updates](docs/DEVELOPMENT.md#releases-and-updates)). You can read [install.sh](scripts/install.sh) and [install.ps1](scripts/install.ps1) before running them.
 

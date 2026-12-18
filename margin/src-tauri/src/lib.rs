@@ -10,6 +10,7 @@ pub mod daemon;
 pub mod desk;
 pub mod files;
 pub mod git;
+pub mod group;
 pub mod harness;
 pub mod paths;
 pub mod prompts;

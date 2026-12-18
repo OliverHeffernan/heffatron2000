@@ -323,6 +323,8 @@ Every computer running heffatron2000 evaluates the same config, twice: its daemo
 - **`devices/<name>.lua`** runs after init.lua only on the computer called `<name>`, as `heffatron.device.name` gives it. It belongs in the folder's Git repository, so you can change one computer's settings from another, such as executable paths or a smaller font on the laptop.
 - **`local.lua`** runs last and is listed in the folder's `.gitignore`, for experiments and anything that must not leave this computer.
 
+A computer's name is its host name, without `.local` on macOS; set `HT2_DEVICE_NAME` in the daemon's environment to choose another. The same name shows in `ht2 devices`.
+
 For a one-off difference, test `heffatron.device` in init.lua, such as `if heffatron.device.capabilities.browser then … end`.
 
 ## Scheduled jobs

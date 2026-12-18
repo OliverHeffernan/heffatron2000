@@ -79,6 +79,12 @@ pub struct Welcome {
     pub protocol: u32,
     pub daemon: Device,
     pub capabilities: Vec<Capability>,
+    /// The daemon's release, such as "0.1.42".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// The commit its config folder is on, so a device that has not pulled shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_commit: Option<String>,
 }
 
 /// The daemon's first line when it refuses the client, such as for a protocol too old.
@@ -409,6 +415,116 @@ pub enum Call {
 
     /// Stops the agent CLIs and shells, then the daemon itself.
     Shutdown,
+
+    /// A one-time code another device joins the group with, granting it `scope`. Answers
+    /// a [`PairingCode`].
+    PairingCode {
+        #[serde(default = "Scope::full")]
+        scope: Scope,
+    },
+    /// Joins the group of the daemon that made `code`, from this daemon. Answers the
+    /// [`Member`] joined.
+    Join {
+        code: String,
+    },
+    /// Sent by a device the daemon does not know yet, over the network, with the secret
+    /// from a pairing code. Answers the daemon's [`Group`].
+    Pair {
+        secret: String,
+        name: String,
+        /// Where other daemons reach this one, `HOST:PORT`, if it is a daemon.
+        #[serde(default)]
+        address: Option<String>,
+        kind: DeviceKind,
+    },
+    /// The group as this daemon knows it.
+    Group,
+    /// A member daemon's copy of the group, to merge.
+    SyncGroup {
+        group: Group,
+    },
+    /// Every member, with whether it answers and what it reports, as [`DeviceStatus`]es.
+    Devices,
+    /// Removes a device from the group, on every member.
+    Unpair {
+        key: String,
+    },
+    /// Makes a daemon the group's home: the hub for the config and Heff.
+    SetHome {
+        key: String,
+    },
+}
+
+/// What a paired device may do on every daemon in the group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Scope {
+    /// See threads, workspaces and terminals.
+    Read,
+    /// Also send messages, answer approvals and arrange workspaces.
+    Chat,
+    /// Everything: terminals, Heff, app actions and the group itself.
+    Full,
+}
+
+impl Scope {
+    pub fn full() -> Self {
+        Scope::Full
+    }
+}
+
+/// A device in the group, known by its key.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Member {
+    /// The fingerprint of its certificate; see `tailnet::fingerprint`.
+    pub key: String,
+    pub name: String,
+    pub kind: DeviceKind,
+    /// Where daemons reach it, `HOST:PORT` on the tailnet. None for clients.
+    #[serde(default)]
+    pub address: Option<String>,
+    pub scope: Scope,
+    /// Kept, so the removal reaches every member instead of the device coming back.
+    #[serde(default)]
+    pub revoked: bool,
+    /// Milliseconds since 1970 of the last change; the newer copy wins a merge.
+    pub updated: i64,
+}
+
+/// The devices in the group, as each daemon keeps and syncs them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Group {
+    pub members: Vec<Member>,
+    /// The home daemon's key.
+    #[serde(default)]
+    pub home: Option<String>,
+    #[serde(default)]
+    pub home_updated: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingCode {
+    pub code: String,
+    pub expires_in_secs: u64,
+}
+
+/// A member as `Devices` found it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceStatus {
+    pub member: Member,
+    /// This daemon itself.
+    pub this: bool,
+    pub home: bool,
+    /// What it said when it answered.
+    #[serde(default)]
+    pub welcome: Option<Welcome>,
+    /// Why it did not answer.
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 /// What the daemon asks of a client.

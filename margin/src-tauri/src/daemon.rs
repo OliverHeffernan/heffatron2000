@@ -5,8 +5,9 @@ use crate::{
     app_actions,
     apply::Home,
     attachments,
-    desk::{Desk, WindowRequest},
+    desk::{futures_join, Desk, WindowRequest},
     files,
+    group::{now_ms, Invitation, Membership},
     model::{id, Task},
     paths,
     service::{Action, Service, Update},
@@ -18,10 +19,12 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use ht2_client::{
     connection::{write_line, RequestHandler},
     protocol::{
-        Call, Capability, ClientFrame, ClientRequest, DaemonFrame, Device, DeviceKind, Event,
-        Hello, Refusal, Welcome, OLDEST_SUPPORTED, PROTOCOL_VERSION,
+        Call, Capability, ClientFrame, ClientRequest, DaemonFrame, Device, DeviceKind,
+        DeviceStatus, Event, Group, Hello, Member, Refusal, Scope, Welcome, OLDEST_SUPPORTED,
+        PROTOCOL_VERSION,
     },
-    transport::{Listener, LocalSocket, Stream},
+    tailnet::{Tailnet, TailnetListener},
+    transport::{Listener, LocalSocket, Peer, Stream},
     Client,
 };
 use serde::{Deserialize, Serialize};
@@ -66,6 +69,59 @@ pub struct Daemon {
     stop: Notify,
     /// What a window was asked to show while none was connected, oldest first.
     unshown: Mutex<Vec<Value>>,
+    /// The devices this daemon trusts, and its own key.
+    pub group: Membership,
+    /// The config folder, for the commit it is on.
+    pub(crate) config_dir: Mutex<Option<PathBuf>>,
+}
+
+/// The least scope a call needs. Calls that only read need [`Scope::Read`]; talking to
+/// agents and arranging workspaces needs [`Scope::Chat`]; anything that runs commands,
+/// such as terminals, Heff and app actions, or changes the group needs [`Scope::Full`].
+/// A call this list does not name needs full scope.
+pub fn needs(call: &Call) -> Scope {
+    match call {
+        Call::State
+        | Call::Task { .. }
+        | Call::Harnesses
+        | Call::TerminalState { .. }
+        | Call::AttachTerminal { .. }
+        | Call::DetachTerminal { .. }
+        | Call::ListModels { .. }
+        | Call::TaskWorktree { .. }
+        | Call::ProjectBranches { .. }
+        | Call::Branches { .. }
+        | Call::CompareBranch { .. }
+        | Call::ThreadDetails { .. }
+        | Call::ThreadInfo { .. }
+        | Call::ListFiles { .. }
+        | Call::ReadMarkdown { .. }
+        | Call::ReadAttachment { .. }
+        | Call::ReadImage { .. }
+        | Call::CompletePath { .. }
+        | Call::ProjectIcons { .. }
+        | Call::Workspaces
+        | Call::Preferences
+        | Call::Focus { .. }
+        | Call::Layout
+        | Call::Group
+        | Call::Devices => Scope::Read,
+        Call::SendMessage { .. }
+        | Call::Interrupt { .. }
+        | Call::Approve { .. }
+        | Call::CreateTask { .. }
+        | Call::NewChat { .. }
+        | Call::SetTaskArchived { .. }
+        | Call::RenameTask { .. }
+        | Call::SetTaskModel { .. }
+        | Call::RefreshTask { .. }
+        | Call::SteerMessage { .. }
+        | Call::ProvideSecrets { .. }
+        | Call::CaptureDiff { .. }
+        | Call::SetWorkspaces { .. }
+        | Call::SetPreference { .. } => Scope::Chat,
+        _ => Scope::Full,
+    }
 }
 
 impl Daemon {
@@ -103,6 +159,8 @@ impl Daemon {
             next_id: AtomicU64::new(1),
             stop: Notify::new(),
             unshown: Mutex::default(),
+            group: Membership::open(&data_dir, &device(&data_dir)?.name)?,
+            config_dir: Mutex::default(),
         });
         let weak = Arc::downgrade(&daemon);
         tokio::spawn(async move {
@@ -123,8 +181,6 @@ impl Daemon {
         &self.device
     }
 
-    /// What this daemon can do. Browser tabs, revealing files and the system picker need a
-    /// desktop window, which a daemon on its own does not have.
     /// What this daemon can do, checked as each client connects, so installing Neovim
     /// or Git shows up without a restart. A daemon never has a screen of its own: browser
     /// tabs and system dialogs come from desktop clients on its computer.
@@ -216,12 +272,178 @@ impl Daemon {
     pub async fn serve(self: Arc<Self>, mut listener: Box<dyn Listener>) {
         loop {
             match listener.accept().await {
-                Ok(stream) => {
-                    tokio::spawn(self.clone().client(stream));
+                Ok((stream, peer)) => {
+                    tokio::spawn(self.clone().client(stream, peer));
                 }
                 Err(error) => eprintln!("ht2 daemon: could not accept a client: {error}"),
             }
         }
+    }
+
+    /// The first line a client gets.
+    async fn welcome(&self) -> Welcome {
+        let folder = self.config_dir.lock().unwrap().clone();
+        let config_commit = match folder {
+            Some(folder) => tokio::task::spawn_blocking(move || {
+                crate::git::text(&folder, &["rev-parse", "HEAD"])
+                    .ok()
+                    .map(|commit| commit.trim().to_string())
+                    .filter(|commit| !commit.is_empty())
+            })
+            .await
+            .ok()
+            .flatten(),
+            None => None,
+        };
+        Welcome {
+            protocol: PROTOCOL_VERSION,
+            daemon: self.device.clone(),
+            capabilities: self.capabilities(),
+            version: Some(crate::cli::update::VERSION.into()),
+            config_commit,
+        }
+    }
+
+    /// Accepts other devices on `bind`, telling them to reach this daemon at `advertise`.
+    /// Answers the address it listens on.
+    pub async fn listen_on(
+        self: &Arc<Self>,
+        bind: &str,
+        advertise: Option<String>,
+    ) -> Result<String, String> {
+        let listener = TailnetListener::bind(bind, &self.group.identity)
+            .await
+            .map_err(|e| format!("Could not listen on {bind}: {e}"))?;
+        let address = advertise.unwrap_or_else(|| listener.address.to_string());
+        self.group.set_address(address.clone());
+        tokio::spawn(self.clone().serve(Box::new(listener)));
+        // Members that were offline when the group changed hear about it later.
+        let daemon = self.clone();
+        tokio::spawn(async move {
+            loop {
+                daemon.share_group();
+                tokio::time::sleep(Duration::from_secs(5 * 60)).await;
+            }
+        });
+        Ok(address)
+    }
+
+    /// Accepts other devices on this computer's tailnet address, found from Tailscale;
+    /// `HT2_LISTEN` (and `HT2_ADVERTISE`) choose another, such as for testing.
+    pub async fn listen_on_tailnet(self: &Arc<Self>) -> Result<String, String> {
+        if let Ok(bind) = std::env::var("HT2_LISTEN") {
+            return self
+                .listen_on(&bind, std::env::var("HT2_ADVERTISE").ok())
+                .await;
+        }
+        let found = tokio::task::spawn_blocking(crate::group::tailnet_self)
+            .await
+            .map_err(|e| e.to_string())?;
+        let (ip, name) = found.ok_or(
+            "Tailscale is not running here, so other devices cannot reach this daemon. Install Tailscale and run tailscale up, then restart the daemon.",
+        )?;
+        let port = ht2_client::tailnet::PORT;
+        let advertise = format!("{}:{port}", name.unwrap_or_else(|| ip.clone()));
+        self.listen_on(&format!("{ip}:{port}"), Some(advertise))
+            .await
+    }
+
+    /// Connects to another daemon as this one.
+    pub async fn dial(&self, key: &str, address: &str) -> Result<Client, String> {
+        let device = Device {
+            id: self.device.id.clone(),
+            name: self.device.name.clone(),
+            kind: DeviceKind::Daemon,
+        };
+        Client::connect(
+            &Tailnet::new(self.group.identity.clone()),
+            &format!("{key}@{address}"),
+            device,
+            vec![],
+            None,
+        )
+        .await
+        .map_err(|error| format!("Could not reach {address}: {error}"))
+    }
+
+    /// Joins the group of the daemon that made `code`.
+    async fn join(self: &Arc<Self>, code: &str) -> Result<Member, String> {
+        let invitation = Invitation::decode(code)?;
+        if invitation.key == self.group.key() {
+            return Err("That code is this daemon's own. Use it on the other device.".into());
+        }
+        let other = self.dial(&invitation.key, &invitation.address).await?;
+        let group: Group = other
+            .call_as(Call::Pair {
+                secret: invitation.secret,
+                name: self.device.name.clone(),
+                address: self.group.address(),
+                kind: DeviceKind::Daemon,
+            })
+            .await?;
+        self.group.merge(group);
+        self.share_group();
+        self.group
+            .member(&invitation.key)
+            .ok_or_else(|| "The other daemon did not list itself.".into())
+    }
+
+    /// Sends this daemon's copy of the group to every other daemon in it, in the background.
+    fn share_group(self: &Arc<Self>) {
+        let group = self.group.group();
+        for peer in self.group.peers() {
+            let (daemon, group) = (self.clone(), group.clone());
+            tokio::spawn(async move {
+                let Some(address) = peer.address else { return };
+                if let Ok(other) = daemon.dial(&peer.key, &address).await {
+                    let _ = other.call(Call::SyncGroup { group }).await;
+                }
+            });
+        }
+    }
+
+    /// Every member, asking each daemon in turn whether it answers.
+    async fn devices(self: &Arc<Self>) -> Vec<DeviceStatus> {
+        let group = self.group.group();
+        let probes = group
+            .members
+            .into_iter()
+            .filter(|member| !member.revoked)
+            .map(|member| {
+                let daemon = self.clone();
+                let home = group.home.as_deref() == Some(member.key.as_str());
+                async move {
+                    let this = member.key == daemon.group.key();
+                    let (welcome, error) = if this {
+                        (Some(daemon.welcome().await), None)
+                    } else if let Some(address) = member.address.clone() {
+                        match tokio::time::timeout(
+                            Duration::from_secs(8),
+                            daemon.dial(&member.key, &address),
+                        )
+                        .await
+                        {
+                            // A daemon that removed this one still greets it, then refuses.
+                            Ok(Ok(client)) => match client.call(Call::Group).await {
+                                Ok(_) => (Some(client.welcome.clone()), None),
+                                Err(error) => (None, Some(error)),
+                            },
+                            Ok(Err(error)) => (None, Some(error)),
+                            Err(_) => (None, Some(format!("{address} did not answer."))),
+                        }
+                    } else {
+                        (None, None)
+                    };
+                    DeviceStatus {
+                        member,
+                        this,
+                        home,
+                        welcome,
+                        error,
+                    }
+                }
+            });
+        futures_join(probes).await
     }
 
     /// Stops the agent CLIs and shells.
@@ -230,14 +452,23 @@ impl Daemon {
         self.service.shutdown().await;
     }
 
-    async fn client(self: Arc<Self>, stream: Box<dyn Stream>) {
+    /// What `peer` may do now: everything for this user's own clients, a member's scope
+    /// for a device, and nothing but pairing for any other key. Checked on every call, so
+    /// removing a device takes effect at once.
+    fn scope_of(&self, peer: &Peer) -> Option<Scope> {
+        match peer {
+            Peer::Local => Some(Scope::Full),
+            Peer::Key(key) if key == self.group.key() => Some(Scope::Full),
+            Peer::Key(key) => self.group.scope_of(key),
+        }
+    }
+
+    async fn client(self: Arc<Self>, stream: Box<dyn Stream>, peer: Peer) {
         let (read, mut write) = tokio::io::split(stream);
         let mut lines = BufReader::new(read.take(MAX_LINE)).lines();
         let Ok(Some(line)) = lines.next_line().await else {
             return;
         };
-        // The client's device is not recorded yet: local clients are the same user, and
-        // pairing remote devices comes with the Tailscale transport.
         let hello = match serde_json::from_str::<Hello>(&line) {
             Ok(hello) if hello.protocol >= OLDEST_SUPPORTED => hello,
             Ok(hello) => {
@@ -256,18 +487,15 @@ impl Daemon {
         };
         // Subscribe before welcoming, so no event after the welcome is missed.
         let mut events = self.events.subscribe();
-        let welcome = Welcome {
-            protocol: PROTOCOL_VERSION,
-            daemon: self.device.clone(),
-            capabilities: self.capabilities(),
-        };
+        let welcome = self.welcome().await;
         if write_line(&mut write, &welcome).await.is_err() {
             return;
         }
 
         let (replies, mut outgoing) = mpsc::unbounded_channel::<DaemonFrame>();
         let connection = self.next_id.fetch_add(1, Ordering::Relaxed);
-        if hello.capabilities.contains(&Capability::Browser) {
+        // Only a window on this computer can load this computer's pages.
+        if peer == Peer::Local && hello.capabilities.contains(&Capability::Browser) {
             let mut browsers = self.browsers.lock().unwrap();
             browsers.push((connection, replies.clone()));
             for request in std::mem::take(&mut *self.unshown.lock().unwrap()) {
@@ -276,7 +504,7 @@ impl Daemon {
                 });
             }
         }
-        let (daemon, device) = (self.clone(), hello.device.id.clone());
+        let (daemon, device, watcher) = (self.clone(), hello.device.id.clone(), peer.clone());
         tokio::spawn(async move {
             loop {
                 let frame = tokio::select! {
@@ -285,6 +513,8 @@ impl Daemon {
                         None => break,
                     },
                     event = events.recv() => match event {
+                        // A device that is not a member hears nothing.
+                        Ok(_) if daemon.scope_of(&watcher).is_none() => continue,
                         Ok(event) => match daemon.for_device(event, &device) {
                             Some(event) => DaemonFrame::Event { event },
                             None => continue,
@@ -336,8 +566,24 @@ impl Daemon {
             let device = hello.device.id.clone();
             let viewer = connection.to_string();
             let opens_shell = matches!(call, Call::OpenTerminal { tab_id: None, .. });
+            let allowed = match daemon.scope_of(&peer) {
+                Some(scope) => scope >= needs(&call),
+                None => matches!(call, Call::Pair { .. }),
+            };
+            if !allowed {
+                let refused = match daemon.scope_of(&peer) {
+                    Some(_) => "This device's scope does not allow that. Pair it again with more access to do it.",
+                    None => "This device is not in the group. Pair it with ht2 pair first.",
+                };
+                let _ = replies.send(reply(id, Err(refused.into())));
+                continue;
+            }
+            let key = match &peer {
+                Peer::Key(key) => Some(key.clone()),
+                Peer::Local => None,
+            };
             tokio::spawn(async move {
-                let result = daemon.clone().handle(device, viewer, call).await;
+                let result = daemon.clone().handle(device, viewer, key, call).await;
                 if let (true, Ok(Value::String(session))) = (opens_shell, &result) {
                     match shells.lock().unwrap().as_mut() {
                         Some(shells) => shells.push(session.clone()),
@@ -369,11 +615,13 @@ impl Daemon {
             .retain(|_, (to, _)| *to != connection);
     }
 
-    /// `viewer` names the connection, for the terminals it shows.
+    /// `viewer` names the connection, for the terminals it shows; `key` is the device's
+    /// key when it connected over the network.
     async fn handle(
         self: Arc<Self>,
         device: String,
         viewer: String,
+        key: Option<String>,
         call: Call,
     ) -> Result<Value, String> {
         let service = self.service.clone();
@@ -817,6 +1065,48 @@ impl Daemon {
                     tokio::time::sleep(Duration::from_millis(200)).await;
                     daemon.stop.notify_one();
                 });
+                Ok(Value::Null)
+            }
+            Call::PairingCode { scope } => to_value(self.group.code(scope)?),
+            Call::Join { code } => to_value(self.join(&code).await?),
+            Call::Pair {
+                secret,
+                name,
+                address,
+                kind,
+            } => {
+                let key = key.ok_or("Pairing is for devices that connect over the network.")?;
+                let scope = self.group.redeem(&secret).ok_or(
+                    "That pairing code is wrong, used or expired. Make a new one with ht2 pair.",
+                )?;
+                self.group.add(Member {
+                    key,
+                    name,
+                    kind,
+                    address: address.filter(|_| kind == DeviceKind::Daemon),
+                    scope,
+                    revoked: false,
+                    updated: now_ms(),
+                });
+                self.share_group();
+                to_value(self.group.group())
+            }
+            Call::Group => to_value(self.group.group()),
+            Call::SyncGroup { group } => {
+                if self.group.merge(group) {
+                    self.share_group();
+                }
+                Ok(Value::Null)
+            }
+            Call::Devices => to_value(self.devices().await),
+            Call::Unpair { key } => {
+                let removed = self.group.revoke(&key)?;
+                self.share_group();
+                to_value(removed)
+            }
+            Call::SetHome { key } => {
+                self.group.set_home(&key)?;
+                self.share_group();
                 Ok(Value::Null)
             }
         }

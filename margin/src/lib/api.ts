@@ -130,6 +130,28 @@ export const workspacesApi = {
   /** Applies app actions a Lua function asked for, as checked; answers their results. */
   apply: (actions: AppAction[]) => invoke<ActionResult[]>("apply_actions", { actions }),
 };
+/** A device in the group and whether it answered, as `ht2 devices` shows it. */
+export interface DeviceStatus {
+  member: { key: string; name: string; kind: string; address?: string | null; scope: string };
+  this: boolean;
+  home: boolean;
+  welcome?: { version?: string; capabilities: string[] } | null;
+  error?: string | null;
+}
+/** Which computer's daemon the window shows. Another computer's threads, workspaces and
+ *  terminals show as this one's do; its files, pages and dialogs are not this window's. */
+export const devicesApi = {
+  list: () => invoke<DeviceStatus[]>("devices"),
+  /** The other computer shown, or null for this one. */
+  shown: () =>
+    desktop ? invoke<{ key: string; name: string } | null>("shown_device") : Promise.resolve(null),
+  /** Shows another computer's daemon, or with null this computer's, then reloads the
+   *  window, which fetches everything from it. */
+  show: async (key: string | null) => {
+    await invoke("show_device", { key });
+    window.location.reload();
+  },
+};
 /** Heff, the floating meta-agent: one conversation, outside the thread list. */
 export const heffApi = {
   state: () => invoke<Task>("heff_state"),

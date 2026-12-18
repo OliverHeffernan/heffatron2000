@@ -695,6 +695,7 @@ impl Daemon {
     /// Follows the config folder: runs init.lua again whenever a file in it changes, keeps
     /// its settings and scheduled jobs, and runs the jobs as they fall due.
     pub fn follow_config(self: &Arc<Self>, dir: PathBuf) {
+        *self.config_dir.lock().unwrap() = Some(dir.clone());
         let daemon = self.clone();
         std::thread::spawn(move || {
             let mut last = None;
@@ -859,7 +860,7 @@ fn add_or_create(state: &mut Workspaces, folder: &str, tab: Tab, show: bool) -> 
 }
 
 /// Waits for every future, in order.
-async fn futures_join<T>(
+pub(crate) async fn futures_join<T>(
     futures: impl IntoIterator<Item = impl std::future::Future<Output = T> + Send + 'static>,
 ) -> Vec<T>
 where

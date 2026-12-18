@@ -19,10 +19,19 @@ pub trait Transport: Send + Sync {
     async fn connect(&self, address: &str) -> io::Result<Box<dyn Stream>>;
 }
 
+/// Who is on the other end of an accepted stream.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Peer {
+    /// A client on this computer, as this user: trusted as the user is.
+    Local,
+    /// A device that proved it holds this key, which pairing may or may not have trusted.
+    Key(String),
+}
+
 /// Accepts streams from peers.
 #[async_trait]
 pub trait Listener: Send {
-    async fn accept(&mut self) -> io::Result<Box<dyn Stream>>;
+    async fn accept(&mut self) -> io::Result<(Box<dyn Stream>, Peer)>;
 }
 
 /// The daemon on this computer.
@@ -66,7 +75,7 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 
 #[cfg(unix)]
 mod imp {
-    use super::{Listener, Stream};
+    use super::{Listener, Peer, Stream};
     use async_trait::async_trait;
     use std::{io, os::unix::fs::PermissionsExt};
     use tokio::net::{UnixListener, UnixStream};
@@ -95,15 +104,15 @@ mod imp {
 
     #[async_trait]
     impl Listener for Local {
-        async fn accept(&mut self) -> io::Result<Box<dyn Stream>> {
-            Ok(Box::new(self.0.accept().await?.0))
+        async fn accept(&mut self) -> io::Result<(Box<dyn Stream>, Peer)> {
+            Ok((Box::new(self.0.accept().await?.0), Peer::Local))
         }
     }
 }
 
 #[cfg(windows)]
 mod imp {
-    use super::{Listener, Stream};
+    use super::{Listener, Peer, Stream};
     use async_trait::async_trait;
     use std::{io, time::Duration};
     use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions};
@@ -154,10 +163,13 @@ mod imp {
 
     #[async_trait]
     impl Listener for Pipe {
-        async fn accept(&mut self) -> io::Result<Box<dyn Stream>> {
+        async fn accept(&mut self) -> io::Result<(Box<dyn Stream>, Peer)> {
             self.next.connect().await?;
             let waiting = ServerOptions::new().create(&self.address)?;
-            Ok(Box::new(std::mem::replace(&mut self.next, waiting)))
+            Ok((
+                Box::new(std::mem::replace(&mut self.next, waiting)),
+                Peer::Local,
+            ))
         }
     }
 }
