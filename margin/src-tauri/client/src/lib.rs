@@ -2,6 +2,7 @@
 //! transports that carry it, and a client connection. The desktop app and `ht2` link this
 //! crate, and later the iOS app will through UniFFI, so its public types stay plain data:
 //! no Tauri, no UI.
+pub mod actions;
 pub mod connection;
 pub mod layout;
 pub mod model;

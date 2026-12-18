@@ -21,10 +21,10 @@ fn jobs_fall_due_on_their_days_at_their_times_or_intervals() {
     let (jobs, _) = jobs(
         r#"
         local run = function() end
-        heffatron.schedule.add({ name = "standup", at = { "09:00", "17:30" }, days = "weekdays", run = run })
-        heffatron.schedule.add({ name = "poll", every = "45m", run = run })
-        heffatron.schedule.add({ name = "fridays", at = "8:05", days = { "fri", "Sunday" }, run = run })
-        heffatron.schedule.add({ name = "on time", at = "09:00", days = "weekdays", catch_up = false, run = run })
+        heffatron.schedule.add({ name = "standup", on = "all", at = { "09:00", "17:30" }, days = "weekdays", run = run })
+        heffatron.schedule.add({ name = "poll", on = "all", every = "45m", run = run })
+        heffatron.schedule.add({ name = "fridays", on = "all", at = "8:05", days = { "fri", "Sunday" }, run = run })
+        heffatron.schedule.add({ name = "on time", on = "all", at = "09:00", days = "weekdays", catch_up = false, run = run })
         "#,
     )
     .unwrap();
@@ -90,7 +90,7 @@ fn jobs_fall_due_on_their_days_at_their_times_or_intervals() {
 fn a_job_runs_its_function_with_its_name_and_time() {
     let (_, session) = jobs(
         r#"
-        heffatron.schedule.add({ name = "morning", at = "09:00", run = function(job)
+        heffatron.schedule.add({ name = "morning", on = "all", at = "09:00", run = function(job)
           heffatron.app.new_workspace({ folder = "/tmp", name = job.name .. " " .. job.at, focus = false })
         end })
         "#,
@@ -110,29 +110,47 @@ fn a_job_runs_its_function_with_its_name_and_time() {
 #[test]
 fn bad_jobs_are_config_errors_with_file_and_line() {
     for (spec, problem) in [
-        (r#"{ name = "a", run = f }"#, "needs at"),
+        (r#"{ name = "a", on = "all", run = f }"#, "needs at"),
         (
-            r#"{ name = "a", at = "9:00", every = "5m", run = f }"#,
+            r#"{ name = "a", on = "all", at = "9:00", every = "5m", run = f }"#,
             "give it one",
         ),
         (
-            r#"{ name = "a", at = "24:00", run = f }"#,
+            r#"{ name = "a", on = "all", at = "24:00", run = f }"#,
             "at must be a time",
         ),
-        (r#"{ name = "a", every = "0m", run = f }"#, "every must be"),
-        (r#"{ name = "a", every = "5s", run = f }"#, "every must be"),
         (
-            r#"{ name = "a", at = "9:00", days = { "funday" }, run = f }"#,
+            r#"{ name = "a", on = "all", every = "0m", run = f }"#,
+            "every must be",
+        ),
+        (
+            r#"{ name = "a", on = "all", every = "5s", run = f }"#,
+            "every must be",
+        ),
+        (
+            r#"{ name = "a", on = "all", at = "9:00", days = { "funday" }, run = f }"#,
             "days must be",
         ),
-        (r#"{ name = "a", at = "9:00" }"#, "run must be a function"),
         (
-            r#"{ name = "a", at = "9:00", run = f, when = 1 }"#,
+            r#"{ name = "a", on = "all", at = "9:00" }"#,
+            "run must be a function",
+        ),
+        (
+            r#"{ name = "a", on = "all", at = "9:00", run = f, when = 1 }"#,
             "unknown field",
         ),
         (
-            r#"{ name = "a", at = "9:00", run = f, catch_up = "no" }"#,
+            r#"{ name = "a", on = "all", at = "9:00", run = f, catch_up = "no" }"#,
             "catch_up must be",
+        ),
+        (r#"{ name = "a", at = "9:00", run = f }"#, "needs on"),
+        (
+            r#"{ name = "a", on = {}, at = "9:00", run = f }"#,
+            "needs on",
+        ),
+        (
+            r#"{ name = "a", on = { "pi", 3 }, at = "9:00", run = f }"#,
+            "needs on",
         ),
     ] {
         let error = jobs(&format!(
@@ -146,7 +164,7 @@ fn bad_jobs_are_config_errors_with_file_and_line() {
         );
     }
     let error = jobs(
-        "local f = function() end\nheffatron.schedule.add({ name = \"a\", at = \"9:00\", run = f })\nheffatron.schedule.add({ name = \"a\", every = \"1h\", run = f })",
+        "local f = function() end\nheffatron.schedule.add({ name = \"a\", on = \"all\", at = \"9:00\", run = f })\nheffatron.schedule.add({ name = \"a\", on = \"all\", every = \"1h\", run = f })",
     )
     .err().unwrap();
     assert!(
@@ -159,8 +177,8 @@ fn bad_jobs_are_config_errors_with_file_and_line() {
 fn a_reload_never_runs_a_new_or_changed_job_for_a_time_already_past() {
     let first = jobs(
         r#"
-        heffatron.schedule.add({ name = "same", at = "09:00", run = function() end })
-        heffatron.schedule.add({ name = "moved", at = "10:00", run = function() end })
+        heffatron.schedule.add({ name = "same", on = "all", at = "09:00", run = function() end })
+        heffatron.schedule.add({ name = "moved", on = "all", at = "10:00", run = function() end })
         "#,
     )
     .unwrap()
@@ -170,9 +188,9 @@ fn a_reload_never_runs_a_new_or_changed_job_for_a_time_already_past() {
     // At 09:00:20 the config is saved: "moved" now says 09:00, and "added" is new.
     let second = jobs(
         r#"
-        heffatron.schedule.add({ name = "same", at = "09:00", run = function() end })
-        heffatron.schedule.add({ name = "moved", at = "09:00", run = function() end })
-        heffatron.schedule.add({ name = "added", at = "09:00", run = function() end })
+        heffatron.schedule.add({ name = "same", on = "all", at = "09:00", run = function() end })
+        heffatron.schedule.add({ name = "moved", on = "all", at = "09:00", run = function() end })
+        heffatron.schedule.add({ name = "added", on = "all", at = "09:00", run = function() end })
         "#,
     )
     .unwrap()
@@ -191,4 +209,60 @@ fn a_reload_never_runs_a_new_or_changed_job_for_a_time_already_past() {
     assert_eq!(ran, ["same"]);
     assert_eq!(after[0].1, started);
     assert_eq!(after[1].1, reload);
+}
+
+#[test]
+fn each_job_names_its_devices_and_device_files_run_only_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = config::host();
+    let here = host.device.name.clone();
+    fs::create_dir(dir.path().join("devices")).unwrap();
+    fs::write(
+        dir.path().join("init.lua"),
+        r#"
+        local f = function() end
+        heffatron.schedule.add({ name = "everywhere", on = "all", at = "09:00", run = f })
+        heffatron.schedule.add({ name = "pi only", on = "pi", at = "09:00", run = f })
+        heffatron.schedule.add({ name = "two", on = { "pi", "laptop" }, at = "09:00", run = f })
+        heffatron.sidebar = "left"
+        "#,
+    )
+    .unwrap();
+    // A file for another device never runs; this device's does, then local.lua.
+    fs::write(
+        dir.path().join("devices/pi.lua"),
+        "heffatron.font_scale = 2",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join(format!("devices/{here}.lua")),
+        r#"heffatron.sidebar = "right"
+        heffatron.schedule.add({ name = "mine", on = heffatron.device.name, at = "10:00", run = function() end })"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("local.lua"),
+        r#"assert(heffatron.device.role == "daemon" and heffatron.device.capabilities.terminals)
+        assert(not heffatron.device.capabilities.browser)
+        heffatron.font_scale = 1.3"#,
+    )
+    .unwrap();
+    let config = config::load(dir.path()).unwrap();
+    assert_eq!(config.sidebar, "right");
+    assert_eq!(config.font_scale, 1.3);
+    let runs_here: Vec<&str> = config
+        .jobs
+        .iter()
+        .filter(|job| job.runs_on(&here))
+        .map(|job| job.name.as_str())
+        .collect();
+    assert_eq!(runs_here, ["everywhere", "mine"]);
+    let pi: Vec<&str> = config
+        .jobs
+        .iter()
+        .filter(|job| job.runs_on("PI"))
+        .map(|job| job.name.as_str())
+        .collect();
+    assert_eq!(pi, ["everywhere", "pi only", "two"]);
+    assert_eq!(config.jobs[2].on, ["pi", "laptop"]);
 }

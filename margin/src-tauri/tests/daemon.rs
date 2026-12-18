@@ -311,8 +311,12 @@ async fn a_scheduled_job_changes_the_workspaces_with_no_window_open() {
         config.path().join("init.lua"),
         format!(
             r#"heffatron.schedule.add({{
-  name = "Nightly", at = "03:00",
+  name = "Nightly", on = heffatron.device.name, at = "03:00",
   run = function(job) heffatron.app.new_workspace({{ folder = {folder_path:?}, name = "Ran " .. job.at }}) end,
+}})
+heffatron.schedule.add({{
+  name = "Elsewhere", on = "a-raspberry-pi", at = "03:00",
+  run = function() heffatron.app.new_workspace({{ folder = {folder_path:?} }}) end,
 }})"#
         ),
     )
@@ -350,6 +354,14 @@ async fn a_scheduled_job_changes_the_workspaces_with_no_window_open() {
     })
     .await;
     assert!(ran.is_ok(), "the job never ran");
+    // A job addressed to another device does not run here.
+    let elsewhere = cli
+        .call(Call::RunJob {
+            name: "Elsewhere".into(),
+        })
+        .await
+        .unwrap_err();
+    assert!(elsewhere.contains("other devices"), "{elsewhere}");
     let spaces: VersionedWorkspaces = cli.call_as(Call::Workspaces).await.unwrap();
     let made = &spaces.state.workspaces[0];
     assert_eq!(

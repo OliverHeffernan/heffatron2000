@@ -29,9 +29,9 @@ fn starter_config_runs_the_dark_theme_and_every_shipped_theme_sets_every_colour(
 
     // A built-in theme an older version wrote is updated, even with Windows newlines;
     // one the user edited is left alone.
-    let old_dark = include_str!("../config-templates/themes/previous/dark.lua");
+    let old_dark = include_str!("../config/templates/themes/previous/dark.lua");
     let edited_light =
-        include_str!("../config-templates/themes/previous/light.lua").replace("#faf9f5", "#123456");
+        include_str!("../config/templates/themes/previous/light.lua").replace("#faf9f5", "#123456");
     fs::write(dir.join("themes/dark.lua"), old_dark.replace('\n', "\r\n")).unwrap();
     fs::write(dir.join("themes/light.lua"), &edited_light).unwrap();
     fs::write(dir.join("init.lua"), "require(\"themes.dark\")").unwrap();
@@ -93,8 +93,8 @@ fn default_bindings_use_the_same_api_and_init_lua_can_replace_or_delete_them() {
 
     // An unedited keymap.lua from before chords is replaced, so the config still loads.
     for old in [
-        include_str!("../config-templates/keymaps/previous/mac.lua"),
-        include_str!("../config-templates/keymaps/previous/windows-before-rename.lua"),
+        include_str!("../config/templates/keymaps/previous/mac.lua"),
+        include_str!("../config/templates/keymaps/previous/windows-before-rename.lua"),
     ] {
         fs::write(dir.join("keymap.lua"), old).unwrap();
         assert!(config::read(&dir).error.is_none());

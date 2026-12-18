@@ -733,6 +733,10 @@ impl Daemon {
                 };
                 to_value(self.apply(batch, Home::Thread, true, false).await)
             }
+            Call::Git { name, folder, base } => {
+                let query = crate::config::GitQuery { name, folder, base };
+                blocking(Box::new(move || crate::config::git(&query))).await
+            }
             Call::RunJob { name } => {
                 self.run_job_now(&name).await?;
                 Ok(Value::Null)
@@ -886,29 +890,7 @@ fn device(data_dir: &Path) -> Result<Device, String> {
     };
     Ok(Device {
         id: saved.id,
-        name: host_name(),
+        name: crate::config::computer_name(),
         kind: DeviceKind::Daemon,
     })
-}
-
-/// This computer's name, as other devices will show it.
-fn host_name() -> String {
-    #[cfg(unix)]
-    {
-        let mut buffer = [0u8; 256];
-        if unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) } == 0 {
-            let end = buffer.iter().position(|b| *b == 0).unwrap_or(buffer.len());
-            let name = String::from_utf8_lossy(&buffer[..end]);
-            // macOS reports "Olivers-MacBook.local".
-            let name = name.strip_suffix(".local").unwrap_or(&name);
-            if !name.is_empty() {
-                return name.into();
-            }
-        }
-    }
-    #[cfg(windows)]
-    if let Some(name) = std::env::var_os("COMPUTERNAME") {
-        return name.to_string_lossy().into_owned();
-    }
-    "this computer".into()
 }

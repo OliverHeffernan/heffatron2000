@@ -5,7 +5,7 @@ mod link;
 mod page;
 mod update;
 
-use ht2_client::protocol::Call;
+use ht2_client::protocol::{Call, Capability};
 use link::Link;
 use margin_core::{cli, config, model::*, sidebar};
 use serde_json::Value;
@@ -54,7 +54,7 @@ struct UserPalette(Mutex<Option<config::Session>>);
 /// Runs init.lua, keeps its palette commands and applies its settings. A failing run keeps
 /// the last working config and its commands.
 fn reload(app: &AppHandle, dir: &std::path::Path) -> config::Loaded {
-    let (loaded, session) = config::read_session(dir);
+    let (loaded, session) = ht2_config::read_session(dir, &client_host(app));
     if let Some(session) = session {
         *app.state::<UserPalette>().0.lock().unwrap() = Some(session);
     }
@@ -62,6 +62,34 @@ fn reload(app: &AppHandle, dir: &std::path::Path) -> config::Loaded {
         browser::set_keymap(&config.keymap);
     }
     loaded
+}
+
+/// This window as init.lua sees it: a client, which asks its daemon about Git, since the
+/// daemon's computer holds the folders.
+fn client_host(app: &AppHandle) -> config::Host {
+    let mut host = config::host_as(
+        config::Role::Client,
+        &[
+            Capability::Browser,
+            Capability::RevealFiles,
+            Capability::SystemPicker,
+        ],
+    );
+    let link = app.state::<Arc<Link>>().inner().clone();
+    host.git = Arc::new(move |query| {
+        let call = Call::Git {
+            name: query.name.clone(),
+            folder: query.folder.clone(),
+            base: query.base.clone(),
+        };
+        let link = link.clone();
+        // Lua waits for the answer, maybe on the async runtime already, so the daemon is
+        // asked from a thread of its own.
+        std::thread::spawn(move || tauri::async_runtime::block_on(link.call(call)))
+            .join()
+            .map_err(|_| "The Git lookup stopped.".to_string())?
+    });
+    host
 }
 
 // Commands marked async run off the window's thread: the others run on it, so one

@@ -503,8 +503,15 @@ impl Daemon {
                         (Some(config), Some(session)) => {
                             daemon.service.apply_config(config);
                             let now = chrono::Local::now().naive_local();
+                            // Only the jobs addressed to this computer run here.
+                            let here: Vec<config::Job> = config
+                                .jobs
+                                .iter()
+                                .filter(|job| job.runs_on(&daemon.device().name))
+                                .cloned()
+                                .collect();
                             let mut jobs = daemon.desk.jobs.lock().unwrap();
-                            *jobs = config::reschedule(&jobs, &config.jobs, now);
+                            *jobs = config::reschedule(&jobs, &here, now);
                             drop(jobs);
                             *daemon.desk.config.lock().unwrap() = Some(session);
                         }
@@ -606,8 +613,21 @@ impl Daemon {
         Ok(())
     }
 
-    /// Runs scheduled job `name` now.
+    /// Runs scheduled job `name` now, if it is addressed to this computer.
     pub async fn run_job_now(self: &Arc<Self>, name: &str) -> Result<(), String> {
+        let addressed = self
+            .desk
+            .jobs
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(job, _)| job.name == name);
+        if !addressed {
+            return Err(format!(
+                "\"{name}\" is not a job of {}: its on names other devices, or the config has not loaded.",
+                self.device().name
+            ));
+        }
         self.run_job(name, &minute(chrono::Local::now().naive_local()))
             .await
     }

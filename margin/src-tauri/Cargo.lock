@@ -1722,6 +1722,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ht2-config"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "ht2-client",
+ "mlua",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "html5ever"
 version = "0.39.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2457,6 +2468,7 @@ dependencies = [
  "chrono",
  "gdk",
  "ht2-client",
+ "ht2-config",
  "libc",
  "mlua",
  "objc2",

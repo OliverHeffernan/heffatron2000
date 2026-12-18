@@ -37,6 +37,7 @@ heffatron.keymap.set("", "<C-s>h", "pane_left")  -- tmux-style chord in every mo
 | `heffatron.diff = "inline" \| "side-by-side"` | How an agent's file edits show their changes in the chat. Default `"inline"`. |
 | `heffatron.chat_full_width = true` | Lets the chat column, its composer and approval requests fill the pane instead of stopping at 820px. Default `false`. |
 | `heffatron.config_dir` | This folder. |
+| `heffatron.device` | Where the config is running: `name` (the computer's name), `role` (`"daemon"` for the background process that runs threads and jobs, `"client"` for a window), `os` (`"macos"`, `"windows"` or `"linux"`) and `capabilities`, a table such as `{ browser = true }`. Read-only. See [Devices](#devices). |
 | `heffatron.schedule.add(spec)` | Runs a Lua function at set times. See [Scheduled jobs](#scheduled-jobs). |
 | `heffatron.palette.add(spec)` | Adds a command to the command palette. See below. |
 | `heffatron.statusbar.left = { … }`, `.right = { … }` | What the status bar shows. See [Status bar, tooltip and chat card](#status-bar-tooltip-and-chat-card). |
@@ -315,12 +316,22 @@ heffatron.palette.add({
 })
 ```
 
+## Devices
+
+Every computer running heffatron2000 evaluates the same config, twice: its daemon keeps the agent settings and the jobs addressed to it, and each window keeps the theme, keys, palette and status bar. Two more files narrow settings to fewer places:
+
+- **`devices/<name>.lua`** runs after init.lua only on the computer called `<name>`, as `heffatron.device.name` gives it. It belongs in the folder's Git repository, so you can change one computer's settings from another, such as executable paths or a smaller font on the laptop.
+- **`local.lua`** runs last and is listed in the folder's `.gitignore`, for experiments and anything that must not leave this computer.
+
+For a one-off difference, test `heffatron.device` in init.lua, such as `if heffatron.device.capabilities.browser then … end`.
+
 ## Scheduled jobs
 
 ```lua
 -- Every weekday at 09:00, start a thread in a workspace of its own, without taking focus.
 heffatron.schedule.add({
   name = "Morning triage",
+  on = "laptop",
   at = "09:00",
   days = "weekdays",
   run = function(job)
@@ -330,19 +341,20 @@ heffatron.schedule.add({
     })
   end,
 })
-heffatron.schedule.add({ name = "Pull", every = "30m", run = function() … end })
+heffatron.schedule.add({ name = "Pull", on = { "pi", "laptop" }, every = "30m", run = function() … end })
 ```
 
 | | |
 |---|---|
 | `name` | Shown in errors and the palette; each job needs its own. |
+| `on` | Required: the computer it runs on, by its `heffatron.device.name`, a list of them, or `"all"`. A job without it is a config error, so a job always says where it runs. A name that matches no computer yet is kept for when one joins. |
 | `at` | A time of day, `"09:00"`, or a list of them, `{ "09:00", "17:30" }`. |
 | `every` | Instead of `at`: minutes or hours, such as `"15m"` or `"2h"`, counted from midnight, so `"45m"` runs at 00:00, 00:45 … 23:15. |
 | `days` | `"daily"` (default), `"weekdays"`, `"weekends"`, or a list such as `{ "mon", "fri" }`. |
 | `catch_up` | `false` skips a run missed while the computer slept, instead of running it on waking. Default `true`. |
 | `run` | The function, called with `{ name, at }` (`at` is when it fell due, `"YYYY-MM-DD HH:MM"`). It can do anything a key binding's function can, such as `heffatron.app` changes and palette steps. |
 
-Times are local. Jobs run in heffatron2000's daemon, so they run with no window open, and their workspace changes are there when you next open one. A run missed while the computer slept happens once when it wakes, however many it missed, unless the job sets `catch_up = false`; runs while the daemon was stopped are skipped. Jobs change when the config reloads. **Run scheduled job…** in the palette runs one now, to try it. An error in a job is shown with its name in an open window and written to `daemon.log` in the app's data folder. Palette steps a job asks for, such as `heffatron.ui.input`, need a window and are skipped without one.
+Times are local. Jobs run in heffatron2000's daemon, so they run with no window open, and their workspace changes are there when you next open one. A run missed while the computer slept happens once when it wakes, however many it missed, unless the job sets `catch_up = false`; runs while the daemon was stopped are skipped. Jobs change when the config reloads. **Run scheduled job…** in the palette lists every job with its computers, and runs one addressed to this computer now, to try it. An error in a job is shown with its name in an open window and written to `daemon.log` in the app's data folder. Palette steps a job asks for, such as `heffatron.ui.input`, need a window and are skipped without one.
 
 ## Navigation modes
 

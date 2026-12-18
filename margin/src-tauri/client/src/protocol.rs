@@ -364,6 +364,14 @@ pub enum Call {
     RunJob {
         name: String,
     },
+    /// `heffatron.git.branches` or `.worktrees` for a folder on the daemon's computer,
+    /// relative to `base`: `name` is "branches" or "worktrees".
+    Git {
+        name: String,
+        folder: String,
+        #[serde(default)]
+        base: Option<String>,
+    },
     /// Checks app actions that init.lua recorded, as `ht2 actions` does, and starts the
     /// chats they ask for. Answers with the accepted actions, numbered, for the window.
     CheckActions {

@@ -601,7 +601,7 @@ export function builtinCommands(context: PaletteContext): PaletteItem[] {
         items: (config?.jobs ?? []).map((job) => ({
           id: job.name,
           title: job.name,
-          description: job.summary,
+          description: `${job.summary} · on ${job.on.join(", ")}`,
           icon: icon(Clock),
           run: () => paletteApi.runJob(job.name),
         })),
