@@ -154,3 +154,41 @@ fn bad_jobs_are_config_errors_with_file_and_line() {
         "{error}"
     );
 }
+
+#[test]
+fn a_reload_never_runs_a_new_or_changed_job_for_a_time_already_past() {
+    let first = jobs(
+        r#"
+        heffatron.schedule.add({ name = "same", at = "09:00", run = function() end })
+        heffatron.schedule.add({ name = "moved", at = "10:00", run = function() end })
+        "#,
+    )
+    .unwrap()
+    .0;
+    let started = time("2026-12-18 08:00");
+    let before = config::reschedule(&[], &first, started);
+    // At 09:00:20 the config is saved: "moved" now says 09:00, and "added" is new.
+    let second = jobs(
+        r#"
+        heffatron.schedule.add({ name = "same", at = "09:00", run = function() end })
+        heffatron.schedule.add({ name = "moved", at = "09:00", run = function() end })
+        heffatron.schedule.add({ name = "added", at = "09:00", run = function() end })
+        "#,
+    )
+    .unwrap()
+    .0;
+    let reload = NaiveDateTime::parse_from_str("2026-12-18 09:00:20", "%Y-%m-%d %H:%M:%S").unwrap();
+    let after = config::reschedule(&before, &second, reload);
+    // The scheduler's last check was just before 09:00; this one runs at 09:00:30.
+    let last = NaiveDateTime::parse_from_str("2026-12-18 08:59:59", "%Y-%m-%d %H:%M:%S").unwrap();
+    let check = NaiveDateTime::parse_from_str("2026-12-18 09:00:30", "%Y-%m-%d %H:%M:%S").unwrap();
+    let ran: Vec<&str> = after
+        .iter()
+        .filter(|(job, since)| config::due(job, last.max(*since), check).is_some())
+        .map(|(job, _)| job.name.as_str())
+        .collect();
+    // The unchanged job still runs once for 09:00; the moved and added ones wait for tomorrow.
+    assert_eq!(ran, ["same"]);
+    assert_eq!(after[0].1, started);
+    assert_eq!(after[1].1, reload);
+}

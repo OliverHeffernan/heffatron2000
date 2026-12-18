@@ -245,6 +245,25 @@ pub struct Job {
     pub catch_up: bool,
 }
 
+/// The jobs a reload scheduled, each with when it was scheduled as it is now: an
+/// unchanged job keeps its time from `before`, and a new or changed one is from `now`,
+/// so a reload never runs a job for a time that passed before it.
+pub fn reschedule(
+    before: &[(Job, chrono::NaiveDateTime)],
+    jobs: &[Job],
+    now: chrono::NaiveDateTime,
+) -> Vec<(Job, chrono::NaiveDateTime)> {
+    jobs.iter()
+        .map(|job| {
+            let since = before
+                .iter()
+                .find(|(old, _)| old == job)
+                .map_or(now, |(_, since)| *since);
+            (job.clone(), since)
+        })
+        .collect()
+}
+
 /// How far back a check looks for a missed run, such as after the computer slept.
 const CATCH_UP_DAYS: i64 = 8;
 /// How late a run of a job without `catch_up` may still happen: about one check.

@@ -64,9 +64,10 @@ fn config_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
 #[derive(Default)]
 struct UserPalette(Mutex<Option<config::Session>>);
 
-/// The scheduled jobs of the last config that ran without errors.
+/// The scheduled jobs of the last config that ran without errors, each with when it was
+/// scheduled as it is now (see `config::reschedule`).
 #[derive(Default)]
-struct ScheduledJobs(Mutex<Vec<config::Job>>);
+struct ScheduledJobs(Mutex<Vec<(config::Job, chrono::NaiveDateTime)>>);
 
 /// A scheduled job that fell due, for the window to run with `schedule_run`.
 #[derive(Clone, serde::Serialize)]
@@ -88,8 +89,8 @@ fn run_schedule(app: AppHandle) {
         std::thread::sleep(std::time::Duration::from_secs(wait.min(30)));
         let now = Local::now().naive_local();
         let jobs = app.state::<ScheduledJobs>().0.lock().unwrap().clone();
-        for job in &jobs {
-            if let Some(at) = config::due(job, last, now) {
+        for (job, since) in &jobs {
+            if let Some(at) = config::due(job, last.max(*since), now) {
                 let due = DueJob {
                     name: job.name.clone(),
                     at: at.format("%Y-%m-%d %H:%M").to_string(),
@@ -110,7 +111,10 @@ fn reload(app: &AppHandle, dir: &std::path::Path) -> config::Loaded {
     }
     if let Some(config) = &loaded.config {
         browser::set_keymap(&config.keymap);
-        *app.state::<ScheduledJobs>().0.lock().unwrap() = config.jobs.clone();
+        let scheduled = app.state::<ScheduledJobs>();
+        let mut jobs = scheduled.0.lock().unwrap();
+        *jobs = config::reschedule(&jobs, &config.jobs, chrono::Local::now().naive_local());
+        drop(jobs);
         app.state::<Arc<Service>>().apply_config(config);
     }
     loaded
