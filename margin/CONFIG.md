@@ -339,9 +339,10 @@ heffatron.schedule.add({ name = "Pull", every = "30m", run = function() … end 
 | `at` | A time of day, `"09:00"`, or a list of them, `{ "09:00", "17:30" }`. |
 | `every` | Instead of `at`: minutes or hours, such as `"15m"` or `"2h"`, counted from midnight, so `"45m"` runs at 00:00, 00:45 … 23:15. |
 | `days` | `"daily"` (default), `"weekdays"`, `"weekends"`, or a list such as `{ "mon", "fri" }`. |
+| `catch_up` | `false` skips a run missed while the computer slept, instead of running it on waking. Default `true`. |
 | `run` | The function, called with `{ name, at }` (`at` is when it fell due, `"YYYY-MM-DD HH:MM"`). It can do anything a key binding's function can, such as `heffatron.app` changes and palette steps. |
 
-Times are local. Jobs run only while the app is open, and a run missed while the computer slept happens once when it wakes, however many it missed; runs while the app was closed are skipped. Jobs change when the config reloads. **Run scheduled job…** in the palette runs one now, to try it. An error in a job is shown with its name.
+Times are local. Jobs run only while the app is open, and a run missed while the computer slept happens once when it wakes, however many it missed, unless the job sets `catch_up = false`; runs while the app was closed are skipped. Jobs change when the config reloads. **Run scheduled job…** in the palette runs one now, to try it. An error in a job is shown with its name.
 
 ## Navigation modes
 

@@ -24,12 +24,26 @@ fn jobs_fall_due_on_their_days_at_their_times_or_intervals() {
         heffatron.schedule.add({ name = "standup", at = { "09:00", "17:30" }, days = "weekdays", run = run })
         heffatron.schedule.add({ name = "poll", every = "45m", run = run })
         heffatron.schedule.add({ name = "fridays", at = "8:05", days = { "fri", "Sunday" }, run = run })
+        heffatron.schedule.add({ name = "on time", at = "09:00", days = "weekdays", catch_up = false, run = run })
         "#,
     )
     .unwrap();
-    let [standup, poll, fridays] = &jobs[..] else {
+    let [standup, poll, fridays, on_time] = &jobs[..] else {
         panic!("{jobs:?}")
     };
+    assert!(standup.catch_up && !on_time.catch_up);
+    // Without catch_up, the check just after a run's time still runs it...
+    assert_eq!(
+        due(on_time, "2026-12-21 08:59", "2026-12-21 09:00").as_deref(),
+        Some("Mon 2026-12-21 09:00")
+    );
+    assert_eq!(
+        due(on_time, "2026-12-21 08:59", "2026-12-21 09:01").as_deref(),
+        Some("Mon 2026-12-21 09:00")
+    );
+    // ...but one missed while asleep is skipped, as is one minutes late.
+    assert_eq!(due(on_time, "2026-12-18 08:00", "2026-12-21 12:00"), None);
+    assert_eq!(due(on_time, "2026-12-21 08:30", "2026-12-21 09:05"), None);
     assert_eq!(standup.summary, "weekdays at 09:00, 17:30");
     assert_eq!(fridays.summary, "fri, Sunday at 8:05");
 
@@ -115,6 +129,10 @@ fn bad_jobs_are_config_errors_with_file_and_line() {
         (
             r#"{ name = "a", at = "9:00", run = f, when = 1 }"#,
             "unknown field",
+        ),
+        (
+            r#"{ name = "a", at = "9:00", run = f, catch_up = "no" }"#,
+            "catch_up must be",
         ),
     ] {
         let error = jobs(&format!(

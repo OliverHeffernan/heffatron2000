@@ -241,10 +241,14 @@ pub struct Job {
     pub days: [bool; 7],
     /// How it is written, such as "weekdays at 09:00", for the palette.
     pub summary: String,
+    /// A run missed while the computer slept happens late, on waking; false skips it.
+    pub catch_up: bool,
 }
 
 /// How far back a check looks for a missed run, such as after the computer slept.
 const CATCH_UP_DAYS: i64 = 8;
+/// How late a run of a job without `catch_up` may still happen: about one check.
+const ON_TIME_SECONDS: i64 = 90;
 
 /// The latest time `job` falls due after `after` and up to and including `until`, local
 /// time. A job missed several times while the computer slept runs once, for the latest.
@@ -257,7 +261,11 @@ pub fn due(
     if until <= after {
         return None;
     }
-    let after = after.max(until - Duration::days(CATCH_UP_DAYS));
+    let after = if job.catch_up {
+        after.max(until - Duration::days(CATCH_UP_DAYS))
+    } else {
+        after.max(until - Duration::seconds(ON_TIME_SECONDS))
+    };
     let minutes: Vec<u32> = match job.every {
         Some(step) if step > 0 => (0..24 * 60).step_by(step as usize).collect(),
         _ => job.times.clone(),
@@ -528,7 +536,7 @@ local day_sets = {
   weekdays = { false, true, true, true, true, true, false },
   weekends = { true, false, false, false, false, false, true },
 }
-local job_fields = { name = true, at = true, every = true, days = true, run = true }
+local job_fields = { name = true, at = true, every = true, days = true, run = true, catch_up = true }
 local function clock(text)
   if type(text) ~= "string" then return nil end
   local h, m = text:match("^(%d%d?):(%d%d)$")
@@ -541,7 +549,7 @@ function api.schedule.add(spec)
   local function fail(problem) error("heffatron.schedule.add: " .. problem, 3) end
   if type(spec) ~= "table" then fail('takes a table such as { name = "Standup", at = "09:00", run = function() end }') end
   for key in pairs(spec) do
-    if not job_fields[key] then fail(("unknown field %q: use name, at, every, days or run"):format(tostring(key))) end
+    if not job_fields[key] then fail(("unknown field %q: use name, at, every, days, catch_up or run"):format(tostring(key))) end
   end
   if type(spec.name) ~= "string" or not spec.name:match("%S") then fail("a job needs a name") end
   local name = ("job %q"):format(spec.name)
@@ -552,7 +560,8 @@ function api.schedule.add(spec)
   if (spec.at == nil) == (spec.every == nil) then
     fail(name .. ' needs at, such as "09:00" or { "09:00", "17:30" }, or every, such as "15m" or "2h"; give it one')
   end
-  local job = { name = spec.name, times = {}, run = spec.run }
+  if spec.catch_up ~= nil and type(spec.catch_up) ~= "boolean" then fail(name .. ": catch_up must be true or false") end
+  local job = { name = spec.name, times = {}, run = spec.run, catch_up = spec.catch_up ~= false }
   local when
   if spec.at ~= nil then
     local list = type(spec.at) == "table" and spec.at or { spec.at }
@@ -1580,6 +1589,7 @@ fn run(
                     every: job.get("every")?,
                     days: days.try_into().unwrap_or([true; 7]),
                     summary: job.get("summary")?,
+                    catch_up: job.get("catch_up")?,
                 })
             })
             .collect::<mlua::Result<_>>()?,
