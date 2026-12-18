@@ -1,13 +1,18 @@
-const key = "ht2.shell";
+import { getPreference, preference, setPreference } from "./preferences";
 
-/** The name a new terminal tab shows until its program is known: the shell the last new
- *  terminal on this device started, such as zsh, so the name does not flick over to it. */
+/** The shell the last new terminal started, such as zsh. The daemon runs every terminal,
+ *  so every device shares it. */
+const shell = preference<string>({
+  key: "shell",
+  shared: true,
+  fallback: "Terminal",
+  legacy: { key: "ht2.shell", read: (raw) => raw || undefined },
+});
+
+/** The name a new terminal tab shows until its program is known, so the name does not
+ *  flick over to the shell. */
 export function shellName() {
-  try {
-    return localStorage.getItem(key) || "Terminal";
-  } catch {
-    return "Terminal";
-  }
+  return getPreference(shell);
 }
 
 const shells = new Set([
@@ -17,10 +22,5 @@ const shells = new Set([
 
 /** Remembers the program a terminal started with, if it is a shell. */
 export function rememberShell(program: string) {
-  if (!shells.has(program)) return;
-  try {
-    if (localStorage.getItem(key) !== program) localStorage.setItem(key, program);
-  } catch {
-    // Without storage, new tabs keep the generic name.
-  }
+  if (shells.has(program)) setPreference(shell, program);
 }

@@ -1,21 +1,21 @@
-const key = "ht2.palette.recent";
+import { getPreference, preference, setPreference } from "../../lib/preferences";
+
 const kept = 60;
+const strings = (value: unknown) =>
+  Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+/** Recently used palette items, shared by every device. */
+const recent = preference<string[]>({
+  key: "palette.recent",
+  shared: true,
+  fallback: [],
+  legacy: { key: "ht2.palette.recent", read: (raw) => strings(JSON.parse(raw)) },
+});
 
 /** Paths of recently used palette items, most recent first, such as "theme/ocean". */
 export function recentItems(): string[] {
-  try {
-    const saved = JSON.parse(localStorage.getItem(key) ?? "[]");
-    return Array.isArray(saved) ? saved.filter((item) => typeof item === "string") : [];
-  } catch {
-    return [];
-  }
+  return strings(getPreference(recent));
 }
 
 export function markUsed(path: string) {
-  try {
-    const next = [path, ...recentItems().filter((item) => item !== path)].slice(0, kept);
-    localStorage.setItem(key, JSON.stringify(next));
-  } catch {
-    /* Ranking by recent use is only a convenience. */
-  }
+  setPreference(recent, [path, ...recentItems().filter((item) => item !== path)].slice(0, kept));
 }

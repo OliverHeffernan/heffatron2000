@@ -4,6 +4,7 @@ import { AllTasks, OpenSubThread, SelectThread } from "../../lib/allTasks";
 import { openLink } from "../../lib/browser";
 import { interruptible, needsYou, working } from "../../lib/format";
 import { useRendered } from "../../lib/luaUi";
+import { preference, usePreference } from "../../lib/preferences";
 import { useThreadInfo, type ThreadInfo } from "../../lib/threadInfo";
 import { CardRows } from "../app/Segments";
 import type { Task } from "../../lib/types";
@@ -11,7 +12,13 @@ import { subThreadStatus, SubThreadStatusIcon } from "../messages/SubThreadMessa
 import "./ThreadInfoPanel.css";
 
 /** Remembers, for every chat, whether the panel is folded to its chip. */
-const collapsedKey = "thread-info-collapsed";
+/** Whether this device folds thread info to a chip. */
+const foldedPreference = preference<boolean>({
+  key: "thread-info.folded",
+  shared: false,
+  fallback: false,
+  legacy: { key: "thread-info-collapsed", read: (raw) => raw === "1" },
+});
 /** Narrower panes than this show only the chip. */
 const narrowWidth = 560;
 /** How long the panel takes to fade out once there is nothing to show; matches the CSS. */
@@ -100,11 +107,7 @@ export function ThreadInfoPanel({ task }: { task: Task }) {
   const openSubThread = openInModal ?? selectThread;
   const busy = interruptible(task);
   const info = useThreadInfo(task.archived ? "" : task.worktreePath, busy);
-  const [folded, setFolded] = useState(() => localStorage.getItem(collapsedKey) === "1");
-  const fold = (value: boolean) => {
-    setFolded(value);
-    localStorage.setItem(collapsedKey, value ? "1" : "0");
-  };
+  const [folded, fold] = usePreference(foldedPreference);
 
   const host = useRef<HTMLDivElement>(null);
   const [narrow, setNarrow] = useState(false);

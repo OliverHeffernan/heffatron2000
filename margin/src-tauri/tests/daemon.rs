@@ -463,3 +463,168 @@ async fn app_actions_type_into_the_terminal_a_window_shows_in_that_tab() {
     output_until(&mut events, &session, "typed-$((40+2))").await;
     daemon.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_device_shows_its_own_workspace_and_keeps_its_own_preferences() {
+    use ht2_client::{
+        layout::{Workspace, Workspaces},
+        protocol::{Preferences, VersionedWorkspaces, WorkspacesEdit},
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (daemon, address) = start(data.path()).await;
+    let device = |id: &str| Device {
+        id: id.into(),
+        name: id.into(),
+        kind: DeviceKind::Desktop,
+    };
+    let laptop = Client::connect(&LocalSocket, &address, device("laptop"), vec![], None)
+        .await
+        .unwrap();
+    let space = |id: &str| Workspace {
+        id: id.into(),
+        name: id.into(),
+        folder: "/".into(),
+        layout: None,
+        opened_by: None,
+    };
+    let two = Workspaces {
+        workspaces: vec![space("one"), space("two")],
+        active: "two".into(),
+    };
+    let made: WorkspacesEdit = laptop
+        .call_as(Call::SetWorkspaces {
+            base: 0,
+            state: two.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(made.accepted);
+
+    // A new device starts on the workspace the last device used showed.
+    let desk = Client::connect(&LocalSocket, &address, device("desk"), vec![], None)
+        .await
+        .unwrap();
+    let seen: VersionedWorkspaces = desk.call_as(Call::Workspaces).await.unwrap();
+    assert_eq!(seen.state.active, "two");
+    let mut laptop_events = laptop.events();
+
+    // Switching workspace on one device, even from an old version, leaves the other where
+    // it was and changes nothing they share.
+    let switched: WorkspacesEdit = desk
+        .call_as(Call::SetWorkspaces {
+            base: 0,
+            state: Workspaces {
+                active: "one".into(),
+                ..two.clone()
+            },
+        })
+        .await
+        .unwrap();
+    assert!(switched.accepted);
+    assert_eq!(switched.version, made.version);
+    assert_eq!(on(&desk).await, "one");
+    assert_eq!(on(&laptop).await, "two");
+
+    // A shared change reaches both, each still on its own workspace.
+    let renamed = Workspaces {
+        workspaces: vec![
+            space("one"),
+            Workspace {
+                name: "Two".into(),
+                ..space("two")
+            },
+        ],
+        active: "one".into(),
+    };
+    let edit: WorkspacesEdit = desk
+        .call_as(Call::SetWorkspaces {
+            base: made.version,
+            state: renamed,
+        })
+        .await
+        .unwrap();
+    assert!(edit.accepted);
+    let heard = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(Event::Workspaces(spaces)) = laptop_events.recv().await {
+                return spaces;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(heard.state.workspaces[1].name, "Two");
+    assert_eq!(heard.state.active, "two");
+
+    // A device's own preferences stay on it; shared ones reach every device.
+    set(&laptop, "sidebar.width", 300.into(), false)
+        .await
+        .unwrap();
+    set(&desk, "sidebar.width", 200.into(), false)
+        .await
+        .unwrap();
+    set(&desk, "draft.t1", "Half a thought".into(), true)
+        .await
+        .unwrap();
+    let heard = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut keys = Vec::new();
+        loop {
+            if let Ok(Event::Preference(change)) = laptop_events.recv().await {
+                keys.push((change.key.clone(), change.value.clone()));
+                if change.key == "draft.t1" {
+                    return keys;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    // The laptop hears its own width and the shared draft, never the desk's width.
+    assert_eq!(
+        heard,
+        vec![
+            ("sidebar.width".to_string(), Some(300.into())),
+            ("draft.t1".to_string(), Some("Half a thought".into())),
+        ]
+    );
+    let prefs: Preferences = laptop.call_as(Call::Preferences).await.unwrap();
+    assert_eq!(prefs.device["sidebar.width"], 300);
+    assert_eq!(prefs.shared["draft.t1"], "Half a thought");
+
+    // Both survive the daemon, and so does where each device was.
+    daemon.shutdown().await;
+    drop((laptop, desk));
+    let again = Daemon::open(data.path().to_path_buf(), None).unwrap();
+    let prefs = again.preferences("desk");
+    assert_eq!(prefs.device["sidebar.width"], 200);
+    assert_eq!(prefs.shared["draft.t1"], "Half a thought");
+    assert_eq!(again.workspaces_for("desk").state.active, "one");
+    assert_eq!(again.workspaces_for("laptop").state.active, "two");
+    // Forgetting a draft removes it.
+    again
+        .set_preference("desk", "draft.t1".into(), None, true)
+        .unwrap();
+    let prefs = again.preferences("desk");
+    assert!(!prefs.shared.contains_key("draft.t1"));
+}
+
+async fn on(client: &Client) -> String {
+    let spaces: ht2_client::protocol::VersionedWorkspaces =
+        client.call_as(Call::Workspaces).await.unwrap();
+    spaces.state.active
+}
+
+async fn set(
+    client: &Client,
+    key: &str,
+    value: serde_json::Value,
+    shared: bool,
+) -> Result<serde_json::Value, String> {
+    client
+        .call(Call::SetPreference {
+            key: key.into(),
+            value: Some(value),
+            shared,
+        })
+        .await
+}

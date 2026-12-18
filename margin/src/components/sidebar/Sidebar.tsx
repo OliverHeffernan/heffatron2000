@@ -1,9 +1,19 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { preference, usePreference } from "../../lib/preferences";
 import "./Sidebar.css";
 
-const key = "margin.sidebar-width";
 const maximum = () => Math.max(168, Math.min(520, window.innerWidth - 360));
 const clamp = (width: number) => Math.max(168, Math.min(maximum(), width));
+/** The width the sidebar was dragged to on this device. */
+const savedWidth = preference<number>({
+  key: "sidebar.width",
+  shared: false,
+  fallback: 224,
+  legacy: {
+    key: "margin.sidebar-width",
+    read: (raw) => (Number.isFinite(Number(raw)) && Number(raw) >= 168 ? Number(raw) : undefined),
+  },
+});
 
 /** Open takes room beside the panes; peek floats over them without resizing them. */
 export type SidebarState = "open" | "closed" | "peek";
@@ -21,24 +31,20 @@ interface SidebarProps {
  *  closed and floats the sidebar over the panes. */
 export function Sidebar({ right, state, children, onMouseEnter, onMouseLeave }: SidebarProps) {
   const [resizing, setResizing] = useState(false);
-  const [width, setWidth] = useState(() => {
-    try {
-      const saved = Number(localStorage.getItem(key));
-      return clamp(Number.isFinite(saved) && saved >= 168 ? saved : 224);
-    } catch {
-      return 224;
-    }
-  });
+  const [saved, save] = usePreference(savedWidth);
+  /** The width while dragging, kept once the drag ends. */
+  const [dragged, setDragged] = useState<number | null>(null);
+  const [, setWindowWidth] = useState(window.innerWidth);
+  const width = clamp(dragged ?? saved);
   const drag = useRef<{ x: number; width: number } | null>(null);
   useEffect(() => {
-    try {
-      localStorage.setItem(key, String(width));
-    } catch {
-      /* Width still works for this session. */
+    if (!resizing && dragged !== null) {
+      save(dragged);
+      setDragged(null);
     }
-  }, [width]);
+  }, [resizing, dragged]);
   useEffect(() => {
-    const resize = () => setWidth((value) => clamp(value));
+    const resize = () => setWindowWidth(window.innerWidth);
     window.addEventListener("resize", resize);
     return () => window.removeEventListener("resize", resize);
   }, []);
@@ -77,7 +83,7 @@ export function Sidebar({ right, state, children, onMouseEnter, onMouseLeave }: 
         }}
         onPointerMove={(event) => {
           if (drag.current)
-            setWidth(
+            setDragged(
               clamp(drag.current.width + (event.clientX - drag.current.x) * (right ? -1 : 1)),
             );
         }}
@@ -95,18 +101,18 @@ export function Sidebar({ right, state, children, onMouseEnter, onMouseLeave }: 
           drag.current = null;
           setResizing(false);
         }}
-        onDoubleClick={() => setWidth(clamp(224))}
+        onDoubleClick={() => save(224)}
         onKeyDown={(event) => {
           const step = event.shiftKey ? 30 : 10;
           if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
           event.preventDefault();
-          setWidth((value) =>
+          save(
             clamp(
               event.key === "Home"
                 ? 168
                 : event.key === "End"
                   ? maximum()
-                  : value + (event.key === "ArrowRight" ? step : -step) * (right ? -1 : 1),
+                  : width + (event.key === "ArrowRight" ? step : -step) * (right ? -1 : 1),
             ),
           );
         }}

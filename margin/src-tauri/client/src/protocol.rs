@@ -348,6 +348,18 @@ pub enum Call {
         base: u64,
         state: Workspaces,
     },
+    /// What this device keeps: values shared by every device, and its own, as a
+    /// [`Preferences`].
+    Preferences,
+    /// Keeps `value` under `key`, for this device only unless `shared`; None forgets it.
+    /// Every client of the same scope hears it as [`Event::Preference`].
+    SetPreference {
+        key: String,
+        #[serde(default)]
+        value: Option<Value>,
+        #[serde(default)]
+        shared: bool,
+    },
     /// The pane with keyboard focus on this client, which "active" app actions act on.
     Focus {
         #[serde(default)]
@@ -411,8 +423,11 @@ pub enum Event {
     Heff(Box<Task>),
     /// Output from a terminal, or its exit.
     Terminal(TerminalEvent),
-    /// The workspaces changed, a [`VersionedWorkspaces`].
+    /// The workspaces changed, a [`VersionedWorkspaces`]. `active` is the workspace this
+    /// device shows: each device keeps its own.
     Workspaces(VersionedWorkspaces),
+    /// A preference changed, shared or for this device.
+    Preference(PreferenceChange),
     /// Something only a window can do, such as bringing a tab forward, loading a browser
     /// tab's page or showing a message. `raise` brings the window to the front.
     Window(Value),
@@ -436,4 +451,25 @@ pub struct WorkspacesEdit {
     /// The current workspaces, when the edit was refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<Workspaces>,
+}
+
+/// What a device keeps in its daemon instead of on itself: views, recents and drafts.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Preferences {
+    /// The same on every device, such as recent palette commands and message drafts.
+    pub shared: serde_json::Map<String, Value>,
+    /// This device's own, such as the sidebar's width.
+    pub device: serde_json::Map<String, Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PreferenceChange {
+    pub key: String,
+    /// None when it was forgotten.
+    #[serde(default)]
+    pub value: Option<Value>,
+    pub shared: bool,
+    /// The device it belongs to, for a device's own; clients only hear their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
 }

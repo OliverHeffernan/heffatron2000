@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { CircleAlert } from "lucide-react";
 import { toNewAttachment, useAttachments } from "../../hooks/useAttachments";
+import { useDraft } from "../../hooks/useDraft";
 import { useStickToBottom } from "../../hooks/useStickToBottom";
 import { OpenSubThread } from "../../lib/allTasks";
 import { api } from "../../lib/api";
@@ -43,7 +44,7 @@ export const openSubThreadEvent = "opensubthread";
 export function ChatWidget(props: ChatWidgetProps) {
   const { task, update, openReference, openThread } = props;
   const agent = useHarnessName(task.harness);
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useDraft(task.id);
   const attachments = useAttachments();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);

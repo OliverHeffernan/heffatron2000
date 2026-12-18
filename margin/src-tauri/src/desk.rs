@@ -14,9 +14,10 @@ use crate::{
 use chrono::NaiveDateTime;
 use ht2_client::{
     layout::{self, Tab, Widget, Workspaces},
-    protocol::{Event, VersionedWorkspaces, WorkspacesEdit},
+    protocol::{Event, PreferenceChange, Preferences, VersionedWorkspaces, WorkspacesEdit},
 };
 use serde::Serialize;
+use serde_json::Value;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -72,6 +73,8 @@ pub(crate) struct Desk {
     focused: Mutex<Option<String>>,
     /// The terminal session each terminal tab shows, once a window has started it.
     shells: Mutex<HashMap<String, String>>,
+    prefs_path: PathBuf,
+    prefs: Mutex<Saved>,
     /// The last config that loaded, for its scheduled jobs.
     config: Mutex<Option<config::Session>>,
     jobs: Mutex<Vec<(config::Job, NaiveDateTime)>>,
@@ -84,8 +87,15 @@ impl Desk {
             .ok()
             .and_then(|body| serde_json::from_slice(&body).ok())
             .unwrap_or_default();
+        let prefs_path = data_dir.join("preferences.json");
+        let prefs = std::fs::read(&prefs_path)
+            .ok()
+            .and_then(|body| serde_json::from_slice(&body).ok())
+            .unwrap_or_default();
         Self {
             path,
+            prefs_path,
+            prefs: Mutex::new(prefs),
             spaces: Mutex::new(spaces),
             focused: Mutex::default(),
             shells: Mutex::default(),
@@ -116,6 +126,36 @@ impl Desk {
     }
 }
 
+/// Preferences as `preferences.json` keeps them: shared ones, and each device's by its ID.
+#[derive(Default, Serialize, serde::Deserialize)]
+struct Saved {
+    shared: serde_json::Map<String, Value>,
+    devices: HashMap<String, serde_json::Map<String, Value>>,
+}
+
+/// The device preference holding the workspace a device shows.
+const SHOWN: &str = "workspace";
+
+/// Writes `body` to `path` through a temporary file, so a crash never leaves half of it.
+fn save(path: &Path, body: &[u8]) {
+    let temporary = path.with_extension("json.new");
+    if std::fs::write(&temporary, body)
+        .and_then(|()| std::fs::rename(&temporary, path))
+        .is_err()
+    {
+        eprintln!("ht2 daemon: could not save {}", path.display());
+    }
+}
+
+/// The workspaces without which one is on screen, to tell an edit of what every device
+/// shares from one device switching workspace.
+fn shared_part(state: &Workspaces) -> Workspaces {
+    Workspaces {
+        workspaces: state.workspaces.clone(),
+        active: String::new(),
+    }
+}
+
 /// A local time as "YYYY-MM-DD HH:MM", as jobs are told when they fell due.
 fn minute(time: NaiveDateTime) -> String {
     time.format("%Y-%m-%d %H:%M").to_string()
@@ -124,6 +164,94 @@ fn minute(time: NaiveDateTime) -> String {
 impl Daemon {
     pub fn workspaces(&self) -> VersionedWorkspaces {
         self.desk.spaces.lock().unwrap().clone()
+    }
+
+    /// The workspaces as `device` sees them, with the one it shows on screen.
+    pub fn workspaces_for(&self, device: &str) -> VersionedWorkspaces {
+        let mut spaces = self.workspaces();
+        spaces.state.active = self.shown(device, &spaces.state);
+        spaces
+    }
+
+    /// The workspace `device` shows: its own choice while that workspace exists, else
+    /// the one the device used last shows, which is also what a new device starts with.
+    fn shown(&self, device: &str, state: &Workspaces) -> String {
+        let prefs = self.desk.prefs.lock().unwrap();
+        prefs
+            .devices
+            .get(device)
+            .and_then(|own| own.get(SHOWN))
+            .and_then(Value::as_str)
+            .filter(|id| state.get(id).is_some())
+            .map_or_else(|| state.active.clone(), String::from)
+    }
+
+    /// An event as `device` hears it: workspaces with its own on screen, and only shared
+    /// preferences and its own.
+    pub(crate) fn for_device(&self, event: Event, device: &str) -> Option<Event> {
+        match event {
+            Event::Workspaces(mut spaces) => {
+                spaces.state.active = self.shown(device, &spaces.state);
+                Some(Event::Workspaces(spaces))
+            }
+            Event::Preference(change)
+                if change
+                    .device
+                    .as_deref()
+                    .is_some_and(|owner| owner != device) =>
+            {
+                None
+            }
+            event => Some(event),
+        }
+    }
+
+    pub fn preferences(&self, device: &str) -> Preferences {
+        let prefs = self.desk.prefs.lock().unwrap();
+        Preferences {
+            shared: prefs.shared.clone(),
+            device: prefs.devices.get(device).cloned().unwrap_or_default(),
+        }
+    }
+
+    /// Keeps a preference, shared or `device`'s own, and tells the clients that see it.
+    pub fn set_preference(
+        &self,
+        device: &str,
+        key: String,
+        value: Option<Value>,
+        shared: bool,
+    ) -> Result<(), String> {
+        if key.is_empty() || key.len() > 200 {
+            return Err("A preference needs a name of 1 to 200 characters.".into());
+        }
+        self.store_preference(device, &key, value.clone(), shared);
+        let _ = self.events.send(Event::Preference(PreferenceChange {
+            key,
+            value,
+            shared,
+            device: (!shared).then(|| device.to_string()),
+        }));
+        Ok(())
+    }
+
+    fn store_preference(&self, device: &str, key: &str, value: Option<Value>, shared: bool) {
+        let mut prefs = self.desk.prefs.lock().unwrap();
+        let map = if shared {
+            &mut prefs.shared
+        } else {
+            prefs.devices.entry(device.into()).or_default()
+        };
+        let changed = match value {
+            Some(value) => map.insert(key.into(), value.clone()).as_ref() != Some(&value),
+            None => map.remove(key).is_some(),
+        };
+        if changed {
+            save(
+                &self.desk.prefs_path,
+                &serde_json::to_vec(&*prefs).unwrap_or_default(),
+            );
+        }
     }
 
     pub fn focus(&self, pane: Option<String>) {
@@ -149,14 +277,10 @@ impl Daemon {
     fn commit(&self, spaces: &mut VersionedWorkspaces, state: Workspaces, tasks: &[Task]) {
         spaces.version += 1;
         spaces.state = state;
-        let body = serde_json::to_vec(&*spaces).unwrap_or_default();
-        let temporary = self.desk.path.with_extension("json.new");
-        if std::fs::write(&temporary, body)
-            .and_then(|()| std::fs::rename(&temporary, &self.desk.path))
-            .is_err()
-        {
-            eprintln!("ht2 daemon: could not save {}", self.desk.path.display());
-        }
+        save(
+            &self.desk.path,
+            &serde_json::to_vec(&*spaces).unwrap_or_default(),
+        );
         let focused = self.desk.focused.lock().unwrap().clone();
         let _ = self
             .service
@@ -164,20 +288,42 @@ impl Daemon {
         let _ = self.events.send(Event::Workspaces(spaces.clone()));
     }
 
-    /// A client's edit, accepted only if nothing else changed the workspaces since the
-    /// version it started from.
-    pub fn set_workspaces(&self, base: u64, state: Workspaces) -> WorkspacesEdit {
+    /// `device`'s edit. Switching workspace is its own and always accepted; a change to
+    /// what every device shares is accepted only if nothing else changed the workspaces
+    /// since the version it started from.
+    pub fn set_workspaces(&self, device: &str, base: u64, state: Workspaces) -> WorkspacesEdit {
         let tasks = self.tasks();
         let mut spaces = self.desk.spaces.lock().unwrap();
-        if base != spaces.version {
+        let shared = shared_part(&state) != shared_part(&spaces.state);
+        if shared && base != spaces.version {
+            let mut current = spaces.state.clone();
+            current.active = self.shown(device, &current);
             return WorkspacesEdit {
                 accepted: false,
                 version: spaces.version,
-                state: Some(spaces.state.clone()),
+                state: Some(current),
             };
         }
-        if state != spaces.state {
+        // The workspace on screen for actions that name "active" is the one on the
+        // device used last.
+        self.store_preference(
+            device,
+            SHOWN,
+            Some(Value::String(state.active.clone())),
+            false,
+        );
+        if shared {
             self.commit(&mut spaces, state, &tasks);
+        } else if spaces.state.active != state.active {
+            spaces.state.active = state.active;
+            save(
+                &self.desk.path,
+                &serde_json::to_vec(&*spaces).unwrap_or_default(),
+            );
+            let focused = self.desk.focused.lock().unwrap().clone();
+            let _ =
+                self.service
+                    .set_layout(apply::report(&spaces.state, focused.as_deref(), &tasks));
         }
         WorkspacesEdit {
             accepted: true,

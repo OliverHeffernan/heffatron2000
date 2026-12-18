@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type SetStateAction } from "react";
 import { homeDir } from "@tauri-apps/api/path";
 import { FolderPlus, LoaderCircle, Minus, PanelLeft } from "lucide-react";
 import { useAppState } from "../../hooks/useAppState";
@@ -23,6 +23,7 @@ import {
 } from "../../lib/layout";
 import { useKeyAction, useKeymap, usePendingChord } from "../../lib/keymap";
 import { renderUi, setUiHost } from "../../lib/luaUi";
+import { preference, usePreference } from "../../lib/preferences";
 import { screenState } from "../../lib/screenState";
 import { useTabInfoVersion } from "../../lib/tabInfo";
 import { useThreadInfoVersion } from "../../lib/threadInfo";
@@ -53,8 +54,13 @@ import { macTitlebar, TitlebarSpacer } from "./TitlebarSpacer";
 /** The pane holding keyboard focus, if any. */
 const focusedPaneId = () =>
   document.activeElement?.closest<HTMLElement>("[data-pane-id]")?.dataset.paneId;
-// The key predates workspaces; keeping it keeps everyone's open or closed choice.
-const sidebarKey = "margin.threads-window";
+/** Whether this device shows the sidebar beside the panes. */
+const sidebarShown = preference<boolean>({
+  key: "sidebar.shown",
+  shared: false,
+  fallback: true,
+  legacy: { key: "margin.threads-window", read: (raw) => raw !== "hidden" },
+});
 
 /** A tab to focus once its workspace shows it; each new nonce focuses it once. */
 interface FocusRequest {
@@ -76,13 +82,11 @@ export function App() {
   const workspace = workspaces.find((item) => item.id === active);
   const newWorkspaces = useEntering(workspaces.map((item) => item.id), loaded);
   const [navMode, setNavMode] = useState("workspaces");
-  const [sidebarOpen, setSidebarOpen] = useState(() => {
-    try {
-      return localStorage.getItem(sidebarKey) !== "hidden";
-    } catch {
-      return true;
-    }
-  });
+  const [sidebarOpen, saveSidebarOpen] = usePreference(sidebarShown);
+  const sidebarOpenNow = useRef(sidebarOpen);
+  sidebarOpenNow.current = sidebarOpen;
+  const setSidebarOpen = (action: SetStateAction<boolean>) =>
+    saveSidebarOpen(typeof action === "function" ? action(sidebarOpenNow.current) : action);
   const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(null);
   // A sub-thread to open over its top-level thread's chat once that chat is showing.
   const [reveal, setReveal] = useState<{ root: string; id: string } | null>(null);
@@ -155,13 +159,6 @@ export function App() {
   /** Workspaces off screen whose terminals must start, to be typed into. */
   const [awake, setAwake] = useState<ReadonlySet<string>>(new Set());
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(sidebarKey, sidebarOpen ? "shown" : "hidden");
-    } catch {
-      /* The choice still holds for this session. */
-    }
-  }, [sidebarOpen]);
   // A closed sidebar pops out over the panes, without resizing them, while the pointer is
   // on its button or on it, and while WORKSPACES mode was entered from the panes.
   const [hoverPeek, setHoverPeek] = useState(false);

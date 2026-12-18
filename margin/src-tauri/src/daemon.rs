@@ -265,6 +265,7 @@ impl Daemon {
                 });
             }
         }
+        let (daemon, device) = (self.clone(), hello.device.id.clone());
         tokio::spawn(async move {
             loop {
                 let frame = tokio::select! {
@@ -273,7 +274,10 @@ impl Daemon {
                         None => break,
                     },
                     event = events.recv() => match event {
-                        Ok(event) => DaemonFrame::Event { event },
+                        Ok(event) => match daemon.for_device(event, &device) {
+                            Some(event) => DaemonFrame::Event { event },
+                            None => continue,
+                        },
                         // A client that missed events would show stale state, so it is
                         // disconnected and reconnects with a fresh snapshot.
                         Err(_) => break,
@@ -317,9 +321,10 @@ impl Daemon {
                 }
             };
             let (daemon, replies, shells) = (self.clone(), replies.clone(), shells.clone());
+            let device = hello.device.id.clone();
             let opens_shell = matches!(call, Call::OpenTerminal { .. });
             tokio::spawn(async move {
-                let result = daemon.clone().handle(call).await;
+                let result = daemon.clone().handle(device, call).await;
                 if let (true, Ok(Value::String(session))) = (opens_shell, &result) {
                     match shells.lock().unwrap().as_mut() {
                         Some(shells) => shells.push(session.clone()),
@@ -350,7 +355,7 @@ impl Daemon {
             .retain(|_, (to, _)| *to != connection);
     }
 
-    async fn handle(self: Arc<Self>, call: Call) -> Result<Value, String> {
+    async fn handle(self: Arc<Self>, device: String, call: Call) -> Result<Value, String> {
         let service = self.service.clone();
         let terminals = self.terminals.clone();
         // Most calls read the store, run Git or start processes; keep them off the
@@ -708,11 +713,20 @@ impl Daemon {
                 Ok(Value::Null)
             }
             Call::ClearHeff => to_value(service.clear_heff().await?.without_history()),
-            Call::Workspaces => to_value(self.workspaces()),
+            Call::Workspaces => to_value(self.workspaces_for(&device)),
             Call::SetWorkspaces { base, state } => {
                 let daemon = self.clone();
                 blocking(Box::new(move || {
-                    to_value(daemon.set_workspaces(base, state))
+                    to_value(daemon.set_workspaces(&device, base, state))
+                }))
+                .await
+            }
+            Call::Preferences => to_value(self.preferences(&device)),
+            Call::SetPreference { key, value, shared } => {
+                let daemon = self.clone();
+                blocking(Box::new(move || {
+                    daemon.set_preference(&device, key, value, shared)?;
+                    Ok(Value::Null)
                 }))
                 .await
             }

@@ -591,6 +591,23 @@ async fn set_workspaces(
     let state = serde_json::from_value(state).map_err(|e| e.to_string())?;
     link.call(Call::SetWorkspaces { base, state }).await
 }
+/// What this device keeps in the daemon: shared values and its own.
+#[tauri::command]
+async fn preferences(link: State<'_, Arc<Link>>) -> Result<Value, String> {
+    link.call(Call::Preferences).await
+}
+/// Keeps a preference in the daemon, shared by every device or this one's own.
+#[tauri::command]
+async fn set_preference(
+    link: State<'_, Arc<Link>>,
+    key: String,
+    value: Option<Value>,
+    shared: bool,
+) -> Result<(), String> {
+    link.call::<Value>(Call::SetPreference { key, value, shared })
+        .await
+        .map(drop)
+}
 /// The pane with keyboard focus, which "active" app actions act on.
 #[tauri::command]
 async fn focus_pane(link: State<'_, Arc<Link>>, pane: Option<String>) -> Result<(), String> {
@@ -879,6 +896,8 @@ fn main() {
             take_cli_requests,
             workspaces,
             set_workspaces,
+            preferences,
+            set_preference,
             focus_pane,
             apply_actions,
             heff_state,

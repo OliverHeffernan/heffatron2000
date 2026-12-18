@@ -138,6 +138,7 @@ impl Link {
                     self.keep(&spaces.state);
                     app.emit("margin://workspaces", spaces)
                 }
+                Event::Preference(change) => app.emit("margin://preference", change),
                 Event::Window(request) => {
                     let raise = request["raise"] == true;
                     crate::to_window(app, request, raise);
