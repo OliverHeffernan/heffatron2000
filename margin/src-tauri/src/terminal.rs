@@ -21,6 +21,30 @@ use std::{
 /// The environment variable that tells `ht2` which app terminal it runs in.
 pub const TERMINAL_ENV: &str = "HT2_TERMINAL";
 
+/// A folder holding an `ht2` that is this build, for the app's own terminals, so `ht2`
+/// there reaches this app or daemon even beside an installed release.
+pub fn app_bin(data_dir: &Path) -> Option<PathBuf> {
+    let exe = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .ok()?;
+    let bin = data_dir.join("bin");
+    std::fs::create_dir_all(&bin).ok()?;
+    #[cfg(unix)]
+    {
+        let link = bin.join("ht2");
+        if std::fs::read_link(&link).ok().as_deref() != Some(exe.as_path()) {
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(&exe, &link).ok()?;
+        }
+    }
+    #[cfg(windows)]
+    {
+        let copy = bin.join("ht2.exe");
+        std::fs::copy(&exe, &copy).ok()?;
+    }
+    Some(bin)
+}
+
 pub struct Terminals {
     state: Mutex<(bool, HashMap<String, Arc<Session>>)>,
     emit: Arc<dyn Fn(TerminalEvent) + Send + Sync>,

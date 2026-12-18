@@ -748,18 +748,7 @@ async fn open_terminal(
     let service = service.inner().clone();
     let terminals = terminals.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let root = match (task_id, folder) {
-            (Some(task_id), _) => service.task_worktree(&task_id)?,
-            (None, Some(folder)) => {
-                let root = std::fs::canonicalize(&folder)
-                    .map_err(|_| format!("{folder} no longer exists."))?;
-                if !root.is_dir() {
-                    return Err(format!("{folder} is not a folder."));
-                }
-                root
-            }
-            (None, None) => return Err("A terminal needs a thread or a folder.".into()),
-        };
+        let root = margin_core::daemon::terminal_root(&service, task_id, folder)?;
         terminals.open(&root, cols, rows, path.as_deref(), line)
     })
     .await
@@ -837,30 +826,6 @@ async fn close_terminal(
     tauri::async_runtime::spawn_blocking(move || terminals.close(&session_id))
         .await
         .map_err(|e| e.to_string())?
-}
-
-/// A folder holding an `ht2` that is this build, for the app's own terminals, so `ht2`
-/// there reaches this app even beside an installed release.
-fn terminal_bin(data_dir: &std::path::Path) -> Option<std::path::PathBuf> {
-    let exe = std::env::current_exe()
-        .and_then(std::fs::canonicalize)
-        .ok()?;
-    let bin = data_dir.join("bin");
-    std::fs::create_dir_all(&bin).ok()?;
-    #[cfg(unix)]
-    {
-        let link = bin.join("ht2");
-        if std::fs::read_link(&link).ok().as_deref() != Some(exe.as_path()) {
-            let _ = std::fs::remove_file(&link);
-            std::os::unix::fs::symlink(&exe, &link).ok()?;
-        }
-    }
-    #[cfg(windows)]
-    {
-        let copy = bin.join("ht2.exe");
-        std::fs::copy(&exe, &copy).ok()?;
-    }
-    Some(bin)
 }
 
 fn main() {
@@ -987,7 +952,7 @@ fn main() {
             let handle = app.handle().clone();
             let terminals = Terminals::new(move |event| { let _ = handle.emit("margin://terminal", event); });
             let data_dir = app.path().app_data_dir()?;
-            terminals.set_app(data_dir.clone(), terminal_bin(&data_dir));
+            terminals.set_app(data_dir.clone(), margin_core::terminal::app_bin(&data_dir));
             app.manage(terminals);
             Ok(())
         })

@@ -77,7 +77,7 @@ pub struct TerminalEvent {
 }
 
 /// Reply text a coding turn streamed into a thread's message, which the window appends.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamedText {
     pub task_id: String,
@@ -143,7 +143,7 @@ impl Attachment {
 }
 
 /// A file the user is attaching, as sent by the app: its contents are base64.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NewAttachment {
     pub name: String,
@@ -315,7 +315,7 @@ impl From<SavedSettings> for Settings {
         }
     }
 }
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppState {
     pub tasks: Vec<Task>,

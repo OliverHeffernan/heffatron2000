@@ -55,6 +55,8 @@ Usage:
   ht2 config [--path]     Edit init.lua in $VISUAL or $EDITOR
   ht2 doctor              Check git, Neovim, the agent CLIs and the app
   ht2 install             Put ht2 on your PATH for this build of the app
+  ht2 daemon              Run heffatron2000's threads and terminals without a window, until
+                          stopped with Ctrl+C
 
 Inside a heffatron2000 terminal, the chat replaces that terminal's tab. Anywhere else,
 it opens in the workspace for this folder, which is created if there is none.
@@ -629,7 +631,7 @@ fn run(args: Vec<String>) -> Result<i32, String> {
             command @ ("new" | "ls" | "list" | "status" | "resume" | "browse" | "b" | "open"
             | "browser" | "cd" | "diff" | "wait" | "archive" | "unarchive" | "config"
             | "doctor" | "install" | "help" | "version" | "workspace" | "workspaces"
-            | "tab" | "pane" | "actions" | "layout"),
+            | "tab" | "pane" | "actions" | "layout" | "daemon"),
         ) => (command, &args[1..]),
         Some("-h" | "--help") => ("help", &args[1..]),
         Some("-V" | "--version") => ("version", &args[1..]),
@@ -776,6 +778,7 @@ fn run(args: Vec<String>) -> Result<i32, String> {
             edit(&file)
         }
         "doctor" => doctor(),
+        "daemon" => daemon(rest),
         "install" => {
             let exe = std::fs::canonicalize(std::env::current_exe().map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
@@ -784,6 +787,86 @@ fn run(args: Vec<String>) -> Result<i32, String> {
         }
         _ => unreachable!(),
     }
+}
+
+/// `ht2 daemon`: serves this data folder's threads and terminals to clients over the local
+/// socket, and `ht2` requests as the app does, until it is stopped.
+fn daemon(rest: &[String]) -> Result<i32, String> {
+    use crate::daemon::Daemon;
+    use ht2_client::transport::LocalSocket;
+    Args::parse(rest, &[])?
+        .single()?
+        .map_or(Ok(()), |_| Err("daemon takes no arguments."))?;
+    let data_dir = data_dir()?;
+    std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
+    let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
+    runtime.block_on(async move {
+        // Fails when another daemon serves this data folder.
+        let address = LocalSocket::address(&data_dir);
+        let listener = LocalSocket::listen(&address)
+            .await
+            .map_err(|e| e.to_string())?;
+        // Until the app becomes a client of the daemon, both would write the same database.
+        let app = data_dir.clone();
+        if tokio::task::spawn_blocking(move || ipc::call(&app, &Request::Ping))
+            .await
+            .map_err(|e| e.to_string())?
+            .is_some()
+        {
+            return Err("heffatron2000 is running and serves this data folder itself. Quit it before starting the daemon.".into());
+        }
+        let daemon = Daemon::open(data_dir.clone(), crate::terminal::app_bin(&data_dir))?;
+        let service = daemon.service().clone();
+        let dir = config_dir()?;
+        service.set_config_dir(dir.clone());
+        let _ = config::ensure(&dir, &service.legacy_config_lines().unwrap_or_default());
+        follow_config(service.clone(), dir);
+        let server = ipc::Server::bind(&data_dir).await?;
+        let shown = daemon.clone();
+        tokio::spawn(server.run(service, move |request| shown.show(request)));
+        tokio::spawn(daemon.clone().serve(listener));
+        eprintln!(
+            "heffatron2000 daemon on {} is listening at {address}. Stop it with Ctrl+C.",
+            daemon.device().name
+        );
+        stopped().await;
+        daemon.shutdown().await;
+        Ok(0)
+    })
+}
+
+/// Applies init.lua's agent settings now and whenever a file in the config folder changes.
+/// A config with errors keeps the last one that loaded.
+fn follow_config(service: std::sync::Arc<crate::service::Service>, dir: PathBuf) {
+    std::thread::spawn(move || {
+        let mut last = None;
+        loop {
+            let current = config::fingerprint(&dir);
+            if last.as_ref() != Some(&current) {
+                match config::load(&dir) {
+                    Ok(loaded) => service.apply_config(&loaded),
+                    Err(error) => eprintln!("ht2 daemon: init.lua did not load: {error}"),
+                }
+                last = Some(current);
+            }
+            std::thread::sleep(Duration::from_millis(400));
+        }
+    });
+}
+
+/// Waits for Ctrl+C, or on Unix for the service manager's SIGTERM.
+async fn stopped() {
+    #[cfg(unix)]
+    if let Ok(mut terminate) =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+    {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = terminate.recv() => {}
+        }
+        return;
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 fn new(rest: &[String], cwd: &Path) -> Result<i32, String> {

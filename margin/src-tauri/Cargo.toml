@@ -13,6 +13,9 @@ name = "margin"
 path = "src/main.rs"
 required-features = ["desktop"]
 
+[workspace]
+members = ["client"]
+
 [features]
 default = ["desktop"]
 desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-single-instance", "dep:tauri-plugin-updater", "dep:tauri-plugin-clipboard-manager", "dep:tauri-plugin-notification", "dep:rfd", "dep:objc2-web-kit", "dep:block2", "dep:webview2-com", "dep:windows", "dep:webkit2gtk", "dep:gdk"]
@@ -28,7 +31,8 @@ tauri-plugin-notification = { version = "2", optional = true }
 # No zip feature: Tauri 2 updates are .app.tar.gz on macOS and the NSIS setup .exe on Windows.
 tauri-plugin-updater = { version = "2.14", default-features = false, features = ["rustls-tls", "system-proxy"], optional = true }
 rfd = { version = "0.17", optional = true }
-tokio = { version = "1", features = ["net", "process", "io-util", "sync", "rt-multi-thread", "time", "macros"] }
+ht2-client = { path = "client" }
+tokio = { version = "1", features = ["net", "process", "io-util", "sync", "rt-multi-thread", "time", "macros", "signal"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"

@@ -1,11 +1,14 @@
+//! The app's protocol types live in `ht2_client`, shared with every client.
+pub use ht2_client::model;
+
 pub mod app_actions;
 pub mod attachments;
 pub mod cli;
 pub mod config;
+pub mod daemon;
 pub mod files;
 pub mod git;
 pub mod harness;
-pub mod model;
 pub mod paths;
 pub mod prompts;
 pub mod service;
