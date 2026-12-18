@@ -7,17 +7,20 @@ use ht2_client::tailnet::{Identity, Tailnet};
 use ht2_client::{
     connection::RequestHandler,
     model::AppState,
+    portal,
     protocol::{Call, Capability, ClientRequest, Device, DeviceKind, Event},
+    transport::Transport,
     Client,
 };
 use margin_core::cli::ipc::BrowserRequest;
 use serde::de::DeserializeOwned;
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::{Arc, OnceLock},
     time::Duration,
 };
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{async_runtime::JoinHandle, AppHandle, Emitter, Manager, Url};
 use tokio::sync::{broadcast::error::RecvError, Mutex};
 
 pub struct Link {
@@ -29,6 +32,9 @@ pub struct Link {
     remote: std::sync::Mutex<Option<Remote>>,
     /// This computer's key, which its daemon paired with the group, for reaching others.
     identity: OnceLock<Arc<Identity>>,
+    /// Portals to the shown computer's loopback ports, by its port: the local port each
+    /// listens on, and the task that serves it.
+    portals: std::sync::Mutex<HashMap<u16, (u16, JoinHandle<()>)>>,
 }
 
 /// A daemon in the group, on another computer.
@@ -53,6 +59,7 @@ impl Link {
             client: Mutex::new(None),
             remote: std::sync::Mutex::new(None),
             identity: OnceLock::new(),
+            portals: std::sync::Mutex::new(HashMap::new()),
         }))
     }
 
@@ -85,9 +92,46 @@ impl Link {
     /// the current daemon, and the next call connects to the other.
     pub async fn show(self: &Arc<Self>, remote: Option<Remote>) {
         *self.remote.lock().unwrap() = remote;
+        for (_, (_, task)) in self.portals.lock().unwrap().drain() {
+            task.abort();
+        }
         if let Some(client) = self.client.lock().await.take() {
             client.close().await;
         }
+    }
+
+    /// The address a tab loads for `url`. When the window shows another computer, its
+    /// `localhost` pages, such as a dev server there, load through a portal: a port here
+    /// that reaches the same port there. The same port when it is free here, else another.
+    pub fn through_portal(&self, mut url: Url) -> Result<Url, String> {
+        let Some(remote) = self.remote() else {
+            return Ok(url);
+        };
+        let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+        let Some(port) = url.port_or_known_default().filter(|_| loopback) else {
+            return Ok(url);
+        };
+        let mut portals = self.portals.lock().unwrap();
+        let local = match portals.get(&port) {
+            Some((local, _)) => *local,
+            None => {
+                let (listener, local) = portal::bind(port)
+                    .map_err(|error| format!("Could not open a portal to port {port}: {error}"))?;
+                let transport: Arc<dyn Transport> = Arc::new(Tailnet::new(self.identity()?));
+                let address = format!("{}@{}", remote.key, remote.address);
+                let task = tauri::async_runtime::spawn(async move {
+                    if let Err(error) = portal::serve(listener, transport, address, port).await {
+                        eprintln!("The portal to port {port} closed: {error}");
+                    }
+                });
+                portals.insert(port, (local, task));
+                local
+            }
+        };
+        if local != port {
+            let _ = url.set_port(Some(local));
+        }
+        Ok(url)
     }
 
     /// The open connection, connecting first, and starting the daemon, when there is none.

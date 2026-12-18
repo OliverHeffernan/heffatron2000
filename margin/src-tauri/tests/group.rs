@@ -246,3 +246,85 @@ fn merging_keeps_the_newer_entry_and_removals_and_never_changes_this_daemon() {
     assert_eq!(again.key(), me);
     assert!(again.member(&pi).unwrap().revoked);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_portal_reaches_a_members_loopback_port_only_with_full_scope() {
+    use ht2_client::portal;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let dirs = [(); 4].map(|_| tempfile::tempdir().unwrap());
+    let pi = running(dirs[0].path()).await;
+    let laptop = running(dirs[1].path()).await;
+    let watcher = running(dirs[2].path()).await;
+    laptop
+        .local
+        .call(Call::Join {
+            code: code(&pi, Scope::Full).await,
+        })
+        .await
+        .unwrap();
+    watcher
+        .local
+        .call(Call::Join {
+            code: code(&pi, Scope::Read).await,
+        })
+        .await
+        .unwrap();
+
+    // A server on the Pi's loopback that speaks first, then echoes.
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = server.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = server.accept().await.unwrap();
+            tokio::spawn(async move {
+                stream.write_all(b"hello from the pi\n").await.unwrap();
+                let (mut read, mut write) = stream.split();
+                let _ = tokio::io::copy(&mut read, &mut write).await;
+            });
+        }
+    });
+    let address = format!("{}@{}", pi.daemon.group.key(), pi.address);
+    let transport = |dir: &Path| -> Arc<dyn ht2_client::transport::Transport> {
+        Arc::new(Tailnet::new(Arc::new(Identity::load_or_create(dir).unwrap())))
+    };
+
+    // The laptop's key serves the port here, and bytes go both ways through it.
+    let (listener, local) = portal::bind(0).unwrap();
+    tokio::spawn(portal::serve(
+        listener,
+        transport(dirs[1].path()),
+        address.clone(),
+        port,
+    ));
+    let mut browser = tokio::net::TcpStream::connect(("127.0.0.1", local))
+        .await
+        .unwrap();
+    let mut greeting = [0; 18];
+    browser.read_exact(&mut greeting).await.unwrap();
+    assert_eq!(&greeting, b"hello from the pi\n");
+    let sent: Vec<u8> = (0..200_000u32).map(|n| (n % 251) as u8).collect();
+    browser.write_all(&sent).await.unwrap();
+    let mut echoed = vec![0; sent.len()];
+    browser.read_exact(&mut echoed).await.unwrap();
+    assert!(echoed == sent, "the echo came back changed");
+
+    // A read-only member and a stranger are refused, and so is a closed port.
+    let read_only = portal::open(&*transport(dirs[2].path()), &address, port)
+        .await
+        .err()
+        .unwrap();
+    assert!(read_only.contains("full scope"), "{read_only}");
+    let stranger = portal::open(&*transport(dirs[3].path()), &address, port)
+        .await
+        .err()
+        .unwrap();
+    assert!(stranger.contains("full scope"), "{stranger}");
+    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed_port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let nothing = portal::open(&*transport(dirs[1].path()), &address, closed_port)
+        .await
+        .err()
+        .unwrap();
+    assert!(nothing.contains("Nothing is listening"), "{nothing}");
+}

@@ -18,6 +18,7 @@ use crate::{
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use ht2_client::{
     connection::{write_line, RequestHandler},
+    portal::{first_line, PortalOpen, PortalRequest},
     protocol::{
         Call, Capability, ClientFrame, ClientRequest, DaemonFrame, Device, DeviceKind,
         DeviceStatus, Event, Group, Hello, Member, Refusal, Scope, Welcome, OLDEST_SUPPORTED,
@@ -50,6 +51,8 @@ const EVENT_BACKLOG: usize = 4096;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 /// The longest line a client may send: a message with ten 20 MB attachments, in base64.
 const MAX_LINE: u64 = 300 * 1024 * 1024;
+/// The longest first line: a greeting or a portal request.
+const MAX_FIRST_LINE: usize = 64 * 1024;
 
 /// Where the answer to a request sent to a client goes.
 type Reply = oneshot::Sender<Result<Value, String>>;
@@ -463,12 +466,42 @@ impl Daemon {
         }
     }
 
-    async fn client(self: Arc<Self>, stream: Box<dyn Stream>, peer: Peer) {
-        let (read, mut write) = tokio::io::split(stream);
-        let mut lines = BufReader::new(read.take(MAX_LINE)).lines();
-        let Ok(Some(line)) = lines.next_line().await else {
+    /// Connects a portal stream to `port` on this computer's loopback, for a device with
+    /// full scope: a portal reaches whatever listens there, unauthenticated.
+    async fn portal(&self, mut stream: Box<dyn Stream>, peer: Peer, port: u16) {
+        if self.scope_of(&peer) != Some(Scope::Full) {
+            let refused = "Only a device paired with full scope can open portals.".to_string();
+            let _ = write_line(&mut stream, &Refusal { refused }).await;
+            return;
+        }
+        // "localhost" tries both 127.0.0.1 and ::1, as a browser here would.
+        let mut local = match tokio::net::TcpStream::connect(("localhost", port)).await {
+            Ok(local) => local,
+            Err(error) => {
+                let refused = format!("Nothing is listening on port {port}: {error}");
+                let _ = write_line(&mut stream, &Refusal { refused }).await;
+                return;
+            }
+        };
+        let open = PortalOpen {
+            portal: format!("localhost:{port}"),
+        };
+        if write_line(&mut stream, &open).await.is_ok() {
+            let _ = tokio::io::copy_bidirectional(&mut stream, &mut local).await;
+        }
+    }
+
+    async fn client(self: Arc<Self>, mut stream: Box<dyn Stream>, peer: Peer) {
+        // Read unbuffered, so the bytes after a portal request stay on the stream.
+        let Some(line) = first_line(&mut stream, MAX_FIRST_LINE).await else {
             return;
         };
+        if let Ok(request) = serde_json::from_slice::<PortalRequest>(&line) {
+            return self.portal(stream, peer, request.portal).await;
+        }
+        let line = String::from_utf8_lossy(&line);
+        let (read, mut write) = tokio::io::split(stream);
+        let mut lines = BufReader::new(read.take(MAX_LINE)).lines();
         let hello = match serde_json::from_str::<Hello>(&line) {
             Ok(hello) if hello.protocol >= OLDEST_SUPPORTED => hello,
             Ok(hello) => {

@@ -4,13 +4,13 @@
 //! Pages are remote origins, so no capability grants them the app's IPC. `ht2 browser`
 //! reads and drives them from here, through scripts whose results come back natively.
 
-use crate::page;
+use crate::{link::Link, page};
 use base64::Engine;
 use margin_core::{app_actions::browser_tabs, cli::ipc::BrowserRequest};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 #[cfg(not(target_os = "macos"))]
@@ -457,6 +457,11 @@ fn page(url: &str) -> Result<Url, String> {
     }
 }
 
+/// [`page`], through a portal when the window shows another computer's `localhost`.
+fn shown_page(app: &AppHandle, url: &str) -> Result<Url, String> {
+    app.state::<Arc<Link>>().through_portal(page(url)?)
+}
+
 /// On macOS each page sits in a container view the size of its pane, and the container is
 /// what moves. WebKit docks a page's Web Inspector inside the page's parent view, so with
 /// the window as the parent, Inspect Element took over the whole window; in a container,
@@ -601,7 +606,7 @@ pub fn browser_open(
         .ok_or_else(|| "The main window is gone.".to_string())?;
     let (loads, titles, windows) = (app.clone(), app.clone(), app.clone());
     let (load_id, title_id, window_id) = (id.clone(), id.clone(), id.clone());
-    let builder = WebviewBuilder::new(label(&id)?, WebviewUrl::External(page(&url)?))
+    let builder = WebviewBuilder::new(label(&id)?, WebviewUrl::External(shown_page(&app, &url)?))
         .on_page_load(move |_, payload| {
             let started = matches!(payload.event(), PageLoadEvent::Started);
             with_page(&load_id, |page| {
@@ -715,7 +720,7 @@ pub fn browser_place(
 #[tauri::command]
 pub fn browser_navigate(app: AppHandle, id: String, url: String) -> Result<(), String> {
     webview(&app, &id)?
-        .navigate(page(&url)?)
+        .navigate(shown_page(&app, &url)?)
         .map_err(|e| e.to_string())
 }
 

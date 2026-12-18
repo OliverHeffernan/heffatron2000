@@ -69,6 +69,8 @@ Usage:
   ht2 devices             The group's devices: which answer, their versions and config commits
   ht2 unpair DEVICE       Remove a device from the group, on every member
   ht2 home DEVICE         Make a device's daemon the group's home
+  ht2 portal DEVICE PORT  Reach a port on a device's localhost, such as its dev server, at the
+                          same port here (or another when that one is taken)
 
 Inside a heffatron2000 terminal, the chat replaces that terminal's tab. Anywhere else,
 it opens in the workspace for this folder, which is created if there is none.
@@ -648,7 +650,7 @@ fn run(args: Vec<String>) -> Result<i32, String> {
             | "browser" | "cd" | "diff" | "wait" | "archive" | "unarchive" | "config"
             | "doctor" | "install" | "help" | "version" | "workspace" | "workspaces"
             | "tab" | "pane" | "actions" | "layout" | "daemon" | "update" | "pair"
-            | "unpair" | "devices" | "home"),
+            | "unpair" | "devices" | "home" | "portal"),
         ) => (command, &args[1..]),
         Some("-h" | "--help") => ("help", &args[1..]),
         Some("-V" | "--version") => ("version", &args[1..]),
@@ -797,6 +799,7 @@ fn run(args: Vec<String>) -> Result<i32, String> {
         "doctor" => doctor(),
         "daemon" => daemon(rest),
         "pair" | "unpair" | "devices" | "home" => devices(command, rest),
+        "portal" => portal(rest),
         "update" => {
             let args = Args::parse(rest, &[("check", None, false), ("force", None, false)])?;
             args.single()?;
@@ -927,6 +930,47 @@ fn find_device(name: &str) -> Result<ht2_client::protocol::Member, String> {
             "More than one device is called {name}; use its key from ht2 devices --json."
         )),
     }
+}
+
+/// `ht2 portal DEVICE PORT`: serves `PORT` on another device's loopback at the same port
+/// here, or another when it is taken, until it is stopped.
+fn portal(rest: &[String]) -> Result<i32, String> {
+    use ht2_client::{
+        portal,
+        tailnet::{Identity, Tailnet},
+    };
+    let args = Args::parse(rest, &[])?;
+    let [name, port] = args.positional.as_slice() else {
+        return Err("Name the device and its port: ht2 portal DEVICE PORT".into());
+    };
+    let port: u16 = port
+        .parse()
+        .map_err(|_| format!("{port} is not a port number."))?;
+    let device = find_device(name)?;
+    let address = device.address.as_deref().ok_or_else(|| {
+        format!(
+            "{} has no address; it is a client, not a daemon.",
+            device.name
+        )
+    })?;
+    let address = format!("{}@{address}", device.key);
+    let identity = Identity::load_or_create(&data_dir()?).map_err(|e| e.to_string())?;
+    let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
+    runtime.block_on(async move {
+        let transport = std::sync::Arc::new(Tailnet::new(std::sync::Arc::new(identity)));
+        // Checked once up front, so a refusal shows here instead of as a closed connection.
+        portal::open(&*transport, &address, port).await?;
+        let (listener, local) = portal::bind(port).map_err(|e| e.to_string())?;
+        println!(
+            "Port {port} on {} is at http://localhost:{local} here. Stop with Ctrl+C.",
+            device.name
+        );
+        tokio::select! {
+            served = portal::serve(listener, transport, address, port) => served.map_err(|e| e.to_string())?,
+            _ = stopped() => {}
+        }
+        Ok(0)
+    })
 }
 
 /// `ht2 pair`, `ht2 unpair`, `ht2 devices` and `ht2 home`.

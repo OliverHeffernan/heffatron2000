@@ -6,6 +6,7 @@ pub mod actions;
 pub mod connection;
 pub mod layout;
 pub mod model;
+pub mod portal;
 pub mod protocol;
 #[cfg(feature = "tls")]
 pub mod tailnet;
