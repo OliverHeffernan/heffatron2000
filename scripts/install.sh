@@ -1,12 +1,15 @@
 #!/bin/sh
-# Installs or updates heffatron2000 on macOS and puts the ht2 command on PATH.
+# Installs or updates heffatron2000 and puts the ht2 command on PATH. On macOS it installs
+# the app. On Linux, such as a Raspberry Pi, it installs ht2 and its daemon without the
+# app, and starts the daemon at boot.
 #
 #   curl -fsSL https://raw.githubusercontent.com/OliverHeffernan/heffatron2000/main/scripts/install.sh | sh
 #
-# Run it again to update to the latest release.
+# Run it again to update to the latest release; on Linux, ht2 update does the same.
 # Environment:
-#   HT2_APP_DIR=<dir>       install the app there instead of /Applications
+#   HT2_APP_DIR=<dir>       install the app there instead of /Applications (macOS)
 #   HT2_NO_MODIFY_PATH=1    do not add ~/.local/bin to your shell profile
+#   HT2_NO_SERVICE=1        do not start the daemon at boot (Linux)
 #   HT2_RELEASE_URL=<url>   download from somewhere else (for testing)
 set -eu
 
@@ -65,8 +68,49 @@ add_to_path() {
 	say "Open a new terminal to use ht2 (or run: $line)."
 }
 
+install_linux() {
+	case $(uname -m) in
+		x86_64 | amd64) platform=linux-x64 ;;
+		aarch64 | arm64) platform=linux-arm64 ;;
+		*) die "heffatron2000 has Linux builds for x64 and 64-bit ARM; this machine is $(uname -m). On a Raspberry Pi, use 64-bit Raspberry Pi OS." ;;
+	esac
+	base=${HT2_RELEASE_URL:-$DEFAULT_URL}
+	base=${base%/}
+	trap cleanup EXIT
+	trap 'exit 1' HUP INT TERM
+	tmp=$(mktemp -d "${TMPDIR:-/tmp}/ht2-install.XXXXXX")
+
+	fetch "$base/latest.json" "$tmp/latest.json"
+	version=$(sed -n 's/.*"version" *: *"\([^"]*\)".*/\1/p' "$tmp/latest.json" | head -n 1)
+	[ -n "$version" ] || die "Could not read the version from latest.json."
+	say "Downloading ht2 $version for $platform..."
+	fetch "$base/ht2-$platform.tar.gz" "$tmp/ht2.tar.gz"
+	mkdir "$tmp/x"
+	tar -xzf "$tmp/ht2.tar.gz" -C "$tmp/x" ht2 || die "The download has no ht2 in it, so it was not installed."
+
+	bin=$HOME/.local/bin
+	mkdir -p "$bin"
+	# One rename, so a running daemon keeps its old binary until it restarts.
+	cp "$tmp/x/ht2" "$bin/.ht2.new.$$"
+	chmod 755 "$bin/.ht2.new.$$"
+	mv "$bin/.ht2.new.$$" "$bin/ht2" || die "Could not install ht2 in $bin."
+	say "Installed ht2 $version in $bin."
+	add_to_path
+
+	if [ "${HT2_NO_SERVICE:-}" != 1 ]; then
+		"$bin/ht2" daemon enable || say "The daemon was not set up to start at boot; run ht2 daemon to start it now."
+	fi
+	say ''
+	say "Check it with: ht2 doctor"
+	say "To reach this machine from your other devices, install Tailscale, run tailscale up, then ht2 pair."
+}
+
 main() {
-	[ "$(uname -s)" = Darwin ] || die "This installer is for macOS. On Windows use install.ps1."
+	case $(uname -s) in
+		Darwin) ;;
+		Linux) install_linux; return ;;
+		*) die "This installer is for macOS and Linux. On Windows use install.ps1." ;;
+	esac
 	macos=$(sw_vers -productVersion)
 	[ "${macos%%.*}" -ge 13 ] || die "heffatron2000 needs macOS 13 or later (this Mac has $macos)."
 	case $(uname -m) in

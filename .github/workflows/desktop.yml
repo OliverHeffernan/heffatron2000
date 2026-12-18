@@ -59,3 +59,43 @@ jobs:
           name: heffatron2000-${{ matrix.platform }}-unsigned
           path: ${{ matrix.artifacts }}
           if-no-files-found: error
+
+  # ht2 without the desktop app, for headless machines such as a Raspberry Pi.
+  daemon:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux-x64
+          - os: ubuntu-24.04-arm
+            platform: linux-arm64
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: margin/src-tauri
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: margin/src-tauri -> target
+      - name: Install Neovim for real PTY integration tests
+        run: sudo apt-get update && sudo apt-get install -y neovim
+      - run: cargo test --no-default-features --workspace
+      - run: cargo clippy --no-default-features --workspace --all-targets -- -D warnings
+      - run: cargo build --release -p ht2 --locked
+      - name: Check ht2 needs no desktop libraries
+        run: |
+          if ldd target/release/ht2 | grep -Ei 'webkit|gtk'; then
+            echo '::error::ht2 links desktop libraries, so it would not run on a headless machine.'
+            exit 1
+          fi
+          target/release/ht2 version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ht2-${{ matrix.platform }}-unsigned
+          path: margin/src-tauri/target/release/ht2
+          if-no-files-found: error

@@ -14,7 +14,7 @@ path = "src/main.rs"
 required-features = ["desktop"]
 
 [workspace]
-members = ["client", "config"]
+members = ["client", "config", "ht2"]
 
 [features]
 default = ["desktop"]
@@ -47,6 +47,7 @@ portable-pty = "0.9"
 async-trait = "0.1.92"
 mlua = { version = "0.11.6", features = ["lua54", "vendored", "send"] }
 vt100 = "0.18"
+minisign-verify = "0.3"
 
 [dev-dependencies]
 tempfile = "3"

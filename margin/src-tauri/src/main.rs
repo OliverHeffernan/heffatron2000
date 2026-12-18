@@ -766,6 +766,13 @@ fn main() {
     std::thread::spawn(|| {
         if let Ok(exe) = std::env::current_exe().and_then(std::fs::canonicalize) {
             let _ = cli::install::install(&exe, false);
+            // Threads, terminals and jobs keep running from login on, not only once the
+            // app has been opened.
+            if let Ok(data_dir) = cli::data_dir() {
+                if let Err(error) = cli::service::enable(&exe, &data_dir) {
+                    eprintln!("heffatron2000: {error}");
+                }
+            }
         }
     });
     let builder = tauri::Builder::default();

@@ -4,6 +4,8 @@
 //! ask the running app over [`ipc`], starting it first if needed.
 pub mod install;
 pub mod ipc;
+pub mod service;
+pub mod update;
 
 use crate::{
     app_actions::{ActionResult, AppAction, Chat, Edge, NewChat, Open},
@@ -58,6 +60,8 @@ Usage:
   ht2 daemon              Run heffatron2000's threads and terminals without a window, until
                           stopped with Ctrl+C. The app starts one itself when none runs
   ht2 daemon stop         Stop the running daemon, with its agents and shells
+  ht2 daemon enable       Start the daemon at login, and at boot on Linux (disable undoes it)
+  ht2 update [--check]    Update this ht2 and its daemon, on machines without the app
 
 Inside a heffatron2000 terminal, the chat replaces that terminal's tab. Anywhere else,
 it opens in the workspace for this folder, which is created if there is none.
@@ -499,7 +503,11 @@ pub fn invocation() -> Option<Vec<String>> {
     let rest: Vec<String> = args.collect();
     let name = Path::new(&program).file_stem()?.to_string_lossy();
     if name.eq_ignore_ascii_case("ht2") {
-        Some(rest)
+        // Services and the app start the daemon as `--cli daemon`, whichever binary it is.
+        Some(match rest.first() {
+            Some(flag) if flag == "--cli" => rest[1..].to_vec(),
+            _ => rest,
+        })
     } else if rest.first().is_some_and(|arg| arg == "--cli") {
         Some(rest[1..].to_vec())
     } else {
@@ -632,7 +640,7 @@ fn run(args: Vec<String>) -> Result<i32, String> {
             command @ ("new" | "ls" | "list" | "status" | "resume" | "browse" | "b" | "open"
             | "browser" | "cd" | "diff" | "wait" | "archive" | "unarchive" | "config"
             | "doctor" | "install" | "help" | "version" | "workspace" | "workspaces"
-            | "tab" | "pane" | "actions" | "layout" | "daemon"),
+            | "tab" | "pane" | "actions" | "layout" | "daemon" | "update"),
         ) => (command, &args[1..]),
         Some("-h" | "--help") => ("help", &args[1..]),
         Some("-V" | "--version") => ("version", &args[1..]),
@@ -646,7 +654,7 @@ fn run(args: Vec<String>) -> Result<i32, String> {
             Ok(0)
         }
         "version" => {
-            println!("ht2 {}", env!("CARGO_PKG_VERSION"));
+            println!("ht2 {}", update::VERSION);
             Ok(0)
         }
         "new" => new(rest, &cwd),
@@ -780,6 +788,11 @@ fn run(args: Vec<String>) -> Result<i32, String> {
         }
         "doctor" => doctor(),
         "daemon" => daemon(rest),
+        "update" => {
+            let args = Args::parse(rest, &[("check", None, false), ("force", None, false)])?;
+            args.single()?;
+            update::command(args.has("check"), args.has("force"), &data_dir()?)
+        }
         "install" => {
             let exe = std::fs::canonicalize(std::env::current_exe().map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
@@ -798,6 +811,18 @@ fn daemon(rest: &[String]) -> Result<i32, String> {
     let stop = match Args::parse(rest, &[])?.single()? {
         None => false,
         Some("stop") => true,
+        Some(command @ ("enable" | "disable")) => {
+            let message = if command == "enable" {
+                let exe =
+                    std::fs::canonicalize(std::env::current_exe().map_err(|e| e.to_string())?)
+                        .map_err(|e| e.to_string())?;
+                service::enable(&exe, &data_dir()?)?
+            } else {
+                service::disable()?
+            };
+            println!("{message}");
+            return Ok(0);
+        }
         Some(other) => return Err(format!("Unknown daemon command {other}. See ht2 help.")),
     };
     let data_dir = data_dir()?;
@@ -809,9 +834,15 @@ fn daemon(rest: &[String]) -> Result<i32, String> {
     runtime.block_on(async move {
         // Fails when another daemon serves this data folder.
         let address = LocalSocket::address(&data_dir);
-        let listener = LocalSocket::listen(&address)
-            .await
-            .map_err(|e| e.to_string())?;
+        let listener = match LocalSocket::listen(&address).await {
+            Ok(listener) => listener,
+            // Not a failure, so a login service started beside the app's daemon stays down.
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                eprintln!("{error}");
+                return Ok(0);
+            }
+            Err(error) => return Err(error.to_string()),
+        };
         // Until the app becomes a client of the daemon, both would write the same database.
         let app = data_dir.clone();
         if tokio::task::spawn_blocking(move || ipc::call(&app, &Request::Ping))
@@ -846,6 +877,54 @@ fn daemon(rest: &[String]) -> Result<i32, String> {
         daemon.shutdown().await;
         Ok(0)
     })
+}
+
+/// Reports the daemon on this computer: its name, version and what it can do.
+fn daemon_report(data_dir: &Path, report: impl Fn(Option<bool>, String)) {
+    use ht2_client::{
+        protocol::{Device, DeviceKind},
+        transport::LocalSocket,
+        Client,
+    };
+    let Ok(runtime) = tokio::runtime::Runtime::new() else {
+        return;
+    };
+    let device = Device {
+        id: "ht2".into(),
+        name: "ht2".into(),
+        kind: DeviceKind::Cli,
+    };
+    let address = LocalSocket::address(data_dir);
+    match runtime.block_on(Client::connect(
+        &LocalSocket,
+        &address,
+        device,
+        vec![],
+        None,
+    )) {
+        Ok(client) => {
+            let names: Vec<String> = client
+                .welcome
+                .capabilities
+                .iter()
+                .map(|capability| format!("{capability:?}").to_lowercase())
+                .collect();
+            report(
+                Some(true),
+                format!(
+                    "Daemon on {}: protocol {}, can run {}",
+                    client.welcome.daemon.name,
+                    client.welcome.protocol,
+                    names.join(", ")
+                ),
+            );
+        }
+        Err(_) => report(
+            None,
+            "No daemon is running. Start one with ht2 daemon, or at login with ht2 daemon enable"
+                .into(),
+        ),
+    }
 }
 
 /// `ht2 daemon stop`: asks the running daemon to stop its agents and shells and exit.
@@ -1264,13 +1343,18 @@ fn send(request: Request, background: bool) -> Result<Value, String> {
 pub fn start_daemon(data_dir: &Path) -> Result<(), String> {
     let exe = std::fs::canonicalize(std::env::current_exe().map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
+    spawn_daemon(&exe, data_dir)
+}
+
+/// Starts `exe` as the daemon for `data_dir`, as [`start_daemon`] does.
+fn spawn_daemon(exe: &Path, data_dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
     let log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(data_dir.join("daemon.log"))
         .map_err(|e| e.to_string())?;
-    let mut command = Command::new(&exe);
+    let mut command = Command::new(exe);
     command
         .args(["--cli", "daemon"])
         .env("HT2_DATA_DIR", data_dir)
@@ -1618,6 +1702,7 @@ fn doctor() -> Result<i32, String> {
         println!("{mark} {text}");
     };
     let dir = data_dir()?;
+    daemon_report(&dir, report);
     match ipc::call(&dir, &Request::Ping) {
         Some(Ok(value)) => report(
             Some(true),

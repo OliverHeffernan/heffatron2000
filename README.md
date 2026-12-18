@@ -81,13 +81,15 @@ irm https://raw.githubusercontent.com/OliverHeffernan/heffatron2000/main/scripts
 
 This runs the latest installer silently for your user only (no administrator rights), then puts `ht2` in `%LOCALAPPDATA%\heffatron2000\bin` and adds that folder to your user PATH. The installer is not code-signed, so SmartScreen may warn if you run a downloaded setup `.exe` yourself.
 
+Linux without the app, such as a Raspberry Pi on 64-bit Raspberry Pi OS (x64 or arm64), runs the same `install.sh`. It installs `ht2` into `~/.local/bin` and starts the daemon at boot as a systemd user service, so threads, terminals and scheduled jobs run there with no screen; set `HT2_NO_SERVICE=1` to skip the service. Features that need a screen, such as browser tabs, are not available on that machine.
+
 Both scripts download from the repository's GitHub releases without signing in, so they only work once the repository and its releases are public and the first release exists (see [Releases and updates](docs/DEVELOPMENT.md#releases-and-updates)). You can read [install.sh](scripts/install.sh) and [install.ps1](scripts/install.ps1) before running them.
 
 ### Updating
 
 An installed app checks the latest release when it starts and every four hours. When a newer version is published, a notice appears at the bottom of the sidebar. **Restart to update** downloads the update, verifies its signature, installs it and restarts the app. If any thread has an active turn (running, reviewing, asking or waiting for approval), it first asks whether to stop it; answering No keeps everything running and leaves the notice in place. The close button hides the notice until the next version.
 
-Running the install command again also updates to the latest release.
+Running the install command again also updates to the latest release. On Linux without the app, `ht2 update` checks the release signature with the same key, replaces `ht2` and restarts the daemon; `ht2 update --check` only reports a newer version.
 
 ## Get started
 

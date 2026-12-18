@@ -1,0 +1,13 @@
+[package]
+name = "ht2"
+version = "0.1.0"
+description = "heffatron2000's daemon and ht2 command, without the desktop app, for headless machines"
+edition = "2021"
+rust-version = "1.85"
+
+[[bin]]
+name = "ht2"
+path = "src/main.rs"
+
+[dependencies]
+margin = { path = "..", default-features = false }

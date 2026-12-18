@@ -1716,6 +1716,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
+name = "ht2"
+version = "0.1.0"
+dependencies = [
+ "margin",
+]
+
+[[package]]
 name = "ht2-client"
 version = "0.1.0"
 dependencies = [
@@ -2476,6 +2483,7 @@ dependencies = [
  "ht2-client",
  "ht2-config",
  "libc",
+ "minisign-verify",
  "mlua",
  "objc2",
  "objc2-app-kit",

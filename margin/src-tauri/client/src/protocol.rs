@@ -53,6 +53,10 @@ pub enum Capability {
     RevealFiles,
     /// The system folder picker on the daemon's own screen.
     SystemPicker,
+    /// Neovim, for opening file references in a terminal tab.
+    Editor,
+    /// Git, for worktrees, branches and the config repository.
+    Git,
     #[serde(other)]
     Unknown,
 }

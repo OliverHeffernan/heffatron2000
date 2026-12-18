@@ -48,6 +48,7 @@ The frontend has no unit tests by design: check it by typechecking, building and
 - `margin/src`: workspaces, panes and tabs, chat and terminal widgets, the native IPC bridge, and the browser demo.
 - `margin/src-tauri/src`: agent protocol clients, thread orchestration, terminals, Git worktrees and snapshots, SQLite persistence, the `ht2` CLI, the Lua config, the daemon (`daemon.rs`), and the desktop app, which is a client of the daemon (`main.rs`, `link.rs`).
 - `margin/src-tauri/client`: the `ht2-client` crate shared by every client of the daemon: the data model, workspaces and app actions, the versioned protocol and the transports.
+- `margin/src-tauri/ht2`: the `ht2` binary without the desktop app, for headless Linux machines. `cargo build -p ht2` builds it with no Tauri or WebKit; releases publish it as `ht2-linux-x64.tar.gz` and `ht2-linux-arm64.tar.gz`, signed with the updater key.
 - `margin/src-tauri/config`: the `ht2-config` crate, the Lua config and its templates, which the daemon and every client evaluate, each told where it runs by a `Host`.
 - `margin/src-tauri/tests`: service, CLI, terminal, worktree, config and protocol integration tests.
 

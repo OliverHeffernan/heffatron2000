@@ -125,8 +125,19 @@ impl Daemon {
 
     /// What this daemon can do. Browser tabs, revealing files and the system picker need a
     /// desktop window, which a daemon on its own does not have.
+    /// What this daemon can do, checked as each client connects, so installing Neovim
+    /// or Git shows up without a restart. A daemon never has a screen of its own: browser
+    /// tabs and system dialogs come from desktop clients on its computer.
     pub fn capabilities(&self) -> Vec<Capability> {
-        vec![Capability::Threads, Capability::Terminals]
+        let mut capabilities = vec![Capability::Threads, Capability::Terminals];
+        let path = std::env::var_os("PATH");
+        if crate::terminal::find_nvim(path.as_deref(), Path::new(".")).is_ok() {
+            capabilities.push(Capability::Editor);
+        }
+        if which::which("git").is_ok() {
+            capabilities.push(Capability::Git);
+        }
+        capabilities
     }
 
     /// Asks connected windows for what only a window can do. With none connected, the

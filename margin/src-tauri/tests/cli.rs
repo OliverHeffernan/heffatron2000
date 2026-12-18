@@ -780,3 +780,55 @@ async fn ht2_actions_start_chats_in_the_background_and_return_the_ids_made() {
         }]
     ));
 }
+
+#[test]
+fn updates_install_only_what_the_release_key_signed() {
+    use margin_core::cli::update::verify;
+    // Made with `tauri signer`, as the release workflow signs.
+    let key = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDkwRTVFNDFBRDY0MUZEMTUKUldRVi9VSFdHdVRsa0IvcTI1a2Z2ek9nbHZuZFBqR29tVjJSb0k1aGpzSWJhdlBRZVR5aHBueUQK";
+    let signature = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRVi9VSFdHdVRsa0FtWmx5UVUwV0hUWGRITVQ4dnZnZmJhMGxZVEVKcGhZa0FJYUJXUjdsV2YzSEZlRG1yZ0dxUU9YM0VYZHppOWdKTXE2SVQ4RkR5WVBrYU9vUUZXQ1FvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NjI4NTM5CWZpbGU6cGF5bG9hZApKQXR2NnJ1RVVtM2tWTzRmcmN2eDAzU2gvSlBsN3hvZnk2eUF5aDVxczBoU3JLNTE5ZmxWRkFUV0dBYWJHSGpKZnZoWStKMm9nMDUza2x3ZFpvc29EZz09Cg==";
+    let payload = b"ht2 update test payload\n";
+    assert!(verify(payload, signature, key).is_ok());
+    assert!(verify(b"ht2 update test payload!\n", signature, key).is_err());
+    // The real release key did not sign it.
+    let release: serde_json::Value =
+        serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+    let release_key = release["plugins"]["updater"]["pubkey"].as_str().unwrap();
+    assert!(verify(payload, signature, release_key).is_err());
+    assert!(verify(payload, "not base64!", key).is_err());
+}
+
+#[test]
+fn update_versions_compare_as_numbers() {
+    use margin_core::cli::update::newer;
+    assert!(newer("0.1.10", "0.1.9"));
+    assert!(!newer("0.1.9", "0.1.10"));
+    assert!(!newer("0.1.9", "0.1.9"));
+    assert!(newer("v0.2", "0.1.99"));
+    assert!(newer("0.1.1", "0.1"));
+}
+
+#[test]
+fn login_services_quote_paths_with_spaces_and_markup() {
+    use margin_core::cli::service::{launch_agent, systemd_unit};
+    use std::path::Path;
+    let exe = Path::new("/home/me/My Apps/ht2");
+    let data = Path::new("/home/me/data & \"more\"");
+    let unit = systemd_unit(exe, data, "/usr/bin:/home/me/.local/bin");
+    assert!(
+        unit.contains("ExecStart=\"/home/me/My Apps/ht2\" --cli daemon\n"),
+        "{unit}"
+    );
+    assert!(
+        unit.contains("Environment=\"HT2_DATA_DIR=/home/me/data & \\\"more\\\"\"\n"),
+        "{unit}"
+    );
+    assert!(
+        unit.contains("Environment=\"PATH=/usr/bin:/home/me/.local/bin\"\n"),
+        "{unit}"
+    );
+    let plist = launch_agent(exe, data, "/usr/bin");
+    assert!(plist.contains("<string>/home/me/My Apps/ht2</string>"));
+    assert!(plist.contains("<string>/home/me/data &amp; \"more\"</string>"));
+    assert!(!plist.contains("data & "));
+}
