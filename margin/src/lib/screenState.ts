@@ -1,3 +1,4 @@
+import type { DeviceState } from "./api";
 import { subThreadStatus } from "../components/messages/SubThreadMessage";
 import { needsYou, working } from "./format";
 import { layoutRegions, type Pane } from "./layout";
@@ -23,6 +24,7 @@ interface ScreenInput {
   /** The focused pane of the workspace on screen, if any. */
   pane?: string;
   tasks: Task[];
+  devices: DeviceState[];
   sidebar: { open: boolean; side: string };
 }
 
@@ -83,10 +85,14 @@ export function screenState(input: ScreenInput): Screen {
       sidebar: input.sidebar,
       workspaces: workspaces.map((item) => {
         const summary = workspaceSummary(item, tasks);
+        const device = input.devices.find((entry) => entry.key === item.device);
         return {
           id: item.id,
           name: item.name,
           folder: item.folder,
+          // The browser demo keeps every workspace on this device, with no key.
+          device: device?.name ?? null,
+          this_device: item.device === undefined || device?.this === true,
           active: item.id === space?.id,
           order: order.indexOf(item.id) + 1,
           status: summary.status,

@@ -235,7 +235,7 @@ Workspaces, panes and tabs are named by ID (from `state()`), `"active"` for what
 | `mode`, `chord`, `chord_text` | The navigation mode (`"PANES"`), the keys of a chord typed so far (`{ "<C-s>" }`) and how the status bar writes them (`"⌃S"`). |
 | `active` | The ID of the workspace on screen. |
 | `sidebar` | `{ open, side }`. |
-| `workspaces` | In the window's order, each with `id`, `name`, `folder`, `active`, `order` (its place in the sidebar, from 1), `status` (`"idle"`, `"running"`, `"needsApproval"` or `"error"`), `label` and `detail` (the sidebar's summary), `git` and `panes`. |
+| `workspaces` | In the window's order, each with `id`, `name`, `folder`, `device` (the name of the computer it is on, or nil before the devices are known), `this_device` (true when it is on the computer running this window), `active`, `order` (its place in the sidebar, from 1), `status` (`"idle"`, `"running"`, `"needsApproval"` or `"error"`), `label` and `detail` (the sidebar's summary), `git` and `panes`. |
 | a workspace's `panes` | `id`, `area` (`{ x, y, width, height }` in percent), `active_tab` and `tabs`. |
 | a pane's `tabs` | `id`, `kind` (`"terminal"`, `"editor"`, `"chat"` or `"browser"`), `active`, `title` (as its tab shows it), `name` (one you gave it), `status` (its dot: `"working"`, `"attention"`, `"failed"`, `"done"` or nil), `program` (a terminal's foreground program, such as `"nvim"`), `cwd` (a terminal's folder), `thread`, `url` and `file`. |
 | `threads` | Every thread: `id`, `title`, `status`, `status_text`, `working`, `needs_you`, `approvals`, `agent`, `model`, `effort`, `branch`, `worktree`, `repo`, `archived`, `parent`, `subthreads` (IDs), `created`, `status_since`, `error` and `git`. |
@@ -326,7 +326,7 @@ end
 
 Both get one item from `state()` (a workspace, or a thread with its `tabs` and `workspaces`) and return a list of rows; no rows hides the card. A row is a segment, with these fields beside its parts: `style = "heading"` starts a section whose following `thread` rows are listed under it, as the sub-threads are; `style = "code"` sets it in monospace; `indent` lines it up with the text after the icons above; `separator` draws a line above it; and `tooltip`, `link`, `thread`, `on_click` and `menu` work as on a part. `defaults.git_rows(git)` gives the built-in branch, changes and pull request rows.
 
-`heffatron.ui.workspace_row` draws each workspace's entry in the sidebar from the same workspace, as rows: by default a heading row with its name, a `code` row with its folder's name, and its status (`{ icon = "dot" }` in the status colour, `ws.label`, then `ws.detail`). Clicking the entry still shows the workspace, double-clicking renames it, and right-clicking shows Rename and Close; a `menu` on a row or part inside lists its items below those.
+`heffatron.ui.workspace_row` draws each workspace's entry in the sidebar from the same workspace, as rows: by default a heading row with its name, a `code` row with its folder's name, and its status (`{ icon = "dot" }` in the status colour, `ws.label`, then `ws.detail`). `ws.device` names the computer the workspace is on and `ws.this_device` is true when that is this one, for marking another device's workspaces. Clicking the entry still shows the workspace, double-clicking renames it, and right-clicking shows Rename and Close; a `menu` on a row or part inside lists its items below those.
 
 ```lua
 heffatron.ui.workspace_row = function(ws)

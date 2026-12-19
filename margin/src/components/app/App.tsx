@@ -334,6 +334,7 @@ export function App() {
         document.querySelector<HTMLElement>(".workspace-view:not([hidden]) .pane-focused[data-pane-id]")?.dataset
           .paneId,
       tasks: state.tasks,
+      devices,
       sidebar: { open: sidebarOpen, side: sidebarRight ? "right" : "left" },
     });
   const screen = loaded ? JSON.stringify(screenOf()) : "";
