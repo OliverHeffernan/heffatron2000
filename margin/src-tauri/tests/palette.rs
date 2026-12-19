@@ -157,6 +157,8 @@ fn bad_palette_specs_are_config_errors_with_file_and_line() {
             "palette command \"B\" needs run or children",
         ),
         ("heffatron.palette.add({ title = 'A', children = { x = { title = 'B', run = function() end } } })", "children must be a list"),
+        ("heffatron.palette.remove(3)", "init.lua:1: heffatron.palette.remove: \"3\" is not a palette command ID"),
+        ("\nheffatron.palette.remove('tab file')", "init.lua:2: heffatron.palette.remove: \"tab file\" is not a palette command ID"),
         ("heffatron.palette = {}", "heffatron.palette cannot be set"),
         ("heffatron.app.split = nil", "heffatron.app cannot be changed"),
         // Changes to the window only happen when the user runs a command.
@@ -165,6 +167,33 @@ fn bad_palette_specs_are_config_errors_with_file_and_line() {
         let error = load_error(dir, source);
         assert!(error.contains(expected), "{source}: {error}");
     }
+}
+
+#[test]
+fn removed_palette_commands_reach_the_window_once_each_and_in_order() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    fs::write(
+        dir.join("init.lua"),
+        r#"
+        heffatron.palette.remove("tab.file")
+        heffatron.palette.remove("config.font-up")
+        heffatron.palette.remove("tab.file")
+        heffatron.palette.add({ title = "Open file", run = function() heffatron.app.command("tab.file") end })
+        "#,
+    )
+    .unwrap();
+    let (config, session) = config::load_session(dir).unwrap();
+    assert_eq!(config.palette_removed, ["config.font-up", "tab.file"]);
+    // The replacement can still run the command it hid.
+    let commands = session.commands(None, None).unwrap();
+    let run = session.run(commands[0].id, None).unwrap();
+    assert_eq!(run.commands[0].id, "tab.file");
+
+    // A reload starts from defaults, so nothing stays hidden.
+    fs::write(dir.join("init.lua"), "").unwrap();
+    let (config, _) = config::load_session(dir).unwrap();
+    assert!(config.palette_removed.is_empty());
 }
 
 #[test]

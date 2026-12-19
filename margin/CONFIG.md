@@ -41,6 +41,7 @@ heffatron.keymap.set("", "<C-s>h", "pane_left")  -- tmux-style chord in every mo
 | `heffatron.device` | Where the config is running: `name` (the computer's name), `role` (`"daemon"` for the background process that runs threads and jobs, `"client"` for a window), `os` (`"macos"`, `"windows"` or `"linux"`) and `capabilities`, a table such as `{ browser = true }`. Read-only. See [Devices](#devices). |
 | `heffatron.schedule.add(spec)` | Runs a Lua function at set times. See [Scheduled jobs](#scheduled-jobs). |
 | `heffatron.palette.add(spec)` | Adds a command to the command palette. See below. |
+| `heffatron.palette.remove("id")` | Hides a built-in command from the command palette, by its ID. See [Removing built-in commands](#removing-built-in-commands). |
 | `heffatron.statusbar.left = { … }`, `.right = { … }` | What the status bar shows. See [Status bar, title band, tooltip and chat card](#status-bar-title-band-tooltip-and-chat-card). |
 | `heffatron.titlebar.layout`, `.sidebar_button`, `.left`, `.center`, `.right` | Where macOS's window buttons sit, and what the title band shows. See [Appearance](#appearance). |
 | `heffatron.sidebar_header.left = { … }`, `.right = { … }` | The buttons in the bar above the sidebar's workspaces. See [Status bar, title band, tooltip and chat card](#status-bar-title-band-tooltip-and-chat-card). |
@@ -121,6 +122,70 @@ heffatron.palette.add({
 ```
 
 A spec is `{ title = "…", description = "…", run = function }` or, instead of `run`, `children` (a list of specs, or a function returning one). Mistakes in a spec are config errors with their file and line. Commands are replaced with the new set each time the config reloads; an error in a command, or in a children function, is shown when you run or open it.
+
+### Removing built-in commands
+
+`heffatron.palette.remove("id")` hides one of the palette's built-in commands. It only leaves the palette: `heffatron.app.command("id")` still runs it, and key bindings to the same action still work, so a command of your own can replace it and call the original.
+
+```lua
+-- Replace "Open file…" with one that always starts in ~/notes.
+heffatron.palette.remove("tab.file")
+heffatron.palette.add({ title = "Open note…", run = function()
+  heffatron.ui.pick_path({ prompt = "Open note", base = "~/notes", mode = "file" }, function(path)
+    heffatron.app.split({ edge = "right", open = { file = { path = path } } })
+  end)
+end })
+```
+
+An ID that is not a word of letters, digits, `.`, `-` and `_` is a config error with its file and line. The window owns the built-in commands, so an ID it does not have, such as a misspelt one, hides nothing and is not reported. Removed commands come back when the line goes and the config reloads. To leave out a command of your own, delete its `heffatron.palette.add`.
+
+Some commands only appear when they apply, such as **Next tab** with more than one tab; **Command IDs for key bindings…** lists the ones available now, removed ones included. The built-in IDs:
+
+| ID | Command |
+| --- | --- |
+| `workspace.new` | New workspace… |
+| `workspace.new-home` | New workspace in home folder |
+| `workspace.switch` | Switch workspace… |
+| `workspace.rename` | Rename workspace… |
+| `workspace.close` | Close workspace |
+| `workspace.next`, `workspace.previous` | Next workspace, Previous workspace |
+| `heff.open` | Heff: open |
+| `heff.clear` | Heff: clear context |
+| `tab.terminal` | New terminal |
+| `tab.terminal-at` | Open terminal at… |
+| `tab.chat` | New chat… |
+| `tab.url` | Open URL… |
+| `tab.file` | Open file… |
+| `tab.markdown` | Preview Markdown… |
+| `tab.close` | Close tab |
+| `tab.rename` | Rename tab |
+| `tab.next`, `tab.previous` | Next tab, Previous tab |
+| `pane.split.left`, `.right`, `.up`, `.down` | Split left, right, up, down |
+| `pane.move.left`, `.right`, `.up`, `.down` | Move tab left, right, up, down |
+| `pane.focus.left`, `.right`, `.up`, `.down` | Focus pane left, right, up, down |
+| `pane.swap` | Swap pane with… |
+| `pane.equalize` | Equalize splits |
+| `thread.go` | Go to thread… |
+| `thread.split` | Open thread in split… |
+| `thread.stop` | Stop thread |
+| `thread.rename` | Rename thread… |
+| `thread.archive` | Archive thread |
+| `thread.model` | Change model… |
+| `thread.copy-id` | Copy thread ID |
+| `config.open` | Open init.lua |
+| `config.reload` | Reload config |
+| `config.run-job` | Run scheduled job… |
+| `config.theme` | Switch theme… |
+| `config.scheme` | Use light / dark scheme |
+| `config.sidebar-side` | Move sidebar to the left / right |
+| `config.font-up`, `config.font-down`, `config.font-reset` | Increase, Decrease, Reset font size |
+| `view.sidebar` | Show / Hide sidebar |
+| `view.hide-sidebar` | Hide sidebar |
+| `view.shortcuts` | Keyboard shortcuts |
+| `view.command-ids` | Command IDs for key bindings… |
+| `device.show` | Show device… |
+| `folder.copy` | Copy working directory path |
+| `folder.reveal` | Reveal in Finder / Show in file manager |
 
 `heffatron.app` mirrors the app actions agents use, with the same fields; it only works while a palette command or a key binding's function runs (or a children function lists):
 

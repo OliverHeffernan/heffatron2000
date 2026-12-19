@@ -284,7 +284,8 @@ export function App() {
     paletteRoot.current = () => ({
       kind: "list",
       title: "Commands",
-      items: builtinCommands(context),
+      // heffatron.palette.remove hides a command here; heffatron.app.command still runs it.
+      items: builtinCommands(context).filter((item) => !context.config?.paletteRemoved?.includes(item.id)),
       more: () => userCommands(context),
     });
     setPaletteOpen(true);

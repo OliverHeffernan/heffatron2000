@@ -211,6 +211,8 @@ export interface Config {
   /** Jobs from heffatron.schedule.add, by name, with how each is scheduled. */
   /** Every job in the config, with the devices it runs on, by name, or "all". */
   jobs?: { name: string; summary: string; on: string[] }[];
+  /** Built-in palette commands heffatron.palette.remove hid, by ID. */
+  paletteRemoved?: string[];
 }
 export interface TerminalOptions {
   cursor: "block" | "bar" | "underline";

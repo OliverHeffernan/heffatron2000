@@ -376,6 +376,8 @@ pub struct Config {
     pub system_notifications: bool,
     /// Jobs from `heffatron.schedule.add`, run when they fall due.
     pub jobs: Vec<Job>,
+    /// Built-in palette commands `heffatron.palette.remove` hid, by ID.
+    pub palette_removed: Vec<String>,
 }
 
 /// A job from `heffatron.schedule.add`: its Lua function runs at set times of day, or
@@ -706,7 +708,7 @@ pub fn read(dir: &Path, host: &Host) -> Loaded {
 
 const PRELUDE: &str = r##"
 local load_file, colors_keys, terminal_keys, actions, parse_keys, dir, agents, app_call, app_names, modes, git_call, device = ...
-local state = { scheme = "dark", sidebar = "left", font_scale = 1.1, colors = {}, terminal = {}, keymap = {}, keymap_functions = {}, executables = {}, palette = {}, heff = {}, fonts = {}, notifications = "bottom-right", auto_approve = false, diff = "inline", chat_full_width = false, corner_scale = 1, island_gap = 10, shadows = true, chat_width = 820, chat_line_height = 1.5, chat_paragraph_spacing = 12, tab_bar_height = 40, tab_style = "pill", tab_icons = true, island_border = 1, focus_glow = true, motion_scale = 1, density = 1, status_bar = true, tool_stripe = true, vibrancy = false, terminal_options = {}, system_notifications = true, schedule = {}, panes_mode = true, statusbar = { left = {}, right = {} }, titlebar = { layout = "align", sidebar_button = true, left = {}, center = {}, right = {} }, sidebar_header = { left = {}, right = {} }, ui = {}, asks = { next = 0, fns = {} } }
+local state = { scheme = "dark", sidebar = "left", font_scale = 1.1, colors = {}, terminal = {}, keymap = {}, keymap_functions = {}, executables = {}, palette = {}, palette_removed = {}, heff = {}, fonts = {}, notifications = "bottom-right", auto_approve = false, diff = "inline", chat_full_width = false, corner_scale = 1, island_gap = 10, shadows = true, chat_width = 820, chat_line_height = 1.5, chat_paragraph_spacing = 12, tab_bar_height = 40, tab_style = "pill", tab_icons = true, island_border = 1, focus_glow = true, motion_scale = 1, density = 1, status_bar = true, tool_stripe = true, vibrancy = false, terminal_options = {}, system_notifications = true, schedule = {}, panes_mode = true, statusbar = { left = {}, right = {} }, titlebar = { layout = "align", sidebar_button = true, left = {}, center = {}, right = {} }, sidebar_header = { left = {}, right = {} }, ui = {}, asks = { next = 0, fns = {} } }
 -- One font family name per role; the bundled fonts stay behind it as fallbacks.
 local font_fields = { ui = true, mono = true, terminal = true }
 local function set_font(key, value, level)
@@ -841,6 +843,14 @@ function api.palette.add(spec)
   if problem then error("heffatron.palette.add: " .. problem, 2) end
   if #state.palette >= 500 then error("heffatron.palette.add: at most 500 top-level commands", 2) end
   state.palette[#state.palette + 1] = spec
+end
+-- Hides a built-in command from the palette by its ID; heffatron.app.command still runs it.
+-- The window owns the built-in commands, so an ID it does not have hides nothing.
+function api.palette.remove(id)
+  if type(id) ~= "string" or not id:match("^[%w._-]+$") then
+    error(("heffatron.palette.remove: %q is not a palette command ID, such as \"tab.file\""):format(tostring(id)), 2)
+  end
+  state.palette_removed[id] = true
 end
 
 -- Scheduled jobs: a function run at set times of day, or every so many minutes counted
@@ -2042,6 +2052,15 @@ fn run(
             }
         },
         system_notifications: state.get("system_notifications")?,
+        palette_removed: {
+            let mut ids = state
+                .get::<Table>("palette_removed")?
+                .pairs::<String, bool>()
+                .map(|pair| pair.map(|(id, _)| id))
+                .collect::<mlua::Result<Vec<_>>>()?;
+            ids.sort();
+            ids
+        },
         jobs: state
             .get::<Table>("schedule")?
             .sequence_values::<Table>()

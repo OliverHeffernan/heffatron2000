@@ -34,6 +34,7 @@
 --   heffatron.config_dir                     this folder
 --   heffatron.palette.add({ title, description, run | children })
 --                                            a command palette command
+--   heffatron.palette.remove("tab.file")     hide a built-in command (IDs: CONFIG.md)
 --   heffatron.app.split({ edge = "right" })  inside run: change the window, like
 --                                            app actions (see CONFIG.md)
 --   require("themes.dark") / dofile("x.lua") load other files from this folder
