@@ -157,7 +157,10 @@ Nothing here switches workspace, moves focus or brings the app forward unless yo
 are IDs, or prefixes of them, from ht2 workspace ls. Without one, commands act where ht2
 runs: this terminal's tab in the app, else the workspace for this folder.
 
-Each command prints what it did with the IDs it made; --json prints the results as JSON.";
+Each command prints what it did with the IDs it made; --json prints the results as JSON.
+
+--device NAME runs any of these on another device in the group, in its workspaces: folders
+and paths are then relative to its home folder, and threads and other IDs are its full IDs.";
 
 /// A parsed `ht2 workspace`, `tab`, `pane` or `actions` command: the app actions to send,
 /// and how to show the answer.
@@ -1543,6 +1546,8 @@ Now at {} · {}",
 }
 
 fn layout(command: &str, rest: &[String], cwd: &Path) -> Result<i32, String> {
+    let (rest, device) = device_flag(rest)?;
+    let rest = rest.as_slice();
     let sub = rest.first().map(String::as_str);
     let help = matches!(sub, Some("help" | "-h" | "--help"));
     if command == "layout" || help || (sub.is_none() && command != "actions") {
@@ -1553,9 +1558,12 @@ fn layout(command: &str, rest: &[String], cwd: &Path) -> Result<i32, String> {
         let args = Args::parse(&rest[1..], &[("json", None, false)])?;
         args.single()?
             .map_or(Ok(()), |_| Err("ls takes no arguments."))?;
-        let layout = ipc::call(&data_dir()?, &Request::Layout).unwrap_or_else(|| {
-            Err("heffatron2000 is not running, so it has no workspaces.".into())
-        })?;
+        let layout = match &device {
+            Some(device) => remote_call(device, ht2_client::protocol::Call::Layout)?,
+            None => ipc::call(&data_dir()?, &Request::Layout).unwrap_or_else(|| {
+                Err("heffatron2000 is not running, so it has no workspaces.".into())
+            })?,
+        };
         if args.has("json") {
             println!(
                 "{}",
@@ -1580,8 +1588,11 @@ fn layout(command: &str, rest: &[String], cwd: &Path) -> Result<i32, String> {
     let tasks = history()?;
     for action in &mut parsed.actions {
         match action.open_mut() {
-            // A thread by ID prefix or title, as ht2 resume takes it.
-            Some(Open::Chat(Chat::Thread(query))) if !query.starts_with('@') => {
+            // A thread by ID prefix or title, as ht2 resume takes it; on another device,
+            // by its full ID.
+            Some(Open::Chat(Chat::Thread(query)))
+                if !query.starts_with('@') && device.is_none() =>
+            {
                 *query = select_thread(&tasks, Some(query), cwd)?.id.clone();
             }
             Some(Open::Chat(Chat::New(chat))) if chat.prompt.as_deref() == Some("-") => {
@@ -1594,14 +1605,29 @@ fn layout(command: &str, rest: &[String], cwd: &Path) -> Result<i32, String> {
             _ => {}
         }
     }
-    let reply = send(
-        Request::Actions {
-            actions: parsed.actions,
-            folder: cwd.to_string_lossy().into(),
-            terminal: app_terminal(),
-        },
-        true,
-    )?;
+    let reply = match &device {
+        // Checked there, as that device's window checks its own; then applied there.
+        Some(device) => {
+            use ht2_client::protocol::Call;
+            let actions = serde_json::to_value(&parsed.actions).map_err(|e| e.to_string())?;
+            let accepted = remote_call(
+                device,
+                Call::CheckActions {
+                    actions,
+                    folder: None,
+                },
+            )?;
+            remote_call(device, Call::ApplyActions { actions: accepted })?
+        }
+        None => send(
+            Request::Actions {
+                actions: parsed.actions,
+                folder: cwd.to_string_lossy().into(),
+                terminal: app_terminal(),
+            },
+            true,
+        )?,
+    };
     let results: Vec<ActionResult> = serde_json::from_value(reply)
         .map_err(|e| format!("Unreadable reply from heffatron2000: {e}"))?;
     if parsed.json {
@@ -1622,6 +1648,60 @@ fn layout(command: &str, rest: &[String], cwd: &Path) -> Result<i32, String> {
         0
     } else {
         1
+    })
+}
+
+/// Takes `--device NAME` out of `rest`: the device in the group to act on, or None for
+/// this one.
+fn device_flag(rest: &[String]) -> Result<(Vec<String>, Option<String>), String> {
+    let mut kept = Vec::new();
+    let mut device = None;
+    let mut args = rest.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--device" {
+            device = Some(
+                args.next()
+                    .ok_or("--device needs a device's name.")?
+                    .clone(),
+            );
+        } else if let Some(name) = arg.strip_prefix("--device=") {
+            device = Some(name.to_string());
+        } else {
+            kept.push(arg.clone());
+        }
+    }
+    Ok((kept, device))
+}
+
+/// Calls the daemon of the device in the group called `name`, over the network.
+fn remote_call(name: &str, call: ht2_client::protocol::Call) -> Result<Value, String> {
+    use ht2_client::{
+        protocol::{Device, DeviceKind},
+        tailnet::{Identity, Tailnet},
+    };
+    let device = find_device(name)?;
+    let address = device.address.as_deref().ok_or_else(|| {
+        format!(
+            "{} is a client, not a daemon, so it has no workspaces.",
+            device.name
+        )
+    })?;
+    let address = format!("{}@{address}", device.key);
+    let identity = Identity::load_or_create(&data_dir()?).map_err(|e| e.to_string())?;
+    let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
+    runtime.block_on(async move {
+        let me = Device {
+            id: "ht2".into(),
+            name: "ht2".into(),
+            kind: DeviceKind::Cli,
+        };
+        let transport = Tailnet::new(std::sync::Arc::new(identity));
+        let client = ht2_client::Client::connect(&transport, &address, me, vec![], None)
+            .await
+            .map_err(|error| format!("Could not reach {}: {error}", device.name))?;
+        let answer = client.call(call).await;
+        client.close().await;
+        answer
     })
 }
 

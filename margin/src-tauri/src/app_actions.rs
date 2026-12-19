@@ -22,22 +22,40 @@ pub const LAYOUT_LIMIT: usize = 200_000;
 
 pub use ht2_client::actions::*;
 
+/// An action from an agent's block, with the device it names, if any: Heff can act on
+/// every device in the group, and a device's actions are applied there.
+#[derive(Clone, Debug)]
+pub struct Targeted {
+    pub device: Option<String>,
+    pub action: AppAction,
+}
+
 /// The actions in an agent's final answer, from its `app-actions` block.
-pub fn requests(answer: &str) -> Option<Result<Vec<AppAction>, String>> {
+pub fn requests(answer: &str) -> Option<Result<Vec<Targeted>, String>> {
     let body = crate::prompts::fenced_block(answer, "app-actions")?;
-    Some(
-        serde_json::from_str::<Vec<AppAction>>(body)
-            .map_err(|e| format!("the app-actions block is not valid: {e}"))
-            .and_then(|actions| {
-                if actions.is_empty() || actions.len() > ACTIONS_PER_TURN {
-                    Err(format!(
-                        "a turn can ask for 1 to {ACTIONS_PER_TURN} app actions."
-                    ))
-                } else {
-                    Ok(actions)
-                }
-            }),
-    )
+    Some(parse_targeted(body))
+}
+
+fn parse_targeted(body: &str) -> Result<Vec<Targeted>, String> {
+    let invalid = |e: serde_json::Error| format!("the app-actions block is not valid: {e}");
+    let actions: Vec<Value> = serde_json::from_str(body).map_err(invalid)?;
+    if actions.is_empty() || actions.len() > ACTIONS_PER_TURN {
+        return Err(format!(
+            "a turn can ask for 1 to {ACTIONS_PER_TURN} app actions."
+        ));
+    }
+    actions
+        .into_iter()
+        .map(|mut action| {
+            let device = match action.as_object_mut().and_then(|a| a.remove("device")) {
+                None | Some(Value::Null) => None,
+                Some(Value::String(name)) if !name.trim().is_empty() => Some(name),
+                Some(_) => return Err("an action's device must be a device's name.".to_string()),
+            };
+            let action = serde_json::from_value(action).map_err(invalid)?;
+            Ok(Targeted { device, action })
+        })
+        .collect()
 }
 
 /// Checks each action and fills in what the window cannot know, such as the thread's
@@ -48,12 +66,22 @@ pub fn check(
     task: &Task,
     tasks: &[Task],
 ) -> (Vec<Numbered>, Vec<(usize, String)>) {
+    check_some(actions.into_iter().enumerate().collect(), task, tasks)
+}
+
+/// Like [`check`], for actions that keep their numbers in a block some of whose actions
+/// went elsewhere, such as to another device.
+pub fn check_some(
+    actions: Vec<(usize, AppAction)>,
+    task: &Task,
+    tasks: &[Task],
+) -> (Vec<Numbered>, Vec<(usize, String)>) {
     // Heff has no project: its relative paths start from the home folder.
     let root = match crate::paths::home().filter(|_| task.is_heff()) {
         Some(home) => home,
         None => PathBuf::from(&task.worktree_path),
     };
-    check_with(actions, &root, tasks, Some(task))
+    check_numbered(actions, &root, tasks, Some(task))
 }
 
 /// Like [`check`], for actions whose folders and files are relative to `root`, such as
@@ -63,12 +91,12 @@ pub fn check_in(
     root: &Path,
     tasks: &[Task],
 ) -> (Vec<Numbered>, Vec<(usize, String)>) {
-    check_with(actions, root, tasks, None)
+    check_numbered(actions.into_iter().enumerate().collect(), root, tasks, None)
 }
 
 /// `task` is the thread whose turn asked, if a thread did; Heff's rules depend on it.
-fn check_with(
-    actions: Vec<AppAction>,
+fn check_numbered(
+    actions: Vec<(usize, AppAction)>,
     root: &Path,
     tasks: &[Task],
     task: Option<&Task>,
@@ -82,7 +110,7 @@ fn check_with(
     // Labels of the threads this block makes, which {"chat": "@label"} opens.
     let mut thread_labels: HashSet<String> = HashSet::new();
     let mut workspaces = 0;
-    for (index, action) in actions.into_iter().enumerate() {
+    for (index, action) in actions {
         let label = action.label().map(String::from);
         let new_workspace = matches!(action, AppAction::NewWorkspace { .. });
         let opens_terminal = action.opens_terminal();

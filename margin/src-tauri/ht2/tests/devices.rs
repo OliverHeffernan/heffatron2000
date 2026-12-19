@@ -1,6 +1,7 @@
 #![cfg(unix)]
-//! Git reaches another device's config through `git-remote-ht2`, which is this `ht2`
-//! under another name. These daemons listen on loopback.
+//! `ht2` acting on other devices in the group: Git reaching another device's config
+//! through `git-remote-ht2`, which is this `ht2` under another name, and `--device`.
+//! These daemons listen on loopback.
 use ht2_client::{
     protocol::{Call, Device, DeviceKind, PairingCode, Scope},
     transport::LocalSocket,
@@ -168,5 +169,50 @@ async fn devices_clone_and_push_the_config_through_their_daemons_and_only_full_s
     assert_eq!(
         fs::read_to_string(pi_config.join("init.lua")).unwrap(),
         "-- changed on the laptop\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn device_runs_workspace_commands_in_another_devices_workspaces() {
+    let dirs = [(); 4].map(|_| tempfile::tempdir().unwrap());
+    let [pi_data, laptop_data, home, folder] = dirs.each_ref().map(|dir| dir.path().to_path_buf());
+    let pi = running(&pi_data).await;
+    let laptop = running(&laptop_data).await;
+    join(&pi, &laptop, Scope::Full).await;
+    let pi_key = pi.daemon.group.key().to_string();
+    let names = |of: &Running| -> Vec<String> {
+        let state = of.daemon.workspaces_for("cli").state;
+        state.workspaces.iter().map(|w| w.name.clone()).collect()
+    };
+
+    let ht2 = env!("CARGO_BIN_EXE_ht2");
+    let folder = folder.to_string_lossy().to_string();
+    let args = [
+        "workspace",
+        "new",
+        &folder,
+        "--name",
+        "From the laptop",
+        "--device",
+        &pi_key,
+    ];
+    let made = run(ht2, &args, &home, &laptop_data, &home, &home);
+    assert!(made.status.success(), "{}", text(&made));
+    assert!(names(&pi).contains(&"From the laptop".to_string()));
+    assert!(!names(&laptop).contains(&"From the laptop".to_string()));
+
+    let listed = run(
+        ht2,
+        &["workspace", "ls", "--device", &pi_key],
+        &home,
+        &laptop_data,
+        &home,
+        &home,
+    );
+    assert!(listed.status.success(), "{}", text(&listed));
+    assert!(
+        text(&listed).contains("From the laptop"),
+        "{}",
+        text(&listed)
     );
 }

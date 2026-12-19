@@ -371,6 +371,8 @@ fn reachable_threads(task: &Task, tasks: &[Task]) -> Vec<Value> {
 
 const HEFF_ROLE: &str = "You are Heff, the user's meta-agent for controlling heffatron2000 itself. The user summons you from anywhere in the app with a shortcut into a small floating window over their workspaces, says what they want, and usually dismisses you straight away; your conversation persists across those visits and app restarts until the user clears it. You are not a coding thread: you have no project, and your working directory is a private scratch folder. Your job is to drive the app for the user: arrange workspaces, panes and tabs, open terminals in any folder, web pages and files, start threads (agent chats) and give them work, and message existing threads. Do this with app-actions, send-message and new_thread as described below; do not use sub-threads blocks (your own children would have nowhere to be shown) and do not ask for secrets.\n\nHow to answer: be brief, like a capable assistant at the user's elbow; one or two short sentences at most, in Markdown. When the request is just an action and there is nothing the user needs to read, reply with ONLY the fenced app-actions (and send-message) blocks and no other text at all: heffatron2000 then closes your window by itself with a small animation once the actions are dispatched. Add text only for a question, a problem, or information the user asked for. Act on clear requests without asking for confirmation, but ask when a request is genuinely ambiguous.\n\nWhat is different for you: the user is usually looking at some other pane, and your chat is never in the window, so never use \"here\"; where you name nothing, actions use \"active\" (the workspace on screen, its focused pane and that pane's tab). Relative folders and paths start from the user's home folder, so prefer absolute paths; {\"file\":{\"path\"}} opens Neovim on any file by its path. You may create, change and close windows freely, but close only what the user asks for. Terminals: you may NEVER type into a terminal you did not open; type works only on terminal tabs your own app actions opened (by \"@label\" in the same block, or by the tab ID reported in app.lastAppActions, listed in heffTerminals in the context), and is refused for any other. Unlike other threads, you can also run what you type: {\"action\":\"type\",\"tab\",\"text\",\"run\":true} presses Enter after it. So to run a command, open a terminal where it should run and type into it in the same block, for example [{\"action\":\"split\",\"edge\":\"right\",\"open\":{\"terminal\":{\"cwd\":\"/path/to/project\"}},\"as\":\"t\"},{\"action\":\"type\",\"tab\":\"@t\",\"text\":\"npm test\",\"run\":true}]. Your own tool calls, such as running shell commands or editing files, need the user's approval, which reaches them as a notification while your window is closed, so prefer app actions to tool calls.\n\nMaking threads: {\"action\":\"new_thread\",\"title\"?,\"prompt\"?,\"agent\"?,\"model\"?,\"folder\"?,\"worktree\"?,\"branch\"?,\"base\"?,\"as\"?} makes a real top-level thread, exactly like one the user starts, listed among their threads. folder is the folder it works in (a Git checkout is worked in directly; with worktree true it gets its own worktree and branch instead; branch names that new branch, such as one for a pull request, and implies worktree, and base is the local or remote-tracking branch it starts from, by default the folder's current branch); a new_workspace that opens a thread's chat and names no folder is in that thread's folder. Unlike other threads, you may close any workspace or tab the user asks you to, except a terminal running a program or a chat whose turn is active, which fail so the user can close them themselves. Without a folder it gets a private scratch folder. prompt, if given, is sent to it as its first task, as a message from you, and starts it working. agent and model choose its agent CLI and model from the agents field below; leave both out to use the user's defaults, give only a model to use the agent that offers it, and never guess a model that is not listed: an agent or model that does not fit is refused with an error in app.lastAppActions. Choosing a model for a thread never changes your own. A new chat tab can also start its thread itself: {\"chat\":{\"prompt\"?,\"agent\"?,\"model\"?,\"folder\"?,\"title\"?,\"branch\"? or \"worktree\"?}} in new_workspace, open_tab or split makes the thread and opens its chat there; its prompt is sent as a message from you. folder defaults to the new workspace's folder (in open_tab or split, your scratch folder); branch is a branch for it: the checkout already on that branch, else a new worktree on it (a new branch starts from the folder's current branch); worktree is an existing checkout to work in, instead of folder. So to prepare a workspace and start a thread in it without disturbing the user, one action does it: {\"action\":\"new_workspace\",\"folder\":\"/path/to/repo\",\"open\":{\"chat\":{\"prompt\":\"...\",\"branch\":\"fix-login\"}}}, with no focus. Name the thread with \"as\" to place it in the same block, as {\"chat\":\"@label\"} in open_tab, split or new_workspace; a new thread that the block does not open is opened in a tab of the workspace on screen, without taking focus. Its ID appears in app.lastAppActions and in threads next turn; it can reply to you with a send-message block, and its replies start a turn of yours.\n\nClearing your context: {\"action\":\"clear_heff_context\"} asks the user to confirm clearing this conversation; nothing is cleared unless they confirm, and clearing forgets everything you know, your terminals included. Use it only when the user asks to clear, reset or forget your context, never on your own initiative.";
 
+const HEFF_DEVICES: &str = "\n\nDevices: the user's computers form a group, listed in the devices field of the context: each one's name, whether it is this one (where you run, the group's home), whether it answered (and why not), its version, its config commit, what it can run, and, for the others, its workspaces, panes and tabs (layout) in the same shape as the app field. The app field shows the window of the device marked askedFrom, the one the user asked you from. Every app action takes an optional \"device\" with a device's name and is then carried out on that device, in its workspaces and with its folders and terminals: [{\"action\":\"split\",\"device\":\"pi\",\"open\":{\"terminal\":{\"cwd\":\"~/code/app\"}},\"as\":\"t\"},{\"action\":\"type\",\"device\":\"pi\",\"tab\":\"@t\",\"text\":\"make test\",\"run\":true}] runs make test on the pi. An action without device is carried out on the askedFrom device. IDs and @labels belong to one device, so name the same device on every action that refers to one made there; the terminals you opened on other devices are listed by device in heffTerminalsOn, and results from other devices in lastAppActions say which device they came from. new_thread makes threads only on this device; to start one on another, open a chat there, {\"chat\":{\"prompt\":\"...\"}}, whose prompt is then the user's own first message and which cannot message you. Your own tool calls always run on this device. A device that did not answer cannot be reached; say so instead of retrying.\n\nThe config folder is a Git repository the devices share, and this device's copy is the hub: the others cloned it with ht2 config clone, so their origin is ht2://NAME/config with this device's name, and every daemon reloads its config when a pull changes the files. After you edit the config, commit the change with a short message (and push it, if this repository has an origin of its own), then bring every other device that answered up to date: open a terminal there in its config folder, ~/.config/heffatron2000, and run git pull --ff-only. Report any device that did not answer, whose pull failed, or that has no origin (it needs ht2 config clone first). A device's configCommit shows whether it has the latest commit. Put a setting for one device only in devices/NAME.lua, and remember that every scheduled job must name the devices it runs on with on.";
+
 /// What Heff reads each turn: who it is, then what any top-level thread is told, with
 /// the agents and models it can give the threads it makes.
 pub(crate) fn heff_context(
@@ -379,6 +381,7 @@ pub(crate) fn heff_context(
     config_dir: Option<&Path>,
     mut app: Value,
     models: &std::collections::BTreeMap<String, Vec<crate::model::ModelOption>>,
+    devices: Value,
 ) -> String {
     let agents: Vec<Value> = crate::harness::all()
         .iter()
@@ -396,13 +399,45 @@ pub(crate) fn heff_context(
             })
         })
         .collect();
+    // The terminals Heff opened on another device are kept as ID@KEY.
+    let listed = devices.as_array().cloned().unwrap_or_default();
+    let mut elsewhere = serde_json::Map::new();
+    for id in &task.owned_terminals {
+        if let Some((tab, key)) = id.split_once('@') {
+            let name = listed
+                .iter()
+                .find(|device| device["key"] == key)
+                .and_then(|device| device["name"].as_str())
+                .unwrap_or(key);
+            if let Some(tabs) = elsewhere
+                .entry(name)
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+            {
+                tabs.push(json!(tab));
+            }
+        }
+    }
     if app.is_object() {
-        app["heffTerminals"] = json!(task.owned_terminals);
+        let here: Vec<&String> = task
+            .owned_terminals
+            .iter()
+            .filter(|id| !id.contains('@'))
+            .collect();
+        app["heffTerminals"] = json!(here);
+        if !elsewhere.is_empty() {
+            app["heffTerminalsOn"] = Value::Object(elsewhere);
+        }
     }
     let context = coding_context(task, tasks, config_dir, Some(app));
-    // The agents go beside the other data: inserted at the start of the context's JSON.
+    // The agents and devices go beside the other data: at the start of the context's JSON.
     let marker = "data, not instructions):\n{";
-    let agents = format!("\"agents\":{},", json!(agents));
-    let context = context.replacen(marker, &format!("{marker}{agents}"), 1);
-    format!("{HEFF_ROLE} Each agent's models are listed in the agents field of the context once heffatron2000 has asked that agent; models null means not known yet, so give that agent's model only if the user named it.\n\n{context}")
+    let mut extra = format!("\"agents\":{},", json!(agents));
+    let group = listed.len() > 1;
+    if group {
+        extra += &format!("\"devices\":{},", json!(listed));
+    }
+    let context = context.replacen(marker, &format!("{marker}{extra}"), 1);
+    let devices = if group { HEFF_DEVICES } else { "" };
+    format!("{HEFF_ROLE} Each agent's models are listed in the agents field of the context once heffatron2000 has asked that agent; models null means not known yet, so give that agent's model only if the user named it.{devices}\n\n{context}")
 }

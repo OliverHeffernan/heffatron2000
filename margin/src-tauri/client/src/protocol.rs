@@ -357,6 +357,11 @@ pub enum Call {
     Heff,
     SendHeff {
         text: String,
+        /// The key of the device whose window the user asked from, when another daemon forwards
+        /// this to the home daemon, which hosts Heff. Heff's actions that name no device
+        /// apply there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
     },
     ClearHeff,
 
@@ -448,6 +453,14 @@ pub enum Call {
     /// Removes a device from the group, on every member.
     Unpair {
         key: String,
+    },
+    /// App actions Heff, on the home daemon, asked of this device, checked here by Heff's
+    /// rules: `heff` is Heff without its history, with the terminals it opened on this
+    /// device. Answers with [`ActionResult`](crate::actions::ActionResult)s, numbered as
+    /// `actions` is.
+    HeffActions {
+        heff: Box<crate::model::Task>,
+        actions: Value,
     },
     /// Makes a daemon the group's home: the hub for the config and Heff.
     SetHome {

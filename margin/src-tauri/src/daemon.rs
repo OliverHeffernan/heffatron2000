@@ -9,7 +9,7 @@ use crate::{
     desk::{futures_join, Desk, WindowRequest},
     files,
     group::{now_ms, Invitation, Membership},
-    model::{id, Task},
+    model::{id, Task, HEFF_ID},
     paths,
     service::{Action, Service, Update},
     sidebar,
@@ -77,6 +77,9 @@ pub struct Daemon {
     pub group: Membership,
     /// The config folder, for the commit it is on.
     pub(crate) config_dir: Mutex<Option<PathBuf>>,
+    /// The connection to the group's home daemon, which hosts Heff, by its key: Heff's
+    /// calls go there, and its updates come back to this daemon's clients.
+    home_link: tokio::sync::Mutex<Option<(String, Arc<Client>)>>,
 }
 
 /// The least scope a call needs. Calls that only read need [`Scope::Read`]; talking to
@@ -165,7 +168,9 @@ impl Daemon {
             unshown: Mutex::default(),
             group: Membership::open(&data_dir, &device(&data_dir)?.name)?,
             config_dir: Mutex::default(),
+            home_link: tokio::sync::Mutex::default(),
         });
+        daemon.reach_elsewhere();
         let weak = Arc::downgrade(&daemon);
         tokio::spawn(async move {
             while let Some(batch) = batch_queue.recv().await {
@@ -368,6 +373,273 @@ impl Daemon {
         )
         .await
         .map_err(|error| format!("Could not reach {address}: {error}"))
+    }
+
+    /// The group's home daemon, when it is another: it hosts Heff.
+    fn heff_home(&self) -> Option<Member> {
+        let home = self.group.group().home?;
+        (home != self.group.key())
+            .then(|| self.group.member(&home))
+            .flatten()
+            .filter(|member| !member.revoked && member.address.is_some())
+    }
+
+    /// Sends a call for Heff to the home daemon, naming this device as the one asked
+    /// from, so Heff's actions apply here by default.
+    async fn at_home(self: &Arc<Self>, home: &Member, call: Call) -> Result<Value, String> {
+        let call = match call {
+            Call::SendHeff { text, from } => Call::SendHeff {
+                text,
+                from: from.or_else(|| Some(self.group.key().to_string())),
+            },
+            call => call,
+        };
+        let unreachable = |error: String| {
+            format!(
+                "Heff runs on {}, the group's home, which did not answer: {error}",
+                home.name
+            )
+        };
+        let client = self.home_heff(home).await.map_err(unreachable)?;
+        client.call(call).await
+    }
+
+    /// The open connection to the home daemon, made when there is none. It passes Heff's
+    /// updates on to this daemon's clients for as long as it stays open.
+    async fn home_heff(self: &Arc<Self>, home: &Member) -> Result<Arc<Client>, String> {
+        let mut link = self.home_link.lock().await;
+        if let Some((_, client)) = link
+            .as_ref()
+            .filter(|(key, client)| *key == home.key && client.is_open())
+        {
+            return Ok(client.clone());
+        }
+        let address = home.address.clone().unwrap_or_default();
+        let client = tokio::time::timeout(Duration::from_secs(10), self.dial(&home.key, &address))
+            .await
+            .map_err(|_| "it took too long.".to_string())??;
+        let client = Arc::new(client);
+        let mut events = client.events();
+        let relay = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                let event = match events.recv().await {
+                    Ok(event @ Event::Heff(_)) => event,
+                    Ok(Event::Text(text)) if text.task_id == HEFF_ID => Event::Text(text),
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                };
+                let Some(daemon) = relay.upgrade() else { break };
+                let _ = daemon.events.send(event);
+            }
+        });
+        if let Some((_, old)) = link.replace((home.key.clone(), client.clone())) {
+            old.close().await;
+        }
+        Ok(client)
+    }
+
+    /// Lets Heff, when this daemon hosts it, act on the group's other devices.
+    fn reach_elsewhere(self: &Arc<Self>) {
+        let (resolving, forwarding, listing) = (
+            Arc::downgrade(self),
+            Arc::downgrade(self),
+            Arc::downgrade(self),
+        );
+        self.service.reach_elsewhere(crate::service::Elsewhere {
+            resolve: Box::new(move |name| {
+                let daemon = resolving.upgrade().ok_or("The daemon is stopping.")?;
+                daemon.resolve_device(name)
+            }),
+            forward: Box::new(move |key, heff, actions| {
+                let daemon = forwarding.upgrade();
+                Box::pin(async move {
+                    let daemon = daemon.ok_or("The daemon is stopping.")?;
+                    daemon.forward_heff(&key, heff, actions).await
+                })
+            }),
+            devices: Box::new(move || {
+                let daemon = listing.upgrade();
+                Box::pin(async move {
+                    match daemon {
+                        Some(daemon) => daemon.heff_devices().await,
+                        None => Value::Null,
+                    }
+                })
+            }),
+        });
+    }
+
+    /// The daemon in the group called `name`, or whose key starts with it: its key and
+    /// name, or None for this daemon.
+    fn resolve_device(&self, name: &str) -> Result<Option<(String, String)>, String> {
+        let live: Vec<Member> = self
+            .group
+            .group()
+            .members
+            .into_iter()
+            .filter(|member| !member.revoked)
+            .collect();
+        let mut found: Vec<&Member> = live
+            .iter()
+            .filter(|member| member.name.eq_ignore_ascii_case(name))
+            .collect();
+        if found.is_empty() && name.len() >= 6 {
+            found = live
+                .iter()
+                .filter(|member| member.key.starts_with(name))
+                .collect();
+        }
+        let member = match found.as_slice() {
+            [one] => *one,
+            [] => return Err(format!("no device in the group is called {name}.")),
+            _ => {
+                return Err(format!(
+                "more than one device is called {name}; name it by its key from the devices field."
+            ))
+            }
+        };
+        if member.key == self.group.key() {
+            return Ok(None);
+        }
+        if member.address.is_none() {
+            return Err(format!(
+                "{} is a client, not a daemon, so it has no workspaces.",
+                member.name
+            ));
+        }
+        Ok(Some((member.key.clone(), member.name.clone())))
+    }
+
+    /// Sends Heff's actions to the daemon with `key` and answers with its results.
+    async fn forward_heff(
+        &self,
+        key: &str,
+        heff: Task,
+        actions: Vec<app_actions::AppAction>,
+    ) -> Result<Vec<app_actions::ActionResult>, String> {
+        let member = self
+            .group
+            .member(key)
+            .ok_or("That device left the group.")?;
+        let address = member.address.clone().unwrap_or_default();
+        let client = tokio::time::timeout(Duration::from_secs(10), self.dial(key, &address))
+            .await
+            .map_err(|_| "it did not answer.".to_string())??;
+        let call = Call::HeffActions {
+            heff: Box::new(heff),
+            actions: serde_json::to_value(actions).map_err(|e| e.to_string())?,
+        };
+        let results = client.call_as(call).await;
+        client.close().await;
+        results
+    }
+
+    /// Carries out actions Heff sent from the home daemon, checked by Heff's rules, as
+    /// it carries out its own: in this device's workspaces, with its folders and
+    /// terminals. Only Heff's own device makes threads with new_thread.
+    async fn heff_actions(
+        self: &Arc<Self>,
+        heff: Task,
+        actions: Value,
+    ) -> Result<Vec<app_actions::ActionResult>, String> {
+        use app_actions::{ActionResult, AppAction};
+        if !heff.is_heff() {
+            return Err("Only Heff's actions can be sent from another device.".into());
+        }
+        let actions: Vec<AppAction> = serde_json::from_value(actions).map_err(|e| e.to_string())?;
+        let service = self.service.clone();
+        let (accepted, rejected) = tokio::task::spawn_blocking(move || -> Result<_, String> {
+            let tasks = service.state()?.tasks;
+            let (checked, mut rejected) = app_actions::check(actions, &heff, &tasks);
+            let (threads, checked): (Vec<_>, Vec<_>) = checked
+                .into_iter()
+                .partition(|numbered| matches!(numbered.action, AppAction::NewThread { .. }));
+            rejected.extend(threads.into_iter().map(|numbered| (numbered.index, "new_thread makes threads only on Heff's own device; here, open a chat with {\"chat\":{\"prompt\":\"...\"}} instead.".to_string())));
+            // A chat's prompt is the user's first message: the thread cannot reach Heff.
+            let (accepted, failed) = service.start_chats(checked, None);
+            rejected.extend(failed);
+            Ok((accepted, rejected))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        let mut results = if accepted.is_empty() {
+            Vec::new()
+        } else {
+            let batch = app_actions::AppActionBatch {
+                id: id(),
+                task_id: HEFF_ID.into(),
+                actions: accepted,
+            };
+            self.apply(batch, Home::Thread, false, false).await
+        };
+        results.extend(rejected.into_iter().map(|(index, summary)| ActionResult {
+            index,
+            ok: false,
+            summary,
+            ..Default::default()
+        }));
+        results.sort_by_key(|result| result.index);
+        Ok(results)
+    }
+
+    /// The group's devices for Heff's context: what each daemon reports, and the other
+    /// daemons' workspaces. A daemon that does not answer soon is listed with why.
+    async fn heff_devices(self: &Arc<Self>) -> Value {
+        let group = self.group.group();
+        let probes = group
+            .members
+            .into_iter()
+            .filter(|member| !member.revoked)
+            .map(|member| {
+                let daemon = self.clone();
+                let home = group.home.as_deref() == Some(member.key.as_str());
+                async move {
+                    let this = member.key == daemon.group.key();
+                    let mut entry = json!({
+                        "name": member.name,
+                        "key": member.key,
+                        "kind": member.kind,
+                        "this": this,
+                        "home": home,
+                    });
+                    let welcome = if this {
+                        Some(daemon.welcome().await)
+                    } else if let Some(address) = member.address.clone() {
+                        let probe = async {
+                            let client = daemon.dial(&member.key, &address).await?;
+                            let layout = client.call(Call::Layout).await;
+                            client.close().await;
+                            Ok::<_, String>((client.welcome.clone(), layout?))
+                        };
+                        match tokio::time::timeout(Duration::from_secs(5), probe).await {
+                            Ok(Ok((welcome, layout))) => {
+                                entry["layout"] = layout;
+                                Some(welcome)
+                            }
+                            Ok(Err(error)) => {
+                                entry["error"] = error.into();
+                                None
+                            }
+                            Err(_) => {
+                                entry["error"] = format!("{address} did not answer.").into();
+                                None
+                            }
+                        }
+                    } else {
+                        entry["client"] = true.into();
+                        None
+                    };
+                    entry["online"] = welcome.is_some().into();
+                    if let Some(welcome) = welcome {
+                        entry["version"] = json!(welcome.version);
+                        entry["configCommit"] = json!(welcome.config_commit);
+                        entry["capabilities"] = json!(welcome.capabilities);
+                    }
+                    entry
+                }
+            });
+        Value::Array(futures_join(probes).await)
     }
 
     /// Joins the group of the daemon that made `code`.
@@ -695,6 +967,11 @@ impl Daemon {
                 .await
                 .map_err(|e| e.to_string())?
         };
+        if is_heff_call(&call) {
+            if let Some(home) = self.heff_home() {
+                return self.at_home(&home, call).await;
+            }
+        }
         match call {
             Call::State => {
                 blocking(Box::new(move || {
@@ -1070,7 +1347,8 @@ impl Daemon {
                 }))
                 .await
             }
-            Call::SendHeff { text } => {
+            Call::SendHeff { text, from } => {
+                service.set_heff_origin(from.filter(|key| key != self.group.key()));
                 service.send_heff(text)?;
                 Ok(Value::Null)
             }
@@ -1119,6 +1397,9 @@ impl Daemon {
             }
             Call::CheckActions { actions, folder } => {
                 blocking(Box::new(move || check_actions(&service, actions, folder))).await
+            }
+            Call::HeffActions { heff, actions } => {
+                to_value(self.heff_actions(*heff, actions).await?)
             }
             Call::Shutdown => {
                 // Answer first; the process stops once the reply has had time to leave.
@@ -1177,6 +1458,17 @@ impl Daemon {
 
 /// Checks app actions init.lua recorded, against the folder of the workspace they ran in,
 /// and starts the chats they ask for. Answers with the accepted actions, numbered.
+/// Calls about Heff, which the group's home daemon hosts.
+fn is_heff_call(call: &Call) -> bool {
+    match call {
+        Call::Heff | Call::SendHeff { .. } | Call::ClearHeff => true,
+        Call::Approve { task_id, .. }
+        | Call::Interrupt { task_id }
+        | Call::SteerMessage { task_id, .. } => task_id == HEFF_ID,
+        _ => false,
+    }
+}
+
 pub(crate) fn check_actions(
     service: &Arc<Service>,
     actions: Value,

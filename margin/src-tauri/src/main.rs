@@ -625,7 +625,9 @@ async fn heff_state(link: State<'_, Arc<Link>>) -> Result<Task, String> {
 }
 #[tauri::command]
 async fn send_heff(link: State<'_, Arc<Link>>, text: String) -> Result<(), String> {
-    link.call::<Value>(Call::SendHeff { text }).await.map(drop)
+    link.call::<Value>(Call::SendHeff { text, from: None })
+        .await
+        .map(drop)
 }
 /// Clears Heff's conversation; the window asks the user to confirm first.
 #[tauri::command]

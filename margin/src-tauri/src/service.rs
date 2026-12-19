@@ -97,6 +97,34 @@ pub struct Service {
     /// `ht2`'s batches of app actions, waiting for the window's results.
     app_waiters:
         Mutex<HashMap<String, tokio::sync::oneshot::Sender<Vec<crate::app_actions::ActionResult>>>>,
+    /// How Heff reaches the group's other devices, once the daemon provides it.
+    elsewhere: std::sync::OnceLock<Elsewhere>,
+    /// The device whose window the user last asked Heff from, when it is not this one.
+    heff_origin: Mutex<Option<String>>,
+}
+
+/// A future that another part of the daemon runs, such as a call to another device.
+pub type Pending<T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send>>;
+
+/// The daemon's ways for Heff to act on the other devices in its group.
+pub struct Elsewhere {
+    /// The device a name or key prefix names: its key and name, or None for this device.
+    #[allow(clippy::type_complexity)]
+    pub resolve: Box<dyn Fn(&str) -> Result<Option<(String, String)>, String> + Send + Sync>,
+    /// Applies Heff's actions on the device with that key; `Task` is Heff, as that
+    /// device checks it. Answers with results numbered as the actions are.
+    #[allow(clippy::type_complexity)]
+    pub forward: Box<
+        dyn Fn(
+                String,
+                Task,
+                Vec<crate::app_actions::AppAction>,
+            ) -> Pending<Result<Vec<crate::app_actions::ActionResult>, String>>
+            + Send
+            + Sync,
+    >,
+    /// The group's devices as Heff's context lists them, other devices' layouts included.
+    pub devices: Box<dyn Fn() -> Pending<serde_json::Value> + Send + Sync>,
 }
 struct Runtime {
     checkout: PathBuf,
@@ -156,7 +184,18 @@ impl Service {
             app_batches: Mutex::new(HashMap::new()),
             app_results: Mutex::new(HashMap::new()),
             app_waiters: Mutex::new(HashMap::new()),
+            elsewhere: std::sync::OnceLock::new(),
+            heff_origin: Mutex::new(None),
         }))
+    }
+    /// Lets Heff act on the group's other devices. Set once, by the daemon.
+    pub fn reach_elsewhere(&self, elsewhere: Elsewhere) {
+        let _ = self.elsewhere.set(elsewhere);
+    }
+    /// The key of the device whose window the user asks Heff from, None for this one:
+    /// where Heff's actions that name no device apply, and whose window its context shows.
+    pub fn set_heff_origin(&self, device: Option<String>) {
+        *self.heff_origin.lock().unwrap() = device;
     }
     /// Lets agents see and edit the app's config folder. Set once at startup.
     pub fn set_config_dir(&self, dir: PathBuf) {
@@ -1262,8 +1301,28 @@ impl Service {
             .connect(&task, runtime, task.thread_id.as_deref())
             .await?;
         let current = self.task(task_id)?;
+        let mut devices = match self.elsewhere.get().filter(|_| current.is_heff()) {
+            Some(elsewhere) => (elsewhere.devices)().await,
+            None => serde_json::Value::Null,
+        };
+        // Heff sees the window of the device the user asked from.
+        let origin = self.heff_origin.lock().unwrap().clone();
+        for device in devices.as_array_mut().into_iter().flatten() {
+            let asked = match &origin {
+                Some(key) => device["key"] == key.as_str(),
+                None => device["this"] == true,
+            };
+            device["askedFrom"] = asked.into();
+        }
+        let shown = origin.as_ref().and_then(|name| {
+            devices
+                .as_array()?
+                .iter()
+                .find(|device| device["key"] == name.as_str() && !device["layout"].is_null())
+                .map(|device| device["layout"].clone())
+        });
         let app = crate::app_actions::context(
-            self.layout.lock().unwrap().as_ref(),
+            shown.as_ref().or(self.layout.lock().unwrap().as_ref()),
             &current,
             self.app_results
                 .lock()
@@ -1279,6 +1338,7 @@ impl Service {
                 self.config_dir.get().map(PathBuf::as_path),
                 app,
                 &self.model_catalog(),
+                devices,
             )
         } else {
             prompts::coding_context(
@@ -1331,10 +1391,10 @@ impl Service {
     fn apply_app_actions(
         self: &Arc<Self>,
         task: &Task,
-        requests: Result<Vec<crate::app_actions::AppAction>, String>,
+        requests: Result<Vec<crate::app_actions::Targeted>, String>,
         hops: u32,
     ) -> Option<crate::app_actions::AppActionBatch> {
-        use crate::app_actions::{ActionResult, AppAction, Chat, Numbered, Open};
+        use crate::app_actions::{ActionResult, AppAction, Chat, Numbered, Open, Targeted};
         let note =
             |text: String| self.note(&task.id, &format!("No app actions were applied: {text}"));
         if task.parent_id.is_some() {
@@ -1359,7 +1419,50 @@ impl Service {
                 return None;
             }
         };
-        let (checked, mut rejected) = crate::app_actions::check(actions, task, &tasks);
+        // Heff's actions go to the device they name, else the one the user asked from.
+        let origin = self
+            .heff_origin
+            .lock()
+            .unwrap()
+            .clone()
+            .filter(|_| task.is_heff());
+        let mut here = Vec::new();
+        let mut away: std::collections::BTreeMap<String, (String, Vec<(usize, AppAction)>)> =
+            Default::default();
+        let mut rejected = Vec::new();
+        for (index, Targeted { device, action }) in actions.into_iter().enumerate() {
+            let Some(device) = device.or_else(|| origin.clone()) else {
+                here.push((index, action));
+                continue;
+            };
+            if !task.is_heff() {
+                rejected.push((
+                    index,
+                    "only Heff acts on other devices; ht2 actions --device does it from a shell."
+                        .into(),
+                ));
+                continue;
+            }
+            match self
+                .elsewhere
+                .get()
+                .map(|elsewhere| (elsewhere.resolve)(&device))
+            {
+                Some(Ok(None)) => here.push((index, action)),
+                Some(Ok(Some((key, name)))) => away
+                    .entry(key)
+                    .or_insert((name, Vec::new()))
+                    .1
+                    .push((index, action)),
+                Some(Err(error)) => rejected.push((index, error)),
+                None => rejected.push((index, "this daemon is in no group of devices.".into())),
+            }
+        }
+        for (key, (name, actions)) in away {
+            self.forward_heff(task, key, name, actions);
+        }
+        let (checked, refused) = crate::app_actions::check_some(here, task, &tasks);
+        rejected.extend(refused);
         // Heff's new threads are made here, before the window opens any of them.
         let mut made: Vec<ActionResult> = Vec::new();
         let mut threads: HashMap<String, Task> = HashMap::new();
@@ -1503,6 +1606,92 @@ impl Service {
             .insert(batch.id.clone(), task.id.clone());
         (self.emit)(Update::AppActions(batch.clone()));
         Some(batch)
+    }
+    /// Sends Heff's `actions` to the device with `key`, whose results then join the
+    /// others for Heff's next turn, marked with the device's `name`.
+    fn forward_heff(
+        self: &Arc<Self>,
+        heff: &Task,
+        key: String,
+        name: String,
+        actions: Vec<(usize, crate::app_actions::AppAction)>,
+    ) {
+        use crate::app_actions::ActionResult;
+        let (Some(elsewhere), Ok(runtime)) =
+            (self.elsewhere.get(), tokio::runtime::Handle::try_current())
+        else {
+            return;
+        };
+        let mut heff = heff.clone().without_history();
+        heff.messages = Vec::new();
+        // The terminals Heff opened there, which it may type into there.
+        let suffix = format!("@{key}");
+        heff.owned_terminals = heff
+            .owned_terminals
+            .iter()
+            .filter_map(|id| id.strip_suffix(&suffix).map(String::from))
+            .collect();
+        let (numbers, actions): (Vec<usize>, Vec<_>) = actions.into_iter().unzip();
+        let sent = (elsewhere.forward)(key.clone(), heff, actions);
+        let service = self.clone();
+        runtime.spawn(async move {
+            let results: Vec<ActionResult> = match sent.await {
+                Ok(results) => results
+                    .into_iter()
+                    .filter_map(|mut result| {
+                        result.index = *numbers.get(result.index)?;
+                        result.device = Some(name.clone());
+                        Some(result)
+                    })
+                    .collect(),
+                Err(error) => numbers
+                    .iter()
+                    .map(|&index| ActionResult {
+                        index,
+                        ok: false,
+                        summary: format!("{name}: {error}"),
+                        device: Some(name.clone()),
+                        ..Default::default()
+                    })
+                    .collect(),
+            };
+            service.heff_results_from(&key, &name, results);
+        });
+    }
+    /// Results of Heff's actions on another device: noted in Heff's chat, shown to its
+    /// next turn, and the terminals they opened are Heff's to type into there.
+    fn heff_results_from(
+        &self,
+        key: &str,
+        name: &str,
+        results: Vec<crate::app_actions::ActionResult>,
+    ) {
+        let opened: Vec<String> = results
+            .iter()
+            .filter(|result| result.ok)
+            .filter_map(|result| Some(format!("{}@{key}", result.terminal.as_ref()?)))
+            .collect();
+        let _ = self.update(HEFF_ID, |task| {
+            for id in opened {
+                if !task.owned_terminals.contains(&id) {
+                    task.owned_terminals.push(id);
+                }
+            }
+        });
+        let lines: Vec<String> = results
+            .iter()
+            .map(|result| {
+                let mark = if result.ok { "Done" } else { "Not applied" };
+                format!("- {mark} on {name}: {}", bounded(&result.summary, 300))
+            })
+            .collect();
+        if !lines.is_empty() {
+            self.note(HEFF_ID, &format!("App actions:\n{}", lines.join("\n")));
+        }
+        let mut all = self.app_results.lock().unwrap();
+        let saved = all.entry(HEFF_ID.to_string()).or_default();
+        saved.extend(results);
+        saved.sort_by_key(|result| result.index);
     }
     /// Carries out app actions for `ht2`, which acts for the user like a palette command:
     /// folders and files are relative to `root`, and every action is checked, and every
@@ -1871,14 +2060,10 @@ impl Service {
             .filter_map(|t| t["id"].as_str())
             .collect();
         if let Ok(heff) = self.task(HEFF_ID) {
-            if heff
-                .owned_terminals
-                .iter()
-                .any(|id| !open.contains(id.as_str()))
-            {
-                self.update(HEFF_ID, |task| {
-                    task.owned_terminals.retain(|id| open.contains(id.as_str()))
-                })?;
+            // Terminals on other devices, `ID@KEY`, are checked by those devices.
+            let gone = |id: &String| !id.contains('@') && !open.contains(id.as_str());
+            if heff.owned_terminals.iter().any(gone) {
+                self.update(HEFF_ID, |task| task.owned_terminals.retain(|id| !gone(id)))?;
             }
         }
         *self.layout.lock().unwrap() = Some(layout);

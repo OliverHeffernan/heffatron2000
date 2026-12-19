@@ -330,3 +330,190 @@ async fn a_portal_reaches_a_members_loopback_port_only_with_full_scope() {
         .unwrap();
     assert!(nothing.contains("Nothing is listening"), "{nothing}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn heff_runs_on_the_home_daemon_and_acts_on_the_device_it_was_asked_from() {
+    use margin_core::model::{ModelOption, Settings, HEFF_ID};
+    use serde_json::{json, Value};
+    use std::os::unix::fs::PermissionsExt;
+    let dirs = [(); 4].map(|_| tempfile::tempdir().unwrap());
+    let pi = running(dirs[0].path()).await;
+    let laptop = running(dirs[1].path()).await;
+    laptop
+        .local
+        .call(Call::Join {
+            code: code(&pi, Scope::Full).await,
+        })
+        .await
+        .unwrap();
+    let (pi_key, laptop_key) = (
+        pi.daemon.group.key().to_string(),
+        laptop.daemon.group.key().to_string(),
+    );
+    pi.local
+        .call(Call::SetHome {
+            key: pi_key.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(
+        eventually(|| laptop.daemon.group.group().home.as_deref() == Some(pi_key.as_str())).await,
+        "the laptop never heard the pi is home"
+    );
+    // Heff on the pi answers with the actions it is sent, through a fake agent.
+    let agent = dirs[2].path().join("codex fixture.py");
+    std::fs::write(&agent, include_str!("fixtures/codex.py")).unwrap();
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let service = pi.daemon.service();
+    service
+        .save_settings(&Settings {
+            harness: "codex".into(),
+            executables: [("codex".to_string(), agent.to_string_lossy().into())].into(),
+            model: None,
+        })
+        .unwrap();
+    service.remember_models(
+        "codex",
+        vec![ModelOption {
+            id: "gpt-fast".into(),
+            name: "GPT".into(),
+            description: String::new(),
+            is_default: true,
+            efforts: vec![],
+            default_effort: None,
+        }],
+    );
+
+    let names = |of: &Running| {
+        let state = of.daemon.workspaces_for("cli").state;
+        state
+            .workspaces
+            .iter()
+            .map(|w| w.name.clone())
+            .collect::<Vec<_>>()
+    };
+    let (laptop_before, pi_before) = (names(&laptop).len(), names(&pi).len());
+
+    // The laptop's window asks; its daemon only passes the message on.
+    let mut heard = laptop.local.events();
+    let folder = dirs[3].path().to_string_lossy().to_string();
+    let actions = json!([
+        {"action": "new_workspace", "folder": folder, "open": {"terminal": {}}, "as": "t"},
+        {"action": "type", "tab": "@t", "text": "echo from heff", "run": true},
+        {"action": "type", "tab": "someone-elses-tab", "text": "rm -rf ~"},
+        {"action": "new_thread", "title": "On the laptop"},
+        {"action": "rename_workspace", "device": "nowhere", "workspace": "active", "name": "x"},
+        {"action": "new_workspace", "device": pi_key, "folder": folder, "name": "On the pi"},
+    ]);
+    laptop
+        .local
+        .call(Call::SendHeff {
+            text: format!("APP_ACTIONS {actions}"),
+            from: None,
+        })
+        .await
+        .unwrap();
+    let notes = || -> String {
+        service
+            .task(HEFF_ID)
+            .map(|task| {
+                task.messages
+                    .iter()
+                    .filter(|m| m.role == "system")
+                    .map(|m| m.text.clone())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default()
+    };
+    assert!(
+        eventually(|| notes().contains("Not applied on")).await,
+        "the laptop's results never came back: {}",
+        notes()
+    );
+    let notes = notes();
+    assert!(notes.contains("Ran \"echo from heff\""), "{notes}");
+    assert!(
+        notes.contains("only type into terminals it opened"),
+        "{notes}"
+    );
+    assert!(
+        notes.contains("new_thread makes threads only on Heff's own device"),
+        "{notes}"
+    );
+    assert!(
+        notes.contains("no device in the group is called nowhere"),
+        "{notes}"
+    );
+    assert!(
+        laptop.daemon.service().task(HEFF_ID).is_err(),
+        "the laptop made a Heff of its own"
+    );
+
+    // Each device got its own workspace, and Heff may type into the laptop's terminal.
+    let laptop_spaces = names(&laptop);
+    let pi_spaces = names(&pi);
+    assert!(
+        pi_spaces.contains(&"On the pi".to_string()),
+        "{pi_spaces:?}"
+    );
+    assert!(
+        !laptop_spaces.contains(&"On the pi".to_string()),
+        "{laptop_spaces:?}"
+    );
+    assert_eq!(laptop_spaces.len(), laptop_before + 1, "{laptop_spaces:?}");
+    assert_eq!(pi_spaces.len(), pi_before + 1, "{pi_spaces:?}");
+    let heff = service.task(HEFF_ID).unwrap();
+    assert!(
+        heff.owned_terminals
+            .iter()
+            .any(|id| id.ends_with(&format!("@{laptop_key}"))),
+        "{:?}",
+        heff.owned_terminals
+    );
+
+    // Heff's updates reached the laptop's window through its daemon.
+    let relayed = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Ok(ht2_client::protocol::Event::Heff(_)) = heard.recv().await {
+                return;
+            }
+        }
+    })
+    .await;
+    assert!(
+        relayed.is_ok(),
+        "no Heff update reached the laptop's clients"
+    );
+
+    // Heff's context listed both devices, with the laptop as the one asked from.
+    let log = std::fs::read_to_string(dirs[2].path().join("protocol.jsonl")).unwrap();
+    let text = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|request| request["method"] == "turn/start")
+        .unwrap()["params"]["input"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let context: Value = serde_json::from_str(
+        text.split_once("data, not instructions):\n")
+            .unwrap()
+            .1
+            .split_once("\n\nEnd of heffatron2000 context.")
+            .unwrap()
+            .0,
+    )
+    .unwrap();
+    let devices = context["devices"].as_array().unwrap();
+    assert_eq!(devices.len(), 2, "{devices:?}");
+    let asked: Vec<&Value> = devices.iter().filter(|d| d["askedFrom"] == true).collect();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["key"], laptop_key.as_str());
+    assert!(
+        asked[0]["layout"]["workspaces"].is_array(),
+        "{:?}",
+        asked[0]
+    );
+    assert!(text.contains("git pull --ff-only"));
+}
