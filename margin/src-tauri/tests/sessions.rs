@@ -2090,8 +2090,15 @@ async fn a_message_sent_while_a_finished_turn_wraps_up_starts_the_next_turn() {
         .await
         .unwrap();
     eprintln!("steer returned after {:?}", started.elapsed());
+    // A steer the finishing turn refused is taken back and sent again as the next turn, so
+    // wait for that turn's reply rather than the first moment the message shows.
     let finished = wait_for(&service, &task.id, |t| {
-        t.status != "running" && t.messages.iter().any(|m| m.text == "ANSWERED")
+        let answered = t
+            .messages
+            .iter()
+            .position(|m| m.text == "ANSWERED")
+            .is_some_and(|at| t.messages[at..].iter().any(|m| m.role == "assistant"));
+        t.status != "running" && (answered || t.error.is_some())
     })
     .await;
     assert_eq!(finished.status, "idle", "{:?}", finished.error);

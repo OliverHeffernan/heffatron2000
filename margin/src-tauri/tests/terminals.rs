@@ -160,14 +160,22 @@ fn dropping_terminal_manager_hangs_up_background_jobs() {
         .unwrap();
     drop(terminals);
     until(&rx, &id, |_, event| event.exited);
-    // Grandchildren can briefly be zombies owned by init, but must not remain running.
-    let status = std::process::Command::new("ps")
-        .args(["-o", "stat=", "-p", &pid.to_string()])
-        .output()
-        .unwrap();
-    let status = String::from_utf8_lossy(&status.stdout);
+    // Grandchildren can briefly be zombies owned by init, but must not remain running. The
+    // hangup reaches them as the shell exits, so give them a moment to act on it.
+    let mut status = String::new();
+    for _ in 0..50 {
+        let output = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        status = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if status.is_empty() || status.starts_with('Z') {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
     assert!(
-        status.trim().is_empty() || status.trim().starts_with('Z'),
+        status.is_empty() || status.starts_with('Z'),
         "background job still running: {status}"
     );
 }
