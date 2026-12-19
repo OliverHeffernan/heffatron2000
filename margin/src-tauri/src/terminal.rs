@@ -146,6 +146,37 @@ pub fn find_nvim(path: Option<&std::ffi::OsStr>, cwd: &Path) -> Result<PathBuf, 
         .map_err(|_| "Neovim (nvim) was not found. Install Neovim and put nvim on PATH, or on macOS install it with `brew install neovim` (/opt/homebrew/bin or /usr/local/bin). Then reopen the file in heffatron2000.".into())
 }
 
+/// Sends SIGHUP to every process still in session `sid`, which a terminal's shell leads.
+#[cfg(unix)]
+fn hang_up_session(sid: libc::pid_t) {
+    #[cfg(target_os = "linux")]
+    let pids: Vec<libc::pid_t> = std::fs::read_dir("/proc")
+        .map(|dir| {
+            dir.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    #[cfg(target_os = "macos")]
+    let pids: Vec<libc::pid_t> = unsafe {
+        let count = libc::proc_listallpids(std::ptr::null_mut(), 0).max(0) as usize;
+        // Leave room for processes started between the two calls.
+        let mut pids = vec![0 as libc::pid_t; count + 64];
+        let bytes = (pids.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int;
+        let found = libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes).max(0) as usize;
+        pids.truncate(found);
+        pids
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let pids: Vec<libc::pid_t> = Vec::new();
+    for pid in pids {
+        if pid > 0 && unsafe { libc::getsid(pid) } == sid {
+            unsafe {
+                libc::kill(pid, libc::SIGHUP);
+            }
+        }
+    }
+}
+
 impl Session {
     fn stop(&self) {
         if self.finished.load(Ordering::Acquire) {
@@ -182,6 +213,9 @@ impl Session {
                     libc::kill(pid as i32, libc::SIGKILL);
                 }
             }
+            // A killed or slow shell never forwards the hangup, and the kernel only signals
+            // the foreground group, so hang up what is left of the shell's session directly.
+            hang_up_session(pid as i32);
         }
         #[cfg(not(unix))]
         let _ = self.killer.lock().unwrap().kill();
