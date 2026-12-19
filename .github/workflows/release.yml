@@ -34,6 +34,15 @@ jobs:
             platform: windows-x64
             targets: x86_64-pc-windows-msvc
             arguments: --bundles nsis
+          # A .deb, not an AppImage: the daemon outlives the window, so it needs a binary at
+          # a fixed path, and an AppImage runs from a mount that goes when the window closes.
+          # Built on 22.04 so the package installs on older glibc, such as Debian 12.
+          - os: ubuntu-22.04
+            platform: linux-x64
+            arguments: --bundles deb
+          - os: ubuntu-22.04-arm
+            platform: linux-arm64
+            arguments: --bundles deb
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -70,6 +79,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: margin/src-tauri -> target
+      - name: Install the desktop app's Linux libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libxdo-dev
       - run: pnpm install --frozen-lockfile
       - name: Configure the release version and ad-hoc Apple signature
         run: |
@@ -117,6 +129,11 @@ jobs:
               bundle=src-tauri/target/release/bundle
               copy_one heffatron2000-windows-x64-setup.exe "$bundle/nsis/*-setup.exe"
               copy_one heffatron2000-windows-x64-setup.exe.sig "$bundle/nsis/*-setup.exe.sig"
+              ;;
+            linux-x64 | linux-arm64)
+              bundle=src-tauri/target/release/bundle
+              copy_one "heffatron2000-$PLATFORM.deb" "$bundle/deb/*.deb"
+              copy_one "heffatron2000-$PLATFORM.deb.sig" "$bundle/deb/*.deb.sig"
               ;;
             *)
               echo "::error::Unknown platform $PLATFORM"
@@ -209,6 +226,10 @@ jobs:
             heffatron2000-macos-universal.dmg \
             heffatron2000-windows-x64-setup.exe \
             heffatron2000-windows-x64-setup.exe.sig \
+            heffatron2000-linux-x64.deb \
+            heffatron2000-linux-x64.deb.sig \
+            heffatron2000-linux-arm64.deb \
+            heffatron2000-linux-arm64.deb.sig \
             ht2-linux-x64.tar.gz \
             ht2-linux-x64.tar.gz.sig \
             ht2-linux-arm64.tar.gz \
@@ -236,6 +257,10 @@ jobs:
             --rawfile mac_sig "$ASSETS/heffatron2000-macos-universal.app.tar.gz.sig" \
             --arg windows_url "$download/heffatron2000-windows-x64-setup.exe" \
             --rawfile windows_sig "$ASSETS/heffatron2000-windows-x64-setup.exe.sig" \
+            --arg deb_x64_url "$download/heffatron2000-linux-x64.deb" \
+            --rawfile deb_x64_sig "$ASSETS/heffatron2000-linux-x64.deb.sig" \
+            --arg deb_arm64_url "$download/heffatron2000-linux-arm64.deb" \
+            --rawfile deb_arm64_sig "$ASSETS/heffatron2000-linux-arm64.deb.sig" \
             --arg linux_x64_url "$download/ht2-linux-x64.tar.gz" \
             --rawfile linux_x64_sig "$ASSETS/ht2-linux-x64.tar.gz.sig" \
             --arg linux_arm64_url "$download/ht2-linux-arm64.tar.gz" \
@@ -248,6 +273,8 @@ jobs:
                 "darwin-aarch64": { signature: ($mac_sig | rtrimstr("\n")), url: $mac_url },
                 "darwin-x86_64": { signature: ($mac_sig | rtrimstr("\n")), url: $mac_url },
                 "windows-x86_64": { signature: ($windows_sig | rtrimstr("\n")), url: $windows_url },
+                "linux-x86_64-deb": { signature: ($deb_x64_sig | rtrimstr("\n")), url: $deb_x64_url },
+                "linux-aarch64-deb": { signature: ($deb_arm64_sig | rtrimstr("\n")), url: $deb_arm64_url },
                 "daemon-linux-x86_64": { signature: ($linux_x64_sig | rtrimstr("\n")), url: $linux_x64_url },
                 "daemon-linux-aarch64": { signature: ($linux_arm64_sig | rtrimstr("\n")), url: $linux_arm64_url }
               }
@@ -320,6 +347,10 @@ jobs:
             "$ASSETS/heffatron2000-macos-universal.dmg" \
             "$ASSETS/heffatron2000-windows-x64-setup.exe" \
             "$ASSETS/heffatron2000-windows-x64-setup.exe.sig" \
+            "$ASSETS/heffatron2000-linux-x64.deb" \
+            "$ASSETS/heffatron2000-linux-x64.deb.sig" \
+            "$ASSETS/heffatron2000-linux-arm64.deb" \
+            "$ASSETS/heffatron2000-linux-arm64.deb.sig" \
             "$ASSETS/ht2-linux-x64.tar.gz" \
             "$ASSETS/ht2-linux-x64.tar.gz.sig" \
             "$ASSETS/ht2-linux-arm64.tar.gz" \

@@ -79,7 +79,7 @@ Outputs are under `margin/src-tauri/target/release/bundle/` (or `target/universa
 
 Every push to `main` runs [`.github/workflows/release.yml`](../.github/workflows/release.yml); you can also start it from **Actions → Release heffatron2000 → Run workflow**. Local commits do not trigger it. It:
 
-1. Builds the universal macOS app and `.dmg` and the Windows x64 NSIS installer. The version is `0.1.<workflow run number>`, passed to `tauri build --config` at build time; `tauri.conf.json` stays at `0.1.0` and nothing is committed back. macOS builds get an ad-hoc signature, and the updater archives are signed with the Tauri updater key.
+1. Builds the universal macOS app and `.dmg`, the Windows x64 NSIS installer, the Linux x64 and arm64 `.deb` packages, and `ht2` alone for Linux x64 and arm64. The version is `0.1.<workflow run number>`, passed to `tauri build --config` at build time; `tauri.conf.json` stays at `0.1.0` and nothing is committed back. macOS builds get an ad-hoc signature, and the updater archives are signed with the Tauri updater key.
 2. Writes `latest.json`, the updater manifest, and publishes GitHub release `v0.1.<run number>` with these assets:
 
 | Asset | Used by |
@@ -87,6 +87,8 @@ Every push to `main` runs [`.github/workflows/release.yml`](../.github/workflows
 | `heffatron2000-macos-universal.app.tar.gz` and `.sig` | `install.sh` and the macOS updater |
 | `heffatron2000-macos-universal.dmg` | manual download |
 | `heffatron2000-windows-x64-setup.exe` and `.sig` | `install.ps1` and the Windows updater |
+| `heffatron2000-linux-x64.deb`, `heffatron2000-linux-arm64.deb` and `.sig` | `install.sh` with a desktop, and the Linux updater |
+| `ht2-linux-x64.tar.gz`, `ht2-linux-arm64.tar.gz` and `.sig` | `install.sh` without a desktop, and `ht2 update` |
 | `latest.json` | the in-app updater |
 
 The scripts and the app fetch `https://github.com/OliverHeffernan/heffatron2000/releases/latest/download/<asset>`, which GitHub redirects to the release marked latest. The entries inside `latest.json` point at the versioned `releases/download/v0.1.<N>/...` URLs, so a manifest always names the exact files its signatures cover. The app installs an update only when its version is higher than its own.

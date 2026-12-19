@@ -1,13 +1,16 @@
 #!/bin/sh
 # Installs or updates heffatron2000 and puts the ht2 command on PATH. On macOS it installs
-# the app. On Linux, such as a Raspberry Pi, it installs ht2 and its daemon without the
-# app, and starts the daemon at boot.
+# the app. On Linux with a desktop it installs the app's .deb with apt-get. On Linux with
+# no screen, such as a Raspberry Pi, it installs ht2 and its daemon without the app, and
+# starts the daemon at boot.
 #
 #   curl -fsSL https://raw.githubusercontent.com/OliverHeffernan/heffatron2000/main/scripts/install.sh | sh
 #
-# Run it again to update to the latest release; on Linux, ht2 update does the same.
+# Run it again to update to the latest release; ht2 update does the same without the app.
 # Environment:
 #   HT2_APP_DIR=<dir>       install the app there instead of /Applications (macOS)
+#   HT2_DESKTOP=1|0         install the app, or only ht2 and its daemon (Linux; by
+#                           default the app when a graphical session is running)
 #   HT2_NO_MODIFY_PATH=1    do not add ~/.local/bin to your shell profile
 #   HT2_NO_SERVICE=1        do not start the daemon at boot (Linux)
 #   HT2_RELEASE_URL=<url>   download from somewhere else (for testing)
@@ -83,6 +86,48 @@ install_linux() {
 	fetch "$base/latest.json" "$tmp/latest.json"
 	version=$(sed -n 's/.*"version" *: *"\([^"]*\)".*/\1/p' "$tmp/latest.json" | head -n 1)
 	[ -n "$version" ] || die "Could not read the version from latest.json."
+
+	desktop=${HT2_DESKTOP:-}
+	if [ -z "$desktop" ]; then
+		if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then desktop=1; else desktop=0; fi
+	fi
+	if [ "$desktop" = 1 ]; then
+		install_linux_desktop
+	else
+		install_linux_daemon
+	fi
+}
+
+# The app as a Debian package, which apt installs with the libraries it needs. The app
+# puts ht2 on PATH and starts the daemon at login itself; this does both now too.
+install_linux_desktop() {
+	command -v apt-get >/dev/null 2>&1 ||
+		die "The heffatron2000 app for Linux is a .deb for Debian, Ubuntu and their relatives. Without apt, run this with HT2_DESKTOP=0 to install ht2 and its daemon without the app."
+	say "Downloading heffatron2000 $version for $platform..."
+	fetch "$base/heffatron2000-$platform.deb" "$tmp/heffatron2000.deb"
+	chmod 644 "$tmp/heffatron2000.deb"
+	chmod 755 "$tmp"
+	sudo=''
+	if [ "$(id -u)" != 0 ]; then sudo=sudo; fi
+	say "Installing the package with apt-get, which asks for your password..."
+	$sudo apt-get install -y "$tmp/heffatron2000.deb" || die "apt-get could not install the package."
+	app=/usr/bin/margin
+	[ -x "$app" ] || die "The package did not install $app."
+
+	bin=$HOME/.local/bin
+	# A headless ht2 from an earlier install is a file; the app's ht2 is a link to it.
+	if [ -f "$bin/ht2" ] && [ ! -L "$bin/ht2" ]; then rm -f "$bin/ht2"; fi
+	{ "$app" --cli install && [ -L "$bin/ht2" ]; } || die "The app is installed, but installing ht2 failed."
+	add_to_path
+	if [ "${HT2_NO_SERVICE:-}" != 1 ]; then
+		"$app" --cli daemon enable || say "The daemon was not set up to start at login; opening the app starts it."
+	fi
+	say ''
+	say "Installed heffatron2000 $version. Open it from your applications menu, or run: $app"
+}
+
+# ht2 and its daemon without the app, for machines with no screen.
+install_linux_daemon() {
 	say "Downloading ht2 $version for $platform..."
 	fetch "$base/ht2-$platform.tar.gz" "$tmp/ht2.tar.gz"
 	mkdir "$tmp/x"
