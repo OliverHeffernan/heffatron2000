@@ -116,6 +116,8 @@ export function renderUi(request: Request) {
 export interface UiHost {
   layout: () => unknown;
   folder: () => string | undefined;
+  /** The device of the workspace on screen, whose daemon checks the actions. */
+  device: () => string | undefined;
   apply: (run: LuaRun) => Promise<void>;
   fail: (message: string) => void;
 }
@@ -127,8 +129,8 @@ export function setUiHost(next: UiHost) {
 /** Runs an item's on_click (with the click), or a chosen menu item's function. */
 export function clickItem(id: number, event?: { button: "left" | "middle" | "right"; shift: boolean; ctrl: boolean; alt: boolean; meta: boolean }) {
   if (!desktop || !host) return;
-  const { layout, folder, apply, fail } = host;
-  void invoke<LuaRun>("ui_click", { id, event: event ?? null, layout: layout(), folder: folder() })
+  const { layout, folder, device, apply, fail } = host;
+  void invoke<LuaRun>("ui_click", { id, event: event ?? null, layout: layout(), folder: folder(), device: device() })
     .then(apply)
     .catch((failure) => fail(String(failure)));
 }

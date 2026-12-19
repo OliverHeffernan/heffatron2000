@@ -18,6 +18,8 @@ interface WorkspaceInfoProps {
   /** The workspace's own ID, whose rows init.lua's heffatron.ui.workspace_tooltip drew. */
   workspaceId: string;
   folder: string;
+  /** The device the folder is on. */
+  device: string | undefined;
   /** A thread in the workspace is working, so its folder is checked again every so often. */
   busy: boolean;
   /** The hovered or focused row. */
@@ -29,8 +31,8 @@ interface WorkspaceInfoProps {
 
 /** A hovered workspace's folder with the thread info panel's branch, changes and pull
  *  request, beside the sidebar next to the row. Never takes focus. */
-export function WorkspaceInfo({ id, workspaceId, folder, busy, row, enter, leave }: WorkspaceInfoProps) {
-  const info = useThreadInfo(folder, busy);
+export function WorkspaceInfo({ id, workspaceId, folder, device, busy, row, enter, leave }: WorkspaceInfoProps) {
+  const info = useThreadInfo(folder, busy, device);
   const rows = useRendered()?.workspaceTooltips[workspaceId];
   const select = useContext(SelectThread);
   const card = useRef<HTMLDivElement>(null);

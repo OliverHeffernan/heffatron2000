@@ -27,9 +27,9 @@ interface WorkspaceListProps {
   entering: ReadonlySet<string>;
 }
 
-/** The sidebar's workspaces: idle ones as a queue, and working ones in their own section
- *  at the foot of the sidebar (see `sidebarSections`). Double-click a name,
- *  or right-click it, to rename it. */
+/** The sidebar's workspaces, every device's together: idle ones as a queue, and working
+ *  ones in their own section at the foot of the sidebar (see `sidebarSections`).
+ *  Double-click a name, or right-click it, to rename it. */
 export function WorkspaceList(props: WorkspaceListProps) {
   const { workspaces, tasks, selected, select, rename, close, entering } = props;
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -71,7 +71,7 @@ export function WorkspaceList(props: WorkspaceListProps) {
         onPointerEnter={(event) => {
           if (event.pointerType !== "mouse") return;
           // Asked for now, so it has usually arrived by the time the card shows.
-          requestThreadInfo(workspace.folder);
+          requestThreadInfo(workspace.folder, workspace.device);
           // Moving between rows while one shows switches at once, as tooltips do.
           later({ id: workspace.id, row: event.currentTarget }, info ? 0 : showDelay);
         }}
@@ -195,6 +195,7 @@ export function WorkspaceList(props: WorkspaceListProps) {
           id={`workspace-info-${shown.id}`}
           workspaceId={shown.id}
           folder={shown.folder}
+          device={shown.device}
           busy={threadsOf(shown, tasks).some(working)}
           row={info.row}
           enter={() => window.clearTimeout(timer.current)}

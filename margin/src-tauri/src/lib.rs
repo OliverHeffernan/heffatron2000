@@ -9,6 +9,7 @@ pub mod config;
 pub mod config_repo;
 pub mod daemon;
 pub mod desk;
+pub mod devices;
 pub mod files;
 pub mod git;
 pub mod group;

@@ -102,6 +102,8 @@ export interface Task {
   createdAt: string;
   /** Heff only: the terminal tabs Heff opened, the only ones it may type into. */
   ownedTerminals?: string[];
+  /** The key of the device whose daemon runs the thread; missing in the browser demo. */
+  device?: string;
 }
 /** A local agent CLI the backend can drive. The frontend treats ids as opaque. */
 export interface HarnessInfo {
@@ -252,7 +254,7 @@ export interface MarginApi {
   listFiles(taskId: string, path: string): Promise<FileEntry[]>;
   /** A Markdown file's text, or null when it has not changed since `since`, the
    *  `modified` of the last read. */
-  readMarkdown(path: string, since?: number | null): Promise<MarkdownFile | null>;
+  readMarkdown(path: string, since?: number | null, device?: string): Promise<MarkdownFile | null>;
   listBranches(taskId: string): Promise<Branch[]>;
   compareBranch(taskId: string, baseRef: string): Promise<Snapshot>;
   openTerminal(
@@ -262,11 +264,13 @@ export interface MarginApi {
     file?: { path: string; line?: number },
     /** The tab showing it, so app actions can type into it. */
     tabId?: string,
+    /** The device of the workspace it opens in. */
+    device?: string,
   ): Promise<string>;
   writeTerminal(sessionId: string, data: string): Promise<void>;
   /** Removes the clean Git worktrees `folders` are in, except ones holding a `keep`
    *  folder or a running thread; returns the worktrees removed. */
-  removeCleanWorktrees(folders: string[], keep: string[]): Promise<string[]>;
+  removeCleanWorktrees(folders: string[], keep: string[], device?: string): Promise<string[]>;
   /** The shell's current folder, whether a command runs in its foreground, and that
    *  foreground program's name, such as zsh or nvim. */
   terminalState(

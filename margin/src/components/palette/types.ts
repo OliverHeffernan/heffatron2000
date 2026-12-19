@@ -52,6 +52,8 @@ export type PaletteLevel =
       mode: "dir" | "file";
       /** Where relative paths start. */
       base?: string;
+      /** The device whose folders are listed, by its key; this computer when unset. */
+      device?: string;
       initial?: string;
       placements?: Placement[];
       submit: (path: string, placement: string) => void | Promise<void>;

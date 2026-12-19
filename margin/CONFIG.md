@@ -145,6 +145,7 @@ Some commands only appear when they apply, such as **Next tab** with more than o
 | --- | --- |
 | `workspace.new` | New workspace… |
 | `workspace.new-home` | New workspace in home folder |
+| `workspace.new-on-device` | Create workspace on device… |
 | `workspace.switch` | Switch workspace… |
 | `workspace.rename` | Rename workspace… |
 | `workspace.close` | Close workspace |
@@ -183,7 +184,6 @@ Some commands only appear when they apply, such as **Next tab** with more than o
 | `view.hide-sidebar` | Hide sidebar |
 | `view.shortcuts` | Keyboard shortcuts |
 | `view.command-ids` | Command IDs for key bindings… |
-| `device.show` | Show device… |
 | `folder.copy` | Copy working directory path |
 | `folder.reveal` | Reveal in Finder / Show in file manager |
 

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { FileText, Image } from "lucide-react";
 import { attachmentImageUrl } from "../../lib/api";
+import { useWorkspaceDevice } from "../../lib/device";
 import type { Attachment } from "../../lib/types";
 
 const isImage = (attachment: Attachment) => attachment.mimeType.startsWith("image/");
@@ -9,9 +10,10 @@ const isImage = (attachment: Attachment) => attachment.mimeType.startsWith("imag
 function AttachedImage({ attachment, fallback }: { attachment: Attachment; fallback: () => void }) {
   const [url, setUrl] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const device = useWorkspaceDevice();
   useEffect(() => {
     let live = true;
-    void attachmentImageUrl(attachment.path, attachment.mimeType).then((found) => {
+    void attachmentImageUrl(attachment.path, attachment.mimeType, device).then((found) => {
       if (!live) return;
       if (found) setUrl(found);
       else fallback();
@@ -19,7 +21,7 @@ function AttachedImage({ attachment, fallback }: { attachment: Attachment; fallb
     return () => {
       live = false;
     };
-  }, [attachment.path, attachment.mimeType, fallback]);
+  }, [attachment.path, attachment.mimeType, device, fallback]);
   if (!url) return <div className="message-image placeholder" aria-hidden="true" />;
   return (
     <button

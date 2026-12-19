@@ -5,6 +5,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { useConfig } from "../components/ConfigProvider";
 import { api, desktop } from "../lib/api";
+import { useWorkspaceDevice } from "../lib/device";
 import { openLink } from "../lib/browser";
 import type { FileReference } from "../lib/fileReferences";
 import { errorText } from "../lib/format";
@@ -92,6 +93,8 @@ export function useTerminalSession(
   const signals = useRef(callbacks);
   signals.current = callbacks;
   const { theme, config } = useConfig();
+  /** The workspace's device, where a new shell starts. */
+  const device = useWorkspaceDevice();
   const palette = useRef(theme.terminal);
   palette.current = theme.terminal;
   useEffect(() => {
@@ -260,7 +263,7 @@ export function useTerminalSession(
       sent = `${terminal.cols}x${terminal.rows}`;
       const tab = signals.current.tabId;
       // A tab's shell may already run, opened by an earlier window or an app action.
-      const id = await api.openTerminal(root, terminal.cols, terminal.rows, target, tab);
+      const id = await api.openTerminal(root, terminal.cols, terminal.rows, target, tab, device);
       const screen = await api.attachTerminal(id, terminal.cols, terminal.rows).catch(() => null);
       if (!alive) {
         await (tab ? api.detachTerminal(id) : api.closeTerminal(id));

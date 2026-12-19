@@ -20,6 +20,8 @@ const join = (dir: string, name: string) => `${dir.replace(/[\\/]+$/, "")}/${nam
 export interface PathPickerProps {
   /** Where relative paths start; the home folder when unset. */
   base?: string;
+  /** The device whose folders are listed, by its key; this computer when unset. */
+  device?: string;
   /** Folders only, or files too. */
   mode?: "dir" | "file";
   initial?: string;
@@ -37,6 +39,7 @@ export interface PathPickerProps {
  *  and relative paths, list_down/list_up (Ctrl+J/K) or the arrows to move, Tab to complete, Enter to open. */
 export function PathPicker({
   base,
+  device,
   mode = "dir",
   initial = "",
   placeholder,
@@ -58,7 +61,7 @@ export function PathPicker({
   const request = useRef(0);
   const files = mode === "file";
 
-  const complete = (text: string) => paletteApi.completePath(text, base, files);
+  const complete = (text: string) => paletteApi.completePath(text, base, files, device);
   useEffect(() => {
     const id = ++request.current;
     setProblem(null);
@@ -76,7 +79,7 @@ export function PathPicker({
         .finally(() => id === request.current && setLoading(false));
     }, 35);
     return () => window.clearTimeout(timer);
-  }, [value, base, files]);
+  }, [value, base, device, files]);
   useEffect(() => {
     if (autoFocus) input.current?.focus();
   }, []);

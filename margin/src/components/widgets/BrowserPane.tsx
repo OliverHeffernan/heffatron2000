@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowLeft, ArrowRight, LoaderCircle, RotateCw } from "lucide-react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { desktop } from "../../lib/api";
+import { useWorkspaceDevice } from "../../lib/device";
 import { addressOf, browser, inBackground, openLink, type Place } from "../../lib/browser";
 import {
   findScript,
@@ -70,6 +71,8 @@ const painted = () =>
 /** A browser tab: an address bar, and a native web page kept exactly over the space below
  *  it, following every split, move, resize and animation, and hidden whenever this tab is. */
 export default function BrowserPane({ tabId, url, navigated, retitle }: BrowserPaneProps) {
+  /** Another computer's localhost pages load from there. */
+  const device = useWorkspaceDevice();
   const surface = useRef<HTMLDivElement>(null);
   const [address, setAddress] = useState(url);
   const [loading, setLoading] = useState(true);
@@ -297,7 +300,7 @@ export default function BrowserPane({ tabId, url, navigated, retitle }: BrowserP
         const size = { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight };
         const call = opened
           ? browser.place(tabId, place, visible)
-          : browser.open(tabId, url, visible ? place : size, visible).then(() => (opened = true));
+          : browser.open(tabId, url, visible ? place : size, visible, device).then(() => (opened = true));
         if (visible) {
           const shown = generation;
           void call.then(painted).then(() => {
@@ -371,7 +374,7 @@ export default function BrowserPane({ tabId, url, navigated, retitle }: BrowserP
           event.preventDefault();
           const next = addressOf(address);
           setError(null);
-          void browser.navigate(tabId, next).catch((failure) => setError(String(failure)));
+          void browser.navigate(tabId, next, device).catch((failure) => setError(String(failure)));
         }}
       >
         <button type="button" className="icon" aria-label="Back" onClick={() => void browser.history(tabId, "back")}>

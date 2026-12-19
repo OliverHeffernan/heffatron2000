@@ -32,6 +32,7 @@ import { backgroundTabs, terminalTabs } from "../../lib/terminalTabs";
 import type { CliRequest } from "../../lib/types";
 import { setSystemNotifications, watchThread } from "../../lib/systemNotifications";
 import { sidebarOrder } from "../../lib/workspaces";
+import { WorkspaceDevice } from "../../lib/device";
 import { useConfig } from "../ConfigProvider";
 import { Heff } from "../heff/Heff";
 import { Notifications } from "../notifications/Notifications";
@@ -49,7 +50,6 @@ import { toast } from "./Toasts";
 import { CloseConfirm } from "./CloseConfirm";
 import { ConfigError } from "./ConfigError";
 import { ErrorBanner } from "./ErrorBanner";
-import { RemoteBar } from "./RemoteBar";
 import { SidebarControl } from "./SidebarButton";
 import { BarSegments } from "./Segments";
 import { StatusBar, TitleBand } from "./StatusBar";
@@ -83,7 +83,7 @@ export function App() {
   const configVersion = config;
   const spaces = useWorkspaces();
   const loaded = stateLoaded && spaces.ready;
-  const { workspaces, active } = spaces;
+  const { workspaces, active, devices } = spaces;
   const workspace = workspaces.find((item) => item.id === active);
   const newWorkspaces = useEntering(workspaces.map((item) => item.id), loaded);
   const [navMode, setNavMode] = useState("workspaces");
@@ -119,7 +119,7 @@ export function App() {
       if (binding.function === null) return;
       const context = paletteContext();
       void paletteApi
-        .runBinding(binding.function, context.layout(), workspace?.folder)
+        .runBinding(binding.function, context.layout(), workspace?.folder, workspace?.device)
         .then((run) => applyLuaRun(context, run))
         .catch((failure) => toast(errorText(failure), "error"));
     },
@@ -154,10 +154,11 @@ export function App() {
     document.addEventListener("focusin", changed);
     return () => document.removeEventListener("focusin", changed);
   }, []);
-  // "active" app actions act on the pane with the keyboard.
+  // "active" app actions act on the pane with the keyboard, on its workspace's device.
+  const shownDevice = workspace?.device;
   useEffect(() => {
-    if (loaded) void workspacesApi.focus(focusedPane).catch(() => undefined);
-  }, [loaded, focusedPane]);
+    if (loaded) void workspacesApi.focus(focusedPane, shownDevice).catch(() => undefined);
+  }, [loaded, focusedPane, shownDevice]);
   /** The workspaces as last changed, for the screen init.lua sees. */
   const latest = useRef({ workspaces, active });
   latest.current = { workspaces, active };
@@ -247,18 +248,21 @@ export function App() {
    *  any Git worktree it was in that has no uncommitted changes and that no other
    *  workspace or running thread is using. */
   async function closeWorkspace(id: string) {
-    const layout = workspaces.find((item) => item.id === id)?.layout ?? null;
+    const closing = workspaces.find((item) => item.id === id);
+    const layout = closing?.layout ?? null;
     if (!(await confirmClose("workspace", busyReasons(layout, state.tasks)))) return;
+    // Worktrees are on the workspace's own device; only its other workspaces keep one.
+    const others = workspaces.filter((item) => item.id !== id && item.device === closing?.device);
     const [folders, keep] = await Promise.all([
       foldersOf(id),
-      Promise.all(workspaces.filter((item) => item.id !== id).map((item) => foldersOf(item.id))),
+      Promise.all(others.map((item) => foldersOf(item.id))),
     ]);
     spaces.close(id);
     if (!desktop) return;
     // Give its shells a moment to stop, so none is still in the folder.
     await new Promise((resolve) => setTimeout(resolve, 400));
     try {
-      await api.removeCleanWorktrees(folders, keep.flat());
+      await api.removeCleanWorktrees(folders, keep.flat(), closing?.device);
     } catch (failure) {
       setError(errorText(failure));
     }
@@ -348,6 +352,7 @@ export function App() {
   setUiHost({
     layout: () => paletteContext().layout(),
     folder: () => workspace?.folder,
+    device: () => workspace?.device,
     apply: (run) => applyLuaRun(paletteContext(), run),
     fail: (message) => toast(errorText(message), "error"),
   });
@@ -367,6 +372,7 @@ export function App() {
       configDir,
       workspaces: sidebarOrder(workspaces, state.tasks),
       workspace,
+      devices,
       pane,
       tab,
       tasks: state.tasks,
@@ -390,8 +396,8 @@ export function App() {
         const shown = item && panesOf(item.layout)[0]?.activeTab;
         if (item && shown) show(item.id, shown);
       },
-      createWorkspace(folder, tab) {
-        const added = spaces.create(folder);
+      createWorkspace(folder, tab, device = workspace?.device) {
+        const added = spaces.create(folder, true, device);
         if (tab) {
           spaces.setLayout(added.id, leaf(tab));
           show(added.id, tab.id);
@@ -406,7 +412,7 @@ export function App() {
       update,
       openLevel: openPaletteAt,
       async applyActions(actions) {
-        const results = await workspacesApi.apply(actions);
+        const results = await workspacesApi.apply(actions, workspace?.device);
         for (const result of results) if (!result.ok) toast(result.summary, "error");
       },
     };
@@ -427,7 +433,7 @@ export function App() {
   }
 
   /** Shows a thread as a chat tab: where it is already open, else in the workspace on
-   *  screen, else in a new workspace. */
+   *  screen, else in another on the thread's device, else in a new workspace there. */
   function openChat(taskId: string) {
     for (const item of workspaces) {
       const open = panesOf(item.layout)
@@ -440,11 +446,14 @@ export function App() {
       }
     }
     const item = chatTab(taskId);
-    if (workspace) {
-      spaces.setLayout(workspace.id, (layout) => addTab(layout, item));
-      show(workspace.id, item.id);
+    const device = state.tasks.find((task) => task.id === taskId)?.device;
+    const onDevice = (space: { device?: string }) => !device || space.device === device;
+    const target = workspace && onDevice(workspace) ? workspace : workspaces.find(onDevice);
+    if (target) {
+      spaces.setLayout(target.id, (layout) => addTab(layout, item));
+      show(target.id, item.id);
     } else {
-      const added = spaces.create("~");
+      const added = spaces.create("~", true, device);
       spaces.setLayout(added.id, leaf(item));
       show(added.id, item.id);
     }
@@ -614,8 +623,8 @@ export function App() {
               )}
               {loaded &&
                 workspaces.map((item) => (
+                  <WorkspaceDevice.Provider key={item.id} value={item.device}>
                   <WorkspaceView
-                    key={item.id}
                     workspace={item}
                     setLayout={(action) => spaces.setLayout(item.id, action)}
                     setFolder={(folder) => spaces.setFolder(item.id, folder)}
@@ -629,12 +638,12 @@ export function App() {
                     focusRequest={focusRequest?.workspaceId === item.id ? focusRequest : undefined}
                     awake={awake.has(item.id)}
                   />
+                  </WorkspaceDevice.Provider>
                 ))}
             </main>
           </SelectThread.Provider>
         </AllTasks.Provider>
       </div>
-      <RemoteBar />
       <StatusBar mode={navMode} workspace={workspace} />
       <CommandPalette open={paletteOpen} root={paletteRoot.current} onClose={() => setPaletteOpen(false)} />
       {loaded && <Heff />}

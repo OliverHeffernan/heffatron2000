@@ -30,7 +30,7 @@ import {
   Monitor,
 } from "lucide-react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { api, desktop, devicesApi } from "../../lib/api";
+import { api, desktop, devicesApi, type DeviceState } from "../../lib/api";
 import type { AppAction } from "../../lib/appActions";
 import { interruptible } from "../../lib/format";
 import { loadHarnesses } from "../../lib/harnesses";
@@ -55,6 +55,8 @@ export interface PaletteContext {
   configDir: string;
   workspaces: Workspace[];
   workspace?: Workspace;
+  /** Every daemon in the group, this computer's first; empty in the browser demo. */
+  devices: DeviceState[];
   /** The focused pane of the workspace on screen, and its open tab. */
   pane?: Pane;
   tab?: WidgetTab;
@@ -66,7 +68,8 @@ export interface PaletteContext {
   /** The window's layout, as agents and `heffatron.app.state()` see it. */
   layout: () => unknown;
   selectWorkspace: (id: string) => void;
-  createWorkspace: (folder: string, tab?: WidgetTab) => void;
+  /** A workspace on `device`, else on the device of the workspace on screen. */
+  createWorkspace: (folder: string, tab?: WidgetTab, device?: string) => void;
   renameWorkspace: (id: string, name: string) => void;
   closeWorkspace: (id: string) => void;
   toggleSidebar: () => void;
@@ -116,7 +119,7 @@ function place(context: PaletteContext, tab: WidgetTab, placement: string, folde
  *  opens it in a tab in the focused pane. */
 export async function openNewChat(context: PaletteContext, harness?: string) {
   const folder = await context.folder();
-  const created = await paletteApi.newChat(folder, harness);
+  const created = await paletteApi.newChat(folder, harness, context.workspace?.device);
   context.update(created);
   place(context, chatTab(created.id), "tab", folder);
 }
@@ -175,8 +178,50 @@ export function builtinCommands(context: PaletteContext): PaletteItem[] {
         title: "New workspace",
         mode: "dir",
         base: await context.folder(),
+        // On the device of the workspace on screen, whose folder the path starts from.
+        device: workspace?.device,
         placements: [{ id: "workspace", label: "Open workspace", keys: "enter" }],
         submit: (path) => context.createWorkspace(path),
+      }),
+    },
+    {
+      id: "workspace.new-on-device",
+      title: "Create workspace on device…",
+      description: "Choose a computer in the group, then its folder",
+      icon: icon(Monitor),
+      keywords: "new add remote computer daemon pi tailscale group pair",
+      open: () => ({
+        kind: "list",
+        title: "Create workspace on device",
+        placeholder: "Device",
+        empty: "No devices. Pair one with ht2 pair in a terminal.",
+        items: async () => {
+          const devices = desktop ? await devicesApi.list() : context.devices;
+          return devices.map((device) => {
+            const reachable = device.this || device.connected;
+            return {
+              id: `device:${device.key}`,
+              title: device.name,
+              description: device.this
+                ? "This computer"
+                : reachable
+                  ? "Connected"
+                  : `Unavailable: ${device.error ?? "connecting"}`,
+              icon: icon(Monitor),
+              // An unreachable device is listed, with why, but cannot be chosen.
+              open: reachable
+                ? (): PaletteLevel => ({
+                    kind: "path",
+                    title: `New workspace on ${device.name}`,
+                    mode: "dir",
+                    device: device.key,
+                    placements: [{ id: "workspace", label: "Open workspace", keys: "enter" }],
+                    submit: (path) => context.createWorkspace(path, undefined, device.key),
+                  })
+                : undefined,
+            };
+          });
+        },
       }),
     },
     {
@@ -293,6 +338,7 @@ export function builtinCommands(context: PaletteContext): PaletteItem[] {
         title: "Open terminal at",
         mode: "dir",
         base: await context.folder(),
+        device: workspace?.device,
         placements: terminalPlacements,
         submit: (path, placement) => place(context, terminalTab(path), placement, path),
       }),
@@ -724,53 +770,6 @@ export function builtinCommands(context: PaletteContext): PaletteItem[] {
       }),
     },
   ]);
-  add("Devices", [
-    {
-      id: "device.show",
-      title: "Show device…",
-      description: "Another computer's threads, workspaces and terminals in this window",
-      icon: icon(Monitor),
-      keywords: "remote computer daemon pi tailscale group pair",
-      open: () => ({
-        kind: "list",
-        title: "Show device",
-        empty: "No other devices. Pair one with ht2 pair in a terminal.",
-        items: async () => {
-          const [devices, shown] = await Promise.all([devicesApi.list(), devicesApi.shown()]);
-          const daemons = devices.filter((device) => device.member.kind === "daemon");
-          return [
-            ...(shown
-              ? [
-                  {
-                    id: "device:local",
-                    title: "This computer",
-                    description: "Back to this computer's daemon",
-                    icon: icon(Monitor),
-                    run: () => devicesApi.show(null).catch((failure) => toast(errorText(failure), "error")),
-                  },
-                ]
-              : []),
-            ...daemons.map((device) => ({
-              id: `device:${device.member.key}`,
-              title: device.member.name,
-              description: [
-                device.this ? (shown ? "shown now" : "this computer") : device.member.address,
-                device.home ? "home" : "",
-                device.error ? `unavailable: ${device.error}` : device.welcome?.version ? `version ${device.welcome.version}` : "",
-              ]
-                .filter(Boolean)
-                .join(" · "),
-              icon: icon(Monitor),
-              run: () =>
-                device.this
-                  ? undefined
-                  : devicesApi.show(device.member.key).catch((failure) => toast(errorText(failure), "error")),
-            })),
-          ];
-        },
-      }),
-    },
-  ]);
   add("Folder", [
     {
       id: "folder.copy",
@@ -784,7 +783,7 @@ export function builtinCommands(context: PaletteContext): PaletteItem[] {
       title: mac ? "Reveal in Finder" : "Show in file manager",
       icon: icon(FolderOpen),
       keywords: "open explorer",
-      run: async () => paletteApi.revealFolder(await context.folder()),
+      run: async () => paletteApi.revealFolder(await context.folder(), workspace?.device),
     },
   ]);
   return items;
@@ -810,7 +809,11 @@ export async function userCommands(context: PaletteContext, parentId: number | n
           }),
         }
       : {
-          run: async () => applyLuaRun(context, await paletteApi.run(command.id, layout, context.workspace?.folder)),
+          run: async () =>
+            applyLuaRun(
+              context,
+              await paletteApi.run(command.id, layout, context.workspace?.folder, context.workspace?.device),
+            ),
         }),
   }));
 }
@@ -833,7 +836,10 @@ export async function applyLuaRun(context: PaletteContext, run: LuaRun) {
  *  may ask the next. */
 async function askLevel(context: PaletteContext, ask: LuaAsk): Promise<PaletteLevel> {
   const answer = (callback: number) => async (text: string) =>
-    applyLuaRun(context, await paletteApi.answer(callback, text, context.layout(), context.workspace?.folder));
+    applyLuaRun(
+      context,
+      await paletteApi.answer(callback, text, context.layout(), context.workspace?.folder, context.workspace?.device),
+    );
   switch (ask.kind) {
     case "input":
       return {
@@ -850,6 +856,7 @@ async function askLevel(context: PaletteContext, ask: LuaAsk): Promise<PaletteLe
         placeholder: ask.placeholder ?? undefined,
         mode: ask.mode,
         base: ask.base ?? (await context.folder()),
+        device: context.workspace?.device,
         initial: ask.default ?? undefined,
         submit: answer(ask.callback),
       };

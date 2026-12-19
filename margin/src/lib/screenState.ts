@@ -64,7 +64,7 @@ function thread(task: Task, tasks: Task[]) {
     created: task.createdAt,
     status_since: task.statusSince ?? null,
     error: task.error,
-    git: task.archived ? null : git(knownThreadInfo(task.worktreePath)),
+    git: task.archived ? null : git(knownThreadInfo(task.worktreePath, task.device)),
   };
 }
 
@@ -92,7 +92,7 @@ export function screenState(input: ScreenInput): Screen {
           status: summary.status,
           label: summary.label,
           detail: summary.detail,
-          git: git(knownThreadInfo(item.folder)),
+          git: git(knownThreadInfo(item.folder, item.device)),
           panes: layoutRegions(item.layout)
             .filter((region): region is typeof region & { node: Pane } => "tabs" in region.node)
             .map(({ node, x, y, width, height }) => ({

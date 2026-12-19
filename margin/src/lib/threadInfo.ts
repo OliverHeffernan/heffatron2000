@@ -28,8 +28,10 @@ interface Entry {
   listeners: Set<() => void>;
 }
 
-/** One entry per folder, shared by every pane showing a thread in it. */
+/** One entry per folder and device, shared by every pane showing a thread in it. */
 const entries = new Map<string, Entry>();
+/** A folder on `device`, the key of the device whose daemon reads it. */
+const keyOf = (path: string, device: string | undefined) => `${device ?? ""}\n${path}`;
 /** Told whenever any folder's info arrives, for the state init.lua sees. */
 const anyListeners = new Set<() => void>();
 let version = 0;
@@ -39,8 +41,9 @@ function changed(current: Entry) {
   anyListeners.forEach((listener) => listener());
 }
 
-/** The info last fetched for a folder, without asking for it. */
-export const knownThreadInfo = (path: string) => entries.get(path)?.info ?? null;
+/** The info last fetched for a folder on `device`, without asking for it. */
+export const knownThreadInfo = (path: string, device?: string) =>
+  entries.get(keyOf(path, device))?.info ?? null;
 
 /** Changes whenever any folder's info arrives. */
 export function useThreadInfoVersion() {
@@ -52,30 +55,32 @@ export function useThreadInfoVersion() {
     () => version,
   );
 }
-/** Folders waiting for a free slot, with whether to look the pull request up again. */
-const queue: [string, boolean][] = [];
+/** Folders waiting for a free slot, with their device and whether to look the pull
+ *  request up again. */
+const queue: [string, string | undefined, boolean][] = [];
 /** At most this many folders run Git at once, however many panes are open. */
 const slots = 2;
 let running = 0;
 /** A request sooner than this after the last one for the same folder reuses its result. */
 const minGap = 4000;
 
-function entry(path: string) {
-  let found = entries.get(path);
+function entry(path: string, device: string | undefined) {
+  const key = keyOf(path, device);
+  let found = entries.get(key);
   if (!found) {
     found = { info: null, at: 0, inflight: false, again: null, listeners: new Set() };
-    entries.set(path, found);
+    entries.set(key, found);
   }
   return found;
 }
 
 function pump() {
   while (running < slots && queue.length) {
-    const [path, refreshPr] = queue.shift()!;
-    const current = entry(path);
+    const [path, device, refreshPr] = queue.shift()!;
+    const current = entry(path, device);
     running += 1;
     current.at = Date.now();
-    invoke<ThreadInfo>("thread_info", { path, refreshPr })
+    invoke<ThreadInfo>("thread_info", { path, refreshPr, device })
       .then((info) => {
         current.info = info;
         changed(current);
@@ -87,17 +92,17 @@ function pump() {
         current.inflight = false;
         const again = current.again;
         current.again = null;
-        if (again !== null) request(path, again, true);
+        if (again !== null) request(path, device, again, true);
         pump();
       });
   }
 }
 
-/** Asks for a folder's info, unless one ran moments ago. `refreshPr` also skips the
- *  backend's minute-long pull request cache, as at the end of a turn. */
-export function request(path: string, refreshPr = false, force = false) {
+/** Asks for the info of a folder on `device`, unless one ran moments ago. `refreshPr`
+ *  also skips the backend's minute-long pull request cache, as at the end of a turn. */
+export function request(path: string, device: string | undefined, refreshPr = false, force = false) {
   if (!path) return;
-  const current = entry(path);
+  const current = entry(path, device);
   if (!desktop) {
     if (current.info) return;
     current.info = demoThreadInfo(path);
@@ -111,42 +116,42 @@ export function request(path: string, refreshPr = false, force = false) {
   }
   if (!force && !refreshPr && Date.now() - current.at < minGap) return;
   current.inflight = true;
-  queue.push([path, refreshPr]);
+  queue.push([path, device, refreshPr]);
   pump();
 }
 
 /** How often a working thread's folder is checked again. */
 const workingInterval = 15_000;
 
-/** The latest info for `path`, refreshed on mount, every few seconds while `working`,
- *  when a turn ends, and when the window regains focus. */
-export function useThreadInfo(path: string, working: boolean): ThreadInfo | null {
+/** The latest info for `path` on `device`, refreshed on mount, every few seconds while
+ *  `working`, when a turn ends, and when the window regains focus. */
+export function useThreadInfo(path: string, working: boolean, device: string | undefined): ThreadInfo | null {
   const info = useSyncExternalStore(
     (listener) => {
-      const current = entry(path);
+      const current = entry(path, device);
       current.listeners.add(listener);
       return () => current.listeners.delete(listener);
     },
-    () => entries.get(path)?.info ?? null,
+    () => entries.get(keyOf(path, device))?.info ?? null,
   );
 
   useEffect(() => {
-    request(path);
-    const focus = () => request(path);
+    request(path, device);
+    const focus = () => request(path, device);
     window.addEventListener("focus", focus);
     return () => window.removeEventListener("focus", focus);
-  }, [path]);
+  }, [path, device]);
 
   const wasWorking = useRef(working);
   useEffect(() => {
-    if (wasWorking.current && !working) request(path, true);
+    if (wasWorking.current && !working) request(path, device, true);
     wasWorking.current = working;
     if (!working) return;
     const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") request(path);
+      if (document.visibilityState === "visible") request(path, device);
     }, workingInterval);
     return () => window.clearInterval(timer);
-  }, [path, working]);
+  }, [path, device, working]);
 
   return info;
 }

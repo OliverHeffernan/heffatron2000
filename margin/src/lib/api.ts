@@ -55,20 +55,23 @@ export const desktopApi: MarginApi = {
   approve: (taskId, approvalId, decision) => invoke("approve", { taskId, approvalId, decision }),
   refreshTask: (taskId) => invoke<Task>("refresh_task", { taskId }),
   listFiles: (taskId, path) => invoke<FileEntry[]>("list_files", { taskId, path }),
-  readMarkdown: (path, since) => invoke<MarkdownFile | null>("read_markdown", { path, since }),
+  readMarkdown: (path, since, device) =>
+    invoke<MarkdownFile | null>("read_markdown", { path, since, device }),
   listBranches: (taskId) => invoke<Branch[]>("list_branches", { taskId }),
   compareBranch: (taskId, baseRef) => invoke<Snapshot>("compare_branch", { taskId, baseRef }),
-  openTerminal: (root, cols, rows, file, tabId) =>
+  openTerminal: (root, cols, rows, file, tabId, device) =>
     invoke<string>("open_terminal", {
       ...root,
       cols,
       rows,
+      device,
       ...(tabId ? { tabId } : {}),
       ...(file ? { path: file.path, line: file.line ?? 1 } : {}),
     }),
   writeTerminal: (sessionId, data) => invoke("write_terminal", { sessionId, data }),
   terminalState: (sessionId) => invoke("terminal_state", { sessionId }),
-  removeCleanWorktrees: (folders, keep) => invoke("remove_clean_worktrees", { folders, keep }),
+  removeCleanWorktrees: (folders, keep, device) =>
+    invoke("remove_clean_worktrees", { folders, keep, device }),
   resizeTerminal: (sessionId, cols, rows) => invoke("resize_terminal", { sessionId, cols, rows }),
   closeTerminal: (sessionId) => invoke("close_terminal", { sessionId }),
   attachTerminal: (sessionId, cols, rows) => invoke("attach_terminal", { sessionId, cols, rows }),
@@ -107,50 +110,50 @@ export const checkForUpdate = () => invoke<AvailableUpdate | null>("check_for_up
 /** Installs the checked update and restarts; false when the user keeps active turns running. */
 export const installUpdate = () => invoke<boolean>("install_update");
 
-/** The workspaces as the daemon keeps them, numbered by every change. */
-export interface VersionedWorkspaces {
+/** One device's workspaces as its daemon keeps them, numbered by every change. */
+export interface DeviceWorkspaces {
+  device: string;
   version: number;
   state: Workspaces;
 }
-/** The workspaces, which the daemon owns: the window shows them and sends its edits. */
+/** The workspaces, which each device's daemon owns: the window shows every device's and
+ *  sends its edits to the device they belong to. */
 export const workspacesApi = {
-  get: () => invoke<VersionedWorkspaces>("workspaces"),
-  /** Saves an edit made from version `base`; refused, with the current workspaces, when
-   *  another change came first. */
-  set: (base: number, state: Workspaces) =>
+  /** Every reachable device's, this computer's first. */
+  get: () => invoke<DeviceWorkspaces[]>("workspaces"),
+  /** Saves an edit to `device`'s, made from version `base`; refused, with the current
+   *  workspaces, when another change came first. */
+  set: (device: string, base: number, state: Workspaces) =>
     invoke<{ accepted: boolean; version: number; state?: Workspaces }>("set_workspaces", {
+      device,
       base,
       state,
     }),
-  follow: (listener: (spaces: VersionedWorkspaces) => void) =>
-    listen<VersionedWorkspaces>("margin://workspaces", (event) => listener(event.payload)),
-  /** The pane with keyboard focus, which "active" app actions act on. */
-  focus: (pane: string | undefined) =>
-    desktop ? invoke("focus_pane", { pane: pane ?? null }) : Promise.resolve(),
-  /** Applies app actions a Lua function asked for, as checked; answers their results. */
-  apply: (actions: AppAction[]) => invoke<ActionResult[]>("apply_actions", { actions }),
+  follow: (listener: (spaces: DeviceWorkspaces) => void) =>
+    listen<DeviceWorkspaces>("margin://workspaces", (event) => listener(event.payload)),
+  /** The pane with keyboard focus, on `device`, which "active" app actions act on. */
+  focus: (pane: string | undefined, device: string | undefined) =>
+    desktop ? invoke("focus_pane", { pane: pane ?? null, device }) : Promise.resolve(),
+  /** Applies app actions a Lua function asked for, as `device` checked them; answers
+   *  their results. */
+  apply: (actions: AppAction[], device: string | undefined) =>
+    invoke<ActionResult[]>("apply_actions", { actions, device }),
 };
-/** A device in the group and whether it answered, as `ht2 devices` shows it. */
-export interface DeviceStatus {
-  member: { key: string; name: string; kind: string; address?: string | null; scope: string };
+/** A daemon in the group (`ht2 pair`), as the window reaches it. */
+export interface DeviceState {
+  key: string;
+  name: string;
+  /** This computer's daemon. */
   this: boolean;
-  home: boolean;
-  welcome?: { version?: string; capabilities: string[] } | null;
-  error?: string | null;
+  connected: boolean;
+  /** Why it cannot be reached, while it cannot. */
+  error: string | null;
 }
-/** Which computer's daemon the window shows. Another computer's threads, workspaces and
- *  terminals show as this one's do; its files, pages and dialogs are not this window's. */
+/** Every computer's daemon the window shows workspaces from: this computer's first. */
 export const devicesApi = {
-  list: () => invoke<DeviceStatus[]>("devices"),
-  /** The other computer shown, or null for this one. */
-  shown: () =>
-    desktop ? invoke<{ key: string; name: string } | null>("shown_device") : Promise.resolve(null),
-  /** Shows another computer's daemon, or with null this computer's, then reloads the
-   *  window, which fetches everything from it. */
-  show: async (key: string | null) => {
-    await invoke("show_device", { key });
-    window.location.reload();
-  },
+  list: () => (desktop ? invoke<DeviceState[]>("devices") : Promise.resolve<DeviceState[]>([])),
+  /** Told when a device connects, loses its connection, or joins or leaves the group. */
+  follow: (listener: () => void) => listen("margin://devices", () => listener()),
 };
 /** Heff, the floating meta-agent: one conversation, outside the thread list. */
 export const heffApi = {
@@ -166,18 +169,23 @@ const attachmentUrls = new Map<string, Promise<string | null>>();
  * A blob URL for an attached image, read once per path and kept for the session. Null in the
  * browser demo, which saves nothing, or when the file is gone.
  */
-export function attachmentImageUrl(path: string, mimeType: string): Promise<string | null> {
+export function attachmentImageUrl(
+  path: string,
+  mimeType: string,
+  device?: string,
+): Promise<string | null> {
   if (!desktop) return Promise.resolve(null);
-  let url = attachmentUrls.get(path);
+  const key = `${device ?? ""}\n${path}`;
+  let url = attachmentUrls.get(key);
   if (!url) {
-    url = invoke<ArrayBuffer>("read_attachment", { path }).then(
+    url = invoke<ArrayBuffer>("read_attachment", { path, device }).then(
       (bytes) => URL.createObjectURL(new Blob([bytes], { type: mimeType })),
       () => {
-        attachmentUrls.delete(path);
+        attachmentUrls.delete(key);
         return null;
       },
     );
-    attachmentUrls.set(path, url);
+    attachmentUrls.set(key, url);
   }
   return url;
 }
@@ -210,19 +218,20 @@ export function localImagePath(src: string): string | null {
 const localUrls = new Map<string, Promise<string | null>>();
 /** A blob URL for an image file anywhere on disk, read once per path and kept for the
  *  session. Null in the browser demo, or when it is gone or not an image. */
-export function localImageUrl(path: string): Promise<string | null> {
+export function localImageUrl(path: string, device?: string): Promise<string | null> {
   if (!desktop) return Promise.resolve(null);
-  let url = localUrls.get(path);
+  const key = `${device ?? ""}\n${path}`;
+  let url = localUrls.get(key);
   if (!url) {
     const type = imageTypes[path.split(".").pop()?.toLowerCase() ?? ""];
-    url = invoke<ArrayBuffer>("read_local_image", { path }).then(
+    url = invoke<ArrayBuffer>("read_local_image", { path, device }).then(
       (bytes) => URL.createObjectURL(new Blob([bytes], { type })),
       () => {
-        localUrls.delete(path);
+        localUrls.delete(key);
         return null;
       },
     );
-    localUrls.set(path, url);
+    localUrls.set(key, url);
   }
   return url;
 }

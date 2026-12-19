@@ -278,6 +278,7 @@ export function CommandPalette({ open, root, onClose }: CommandPaletteProps) {
           {level.kind === "path" ? (
             <PathPicker
               base={level.base}
+              device={level.device}
               mode={level.mode}
               initial={level.initial}
               placeholder={level.placeholder}

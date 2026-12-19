@@ -11,6 +11,9 @@ export interface Workspace {
   layout: Layout;
   /** The thread whose app actions made the workspace; only that thread may close it. */
   openedBy?: string;
+  /** The key of the device whose daemon keeps it, where its terminals, chats and files
+   *  are. The window adds it; daemons never see it. Missing in the browser demo. */
+  device?: string;
 }
 export interface Workspaces {
   workspaces: Workspace[];

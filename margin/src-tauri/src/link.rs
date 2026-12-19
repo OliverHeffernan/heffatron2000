@@ -1,130 +1,212 @@
-//! The window's connection to its daemon, which owns the threads, agents and terminals.
-//! The app starts the daemon when none runs, reconnects when the connection drops, and
-//! hands the daemon's events to the window as the `margin://` events it always had.
+//! The window's connections to the daemons, which own the threads, agents, terminals and
+//! workspaces: this computer's, which the app starts when none runs, and every other one
+//! in the group (see [`Devices`]). Their events reach the window as the `margin://`
+//! events it always had, each thread and set of workspaces tagged with its device.
 use crate::browser;
-use ht2_client::layout::Workspaces;
 use ht2_client::tailnet::{Identity, Tailnet};
 use ht2_client::{
     connection::RequestHandler,
-    model::AppState,
     portal,
     protocol::{Call, Capability, ClientRequest, Device, DeviceKind, Event},
     transport::Transport,
     Client,
 };
 use margin_core::cli::ipc::BrowserRequest;
+use margin_core::devices::{Connect, DeviceState, Devices, Listener};
 use serde::de::DeserializeOwned;
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Arc, OnceLock},
-    time::Duration,
+    sync::{Arc, Mutex},
 };
 use tauri::{async_runtime::JoinHandle, AppHandle, Emitter, Manager, Url};
-use tokio::sync::{broadcast::error::RecvError, Mutex};
 
 pub struct Link {
-    app: AppHandle,
-    data_dir: PathBuf,
-    device: Device,
-    client: Mutex<Option<Arc<Client>>>,
-    /// Another computer's daemon the window shows instead of this computer's.
-    remote: std::sync::Mutex<Option<Remote>>,
-    /// This computer's key, which its daemon paired with the group, for reaching others.
-    identity: OnceLock<Arc<Identity>>,
-    /// Portals to the shown computer's loopback ports, by its port: the local port each
-    /// listens on, and the task that serves it.
-    portals: std::sync::Mutex<HashMap<u16, (u16, JoinHandle<()>)>>,
+    devices: Arc<Devices>,
+    identity: Arc<Identity>,
+    /// Portals to other computers' loopback ports, by device and port there: the local
+    /// port each listens on, and the task that serves it.
+    portals: Mutex<Portals>,
 }
 
-/// A daemon in the group, on another computer.
-#[derive(Clone, Debug, serde::Serialize)]
-pub struct Remote {
-    pub key: String,
-    pub name: String,
-    pub address: String,
+/// By device and port there: the port here, and the task that serves it.
+type Portals = HashMap<(String, u16), (u16, JoinHandle<()>)>;
+
+/// Hands the daemons' events to the window.
+struct Window {
+    app: AppHandle,
+    local: String,
+}
+
+impl Listener for Window {
+    fn event(&self, device: &str, event: Event) {
+        let app = &self.app;
+        let local = device == self.local;
+        let _ = match event {
+            Event::Task(task) => {
+                let mut task = serde_json::to_value(task).unwrap_or_default();
+                if let Some(fields) = task.as_object_mut() {
+                    fields.insert("device".into(), device.into());
+                }
+                app.emit("margin://task", task)
+            }
+            Event::Text(text) => app.emit("margin://text", text),
+            Event::Terminal(event) => app.emit("margin://terminal", event),
+            Event::Workspaces(spaces) => {
+                if local {
+                    keep(app, &spaces.state);
+                }
+                app.emit(
+                    "margin://workspaces",
+                    margin_core::devices::DeviceWorkspaces {
+                        device: device.into(),
+                        spaces,
+                    },
+                )
+            }
+            // Heff and this device's preferences live on this computer's daemon.
+            Event::Heff(task) if local => app.emit("margin://heff", task),
+            Event::Preference(change) if local => app.emit("margin://preference", change),
+            Event::Window(request) => {
+                let raise = request["raise"] == true;
+                crate::to_window(app, request, raise);
+                Ok(())
+            }
+            _ => Ok(()),
+        };
+    }
+
+    fn devices_changed(&self) {
+        let _ = self.app.emit("margin://devices", ());
+    }
+}
+
+/// Keeps this computer's browser tabs for `ht2 browser` to list.
+fn keep(app: &AppHandle, state: &ht2_client::layout::Workspaces) {
+    let report = margin_core::apply::report(state, None, &[]);
+    *app.state::<crate::LastLayout>().0.lock().unwrap() = Some(report);
 }
 
 impl Link {
     pub fn new(app: AppHandle, data_dir: PathBuf) -> Result<Arc<Self>, String> {
-        let device = Device {
+        let hello = Device {
             id: device_id(&data_dir)?,
             name: "heffatron2000 app".into(),
             kind: DeviceKind::Desktop,
         };
-        Ok(Arc::new(Self {
+        // This computer's key, kept in the data folder its daemon uses: it proves the
+        // window to the other daemons in the group.
+        let identity = Arc::new(Identity::load_or_create(&data_dir).map_err(|e| e.to_string())?);
+        let handler: RequestHandler = {
+            let app = app.clone();
+            Arc::new(move |request| {
+                let app = app.clone();
+                Box::pin(async move {
+                    match request {
+                        ClientRequest::Browser { request } => {
+                            let request: BrowserRequest =
+                                serde_json::from_value(request).map_err(|e| e.to_string())?;
+                            browser::handle(app, request).await
+                        }
+                        ClientRequest::Unknown => {
+                            Err("This app is too old for that request. Update it.".into())
+                        }
+                    }
+                })
+            })
+        };
+        let local: Connect = {
+            let hello = hello.clone();
+            Arc::new(move || {
+                let (data_dir, hello, handler) = (data_dir.clone(), hello.clone(), handler.clone());
+                Box::pin(async move {
+                    margin_core::daemon::connect(
+                        &data_dir,
+                        hello,
+                        vec![
+                            Capability::Browser,
+                            Capability::RevealFiles,
+                            Capability::SystemPicker,
+                        ],
+                        Some(handler),
+                    )
+                    .await
+                })
+            })
+        };
+        let window = Arc::new(Window {
             app,
-            data_dir,
-            device,
-            client: Mutex::new(None),
-            remote: std::sync::Mutex::new(None),
-            identity: OnceLock::new(),
-            portals: std::sync::Mutex::new(HashMap::new()),
+            local: identity.fingerprint.clone(),
+        });
+        Ok(Arc::new(Self {
+            devices: Devices::new(hello, identity.clone(), local, window),
+            identity,
+            portals: Mutex::default(),
         }))
     }
 
-    /// This computer's key, kept in the data folder its daemon uses.
-    pub fn identity(&self) -> Result<Arc<Identity>, String> {
-        if let Some(identity) = self.identity.get() {
-            return Ok(identity.clone());
-        }
-        let loaded = Identity::load_or_create(&self.data_dir).map_err(|e| e.to_string())?;
-        Ok(self.identity.get_or_init(|| Arc::new(loaded)).clone())
+    pub fn devices(&self) -> &Arc<Devices> {
+        &self.devices
     }
 
-    /// The other computer's daemon the window shows, if it does not show this computer's.
-    pub fn remote(&self) -> Option<Remote> {
-        self.remote.lock().unwrap().clone()
+    /// Connects to this computer's daemon, starting it when none runs, then to the rest
+    /// of the group in the background.
+    pub async fn start(&self) -> Result<(), String> {
+        self.devices.start();
+        self.client().await.map(drop)
     }
 
-    /// Fails when the window shows another computer, whose files this one cannot open.
-    pub fn local_only(&self, what: &str) -> Result<(), String> {
-        match self.remote() {
-            None => Ok(()),
-            Some(remote) => Err(format!(
-                "{what} works only for this computer; the window shows {}.",
-                remote.name
-            )),
-        }
+    /// The open connection to this computer's daemon.
+    pub async fn client(&self) -> Result<Arc<Client>, String> {
+        self.devices.client(self.devices.local_key()).await
     }
 
-    /// Shows another computer's daemon, or with None this computer's again: hangs up on
-    /// the current daemon, and the next call connects to the other.
-    pub async fn show(self: &Arc<Self>, remote: Option<Remote>) {
-        *self.remote.lock().unwrap() = remote;
-        for (_, (_, task)) in self.portals.lock().unwrap().drain() {
-            task.abort();
-        }
-        if let Some(client) = self.client.lock().await.take() {
-            client.close().await;
-        }
+    /// Every daemon in the group, this computer's first.
+    pub fn list(&self) -> Vec<DeviceState> {
+        self.devices.list()
     }
 
-    /// The address a tab loads for `url`. When the window shows another computer, its
-    /// `localhost` pages, such as a dev server there, load through a portal: a port here
-    /// that reaches the same port there. The same port when it is free here, else another.
-    pub fn through_portal(&self, mut url: Url) -> Result<Url, String> {
-        let Some(remote) = self.remote() else {
+    /// Fails for another computer's `device`, whose files and screen this one cannot use.
+    pub fn local_only(&self, what: &str, device: Option<&str>) -> Result<(), String> {
+        if self.devices.is_local(device) {
+            return Ok(());
+        }
+        let name = device
+            .and_then(|key| self.devices.remote(key))
+            .map_or_else(|| "another computer".into(), |(name, _)| name);
+        Err(format!(
+            "{what} works only for this computer's workspaces; this one is on {name}."
+        ))
+    }
+
+    /// The address a tab of `device` loads for `url`. Another computer's `localhost`
+    /// pages, such as a dev server there, load through a portal: a port here that reaches
+    /// the same port there. The same port when it is free here, else another.
+    pub fn through_portal(&self, device: Option<&str>, mut url: Url) -> Result<Url, String> {
+        let Some(key) = device.filter(|_| !self.devices.is_local(device)) else {
             return Ok(url);
         };
         let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
         let Some(port) = url.port_or_known_default().filter(|_| loopback) else {
             return Ok(url);
         };
+        let (_, address) = self
+            .devices
+            .remote(key)
+            .ok_or("That device is not in the group any more.")?;
         let mut portals = self.portals.lock().unwrap();
-        let local = match portals.get(&port) {
-            Some((local, _)) => *local,
-            None => {
+        let local = match portals.get(&(key.to_string(), port)) {
+            Some((local, task)) if !task.inner().is_finished() => *local,
+            _ => {
                 let (listener, local) = portal::bind(port)
                     .map_err(|error| format!("Could not open a portal to port {port}: {error}"))?;
-                let transport: Arc<dyn Transport> = Arc::new(Tailnet::new(self.identity()?));
-                let address = format!("{}@{}", remote.key, remote.address);
+                let transport: Arc<dyn Transport> = Arc::new(Tailnet::new(self.identity.clone()));
                 let task = tauri::async_runtime::spawn(async move {
                     if let Err(error) = portal::serve(listener, transport, address, port).await {
                         eprintln!("The portal to port {port} closed: {error}");
                     }
                 });
-                portals.insert(port, (local, task));
+                portals.insert((key.to_string(), port), (local, task));
                 local
             }
         };
@@ -134,8 +216,8 @@ impl Link {
         Ok(url)
     }
 
-    /// The address `url`, loaded through a portal, has on the shown computer: its own
-    /// port where the portal listens on another one here.
+    /// The address `url`, loaded through a portal, has on its computer: its own port
+    /// where the portal listens on another one here.
     pub fn remote_address(&self, mut url: Url) -> Url {
         if !matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")) {
             return url;
@@ -144,141 +226,27 @@ impl Link {
             return url;
         };
         let portals = self.portals.lock().unwrap();
-        if let Some((port, _)) = portals.iter().find(|(_, (at, _))| *at == local) {
+        if let Some(((_, port), _)) = portals.iter().find(|(_, (at, _))| *at == local) {
             let _ = url.set_port(Some(*port));
         }
         url
     }
 
-    /// The open connection, connecting first, and starting the daemon, when there is none.
-    pub async fn client(self: &Arc<Self>) -> Result<Arc<Client>, String> {
-        let mut current = self.client.lock().await;
-        if let Some(client) = current.as_ref().filter(|client| client.is_open()) {
-            return Ok(client.clone());
-        }
-        let app = self.app.clone();
-        let handler: RequestHandler = Arc::new(move |request| {
-            let app = app.clone();
-            Box::pin(async move {
-                match request {
-                    ClientRequest::Browser { request } => {
-                        let request: BrowserRequest =
-                            serde_json::from_value(request).map_err(|e| e.to_string())?;
-                        browser::handle(app, request).await
-                    }
-                    ClientRequest::Unknown => {
-                        Err("This app is too old for that request. Update it.".into())
-                    }
-                }
-            })
-        });
-        let client = Arc::new(match self.remote() {
-            // Another computer's pages, files and dialogs are not this window's to show.
-            Some(remote) => Client::connect(
-                &Tailnet::new(self.identity()?),
-                &format!("{}@{}", remote.key, remote.address),
-                self.device.clone(),
-                vec![],
-                None,
-            )
-            .await
-            .map_err(|error| format!("Could not reach {}: {error}", remote.name))?,
-            None => {
-                margin_core::daemon::connect(
-                    &self.data_dir,
-                    self.device.clone(),
-                    vec![
-                        Capability::Browser,
-                        Capability::RevealFiles,
-                        Capability::SystemPicker,
-                    ],
-                    Some(handler),
-                )
-                .await?
-            }
-        });
-        let reconnected = current.is_some();
-        *current = Some(client.clone());
-        drop(current);
-        tokio::spawn(self.clone().forward(client.clone()));
-        if let Ok(spaces) = client
-            .call_as::<ht2_client::protocol::VersionedWorkspaces>(Call::Workspaces)
-            .await
-        {
-            self.keep(&spaces.state);
-            if reconnected {
-                let _ = self.app.emit("margin://workspaces", spaces);
-            }
-        }
-        if reconnected {
-            // Events were missed while the connection was down; resend every thread.
-            if let Ok(state) = client.call_as::<AppState>(Call::State).await {
-                for task in state.tasks {
-                    let _ = self.app.emit("margin://task", task);
-                }
-            }
-        }
-        Ok(client)
+    /// Sends `call` to the daemon that owns what it names, else this computer's, and
+    /// reads its reply as `T`.
+    pub async fn call<T: DeserializeOwned>(&self, call: Call) -> Result<T, String> {
+        self.call_on(None, call).await
     }
 
-    /// Keeps the workspaces' browser tabs for `ht2 browser` to list.
-    fn keep(&self, state: &Workspaces) {
-        let report = margin_core::apply::report(state, None, &[]);
-        *self.app.state::<crate::LastLayout>().0.lock().unwrap() = Some(report);
-    }
-
-    /// Sends `call` to the daemon and reads its reply as `T`.
-    pub async fn call<T: DeserializeOwned>(self: &Arc<Self>, call: Call) -> Result<T, String> {
-        self.client().await?.call_as(call).await
-    }
-
-    /// Hands the daemon's events to the window until the connection closes, then
-    /// reconnects, so the window keeps hearing about threads after the daemon restarts.
-    fn forward(
-        self: Arc<Self>,
-        client: Arc<Client>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
-        Box::pin(async move { self.follow(client).await })
-    }
-
-    async fn follow(self: Arc<Self>, client: Arc<Client>) {
-        let mut events = client.events();
-        loop {
-            let event = tokio::select! {
-                event = events.recv() => event,
-                _ = client.closed() => break,
-            };
-            let event = match event {
-                Ok(event) => event,
-                Err(RecvError::Lagged(_)) => continue,
-                Err(RecvError::Closed) => break,
-            };
-            let app = &self.app;
-            let _ = match event {
-                Event::Task(task) => app.emit("margin://task", task),
-                Event::Text(text) => app.emit("margin://text", text),
-                Event::Heff(task) => app.emit("margin://heff", task),
-                Event::Terminal(event) => app.emit("margin://terminal", event),
-                Event::Workspaces(spaces) => {
-                    self.keep(&spaces.state);
-                    app.emit("margin://workspaces", spaces)
-                }
-                Event::Preference(change) => app.emit("margin://preference", change),
-                Event::Window(request) => {
-                    let raise = request["raise"] == true;
-                    crate::to_window(app, request, raise);
-                    Ok(())
-                }
-                Event::Unknown => Ok(()),
-            };
-        }
-        // Reconnect, unless another call already did.
-        loop {
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            if self.client().await.is_ok() {
-                return;
-            }
-        }
+    /// Sends `call` to `device`'s daemon; with None, as [`Link::call`] does.
+    pub async fn call_on<T: DeserializeOwned>(
+        &self,
+        device: Option<&str>,
+        call: Call,
+    ) -> Result<T, String> {
+        let value = self.devices.call(device, call).await?;
+        serde_json::from_value(value)
+            .map_err(|error| format!("The daemon's reply was unreadable: {error}"))
     }
 }
 

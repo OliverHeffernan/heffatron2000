@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../lib/api";
+import { useWorkspaceDevice } from "../../lib/device";
 import { errorText } from "../../lib/format";
 import type { FileReference } from "../../lib/fileReferences";
 import { RichText } from "../markdown/RichText";
@@ -21,6 +22,7 @@ export default function MarkdownPane({ path, openFile }: MarkdownPaneProps) {
   const [error, setError] = useState<string | null>(null);
   const modified = useRef<number | null>(null);
   const folder = path.replace(/[\\/][^\\/]*$/, "");
+  const device = useWorkspaceDevice();
 
   useEffect(() => {
     modified.current = null;
@@ -30,7 +32,7 @@ export default function MarkdownPane({ path, openFile }: MarkdownPaneProps) {
     let timer = 0;
     const check = async () => {
       try {
-        const file = await api.readMarkdown(path, modified.current);
+        const file = await api.readMarkdown(path, modified.current, device);
         if (!alive) return;
         if (file) {
           modified.current = file.modified;
@@ -50,7 +52,7 @@ export default function MarkdownPane({ path, openFile }: MarkdownPaneProps) {
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [path]);
+  }, [path, device]);
 
   return (
     <div className="markdown-pane" tabIndex={0}>

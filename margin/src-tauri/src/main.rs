@@ -151,12 +151,13 @@ async fn palette_run(
     id: u64,
     layout: Option<serde_json::Value>,
     folder: Option<String>,
+    device: Option<String>,
 ) -> Result<LuaRun, String> {
     let recorded = match palette.0.lock().unwrap().as_ref() {
         Some(session) => session.run(id, layout)?,
         None => return Err("The config has no palette commands.".into()),
     };
-    check_run(&link, recorded, folder).await
+    check_run(&link, recorded, folder, device).await
 }
 
 /// Runs the Lua function a key binding names, like `palette_run`.
@@ -167,12 +168,13 @@ async fn keymap_run(
     function: u64,
     layout: Option<serde_json::Value>,
     folder: Option<String>,
+    device: Option<String>,
 ) -> Result<LuaRun, String> {
     let recorded = match palette.0.lock().unwrap().as_ref() {
         Some(session) => session.run_binding(function, layout)?,
         None => return Err("The config has not loaded.".into()),
     };
-    check_run(&link, recorded, folder).await
+    check_run(&link, recorded, folder, device).await
 }
 
 /// Calls the function a palette step from `heffatron.ui.input` or `.pick_path` gave with
@@ -185,12 +187,13 @@ async fn palette_answer(
     answer: String,
     layout: Option<serde_json::Value>,
     folder: Option<String>,
+    device: Option<String>,
 ) -> Result<LuaRun, String> {
     let recorded = match palette.0.lock().unwrap().as_ref() {
         Some(session) => session.answer(callback, &answer, layout)?,
         None => return Err("The config has not loaded.".into()),
     };
-    check_run(&link, recorded, folder).await
+    check_run(&link, recorded, folder, device).await
 }
 
 /// Draws the status bar, the chat cards asked for, and the tooltips and sidebar entries of
@@ -222,12 +225,13 @@ async fn ui_click(
     event: Option<serde_json::Value>,
     layout: Option<serde_json::Value>,
     folder: Option<String>,
+    device: Option<String>,
 ) -> Result<LuaRun, String> {
     let recorded = match palette.0.lock().unwrap().as_ref() {
         Some(session) => session.click(id, event, layout)?,
         None => return Err("The config has not loaded.".into()),
     };
-    check_run(&link, recorded, folder).await
+    check_run(&link, recorded, folder, device).await
 }
 
 /// The native right-click menu an item's `menu` gives.
@@ -269,15 +273,18 @@ struct LuaRun {
     copy: Option<String>,
 }
 
-/// Has the daemon check the app actions a Lua function recorded and start the chats they
-/// ask for.
+/// Has the daemon of `device`, the one the workspace on screen is on, check the app
+/// actions a Lua function recorded and start the chats they ask for.
 async fn check_run(
     link: &Arc<Link>,
     recorded: config::Recorded,
     folder: Option<String>,
+    device: Option<String>,
 ) -> Result<LuaRun, String> {
     let actions = serde_json::to_value(recorded.actions).map_err(|e| e.to_string())?;
-    let actions = link.call(Call::CheckActions { actions, folder }).await?;
+    let actions = link
+        .call_on(device.as_deref(), Call::CheckActions { actions, folder })
+        .await?;
     Ok(LuaRun {
         actions,
         commands: recorded.commands,
@@ -286,17 +293,19 @@ async fn check_run(
     })
 }
 
-/// What a partly typed path on the daemon's computer could become, for the palette's
-/// folder and file pickers.
+/// What a partly typed path on `device`, else this computer, could become, for the
+/// palette's folder and file pickers.
 #[tauri::command]
 async fn complete_path(
     link: State<'_, Arc<Link>>,
     input: String,
     base: Option<String>,
     files: bool,
+    device: Option<String>,
 ) -> Result<Value, String> {
     let base = base.filter(|base| !base.is_empty());
-    link.call(Call::CompletePath { input, base, files }).await
+    link.call_on(device.as_deref(), Call::CompletePath { input, base, files })
+        .await
 }
 
 #[tauri::command(async)]
@@ -318,27 +327,35 @@ fn set_config_value(
 }
 /// Shows a folder in Finder, Explorer or the file manager.
 #[tauri::command]
-fn reveal_folder(link: State<'_, Arc<Link>>, path: String) -> Result<(), String> {
-    link.local_only("Revealing a folder")?;
+fn reveal_folder(
+    link: State<'_, Arc<Link>>,
+    path: String,
+    device: Option<String>,
+) -> Result<(), String> {
+    link.local_only("Revealing a folder", device.as_deref())?;
     let path = std::path::PathBuf::from(path);
     if !path.is_dir() {
         return Err(format!("{} is not a folder.", path.display()));
     }
     sidebar::reveal(&path)
 }
-/// A new chat in `folder` with agent `harness`, as `ht2` starts one from a terminal.
+/// A new chat in `folder` on `device` with agent `harness`, as `ht2` starts one from a
+/// terminal.
 #[tauri::command]
 async fn new_chat(
     link: State<'_, Arc<Link>>,
     folder: String,
     harness: Option<String>,
-) -> Result<Task, String> {
-    link.call(Call::NewChat { folder, harness }).await
+    device: Option<String>,
+) -> Result<Value, String> {
+    link.call_on(device.as_deref(), Call::NewChat { folder, harness })
+        .await
 }
 
+/// Every reachable device's threads, each with its `device`, and this computer's settings.
 #[tauri::command]
-async fn get_state(link: State<'_, Arc<Link>>) -> Result<AppState, String> {
-    link.call(Call::State).await
+async fn get_state(link: State<'_, Arc<Link>>) -> Result<Value, String> {
+    link.devices().state().await
 }
 #[tauri::command]
 async fn set_task_archived(
@@ -358,27 +375,43 @@ async fn rename_task(
 }
 #[tauri::command]
 async fn reveal_worktree(link: State<'_, Arc<Link>>, task_id: String) -> Result<(), String> {
-    link.local_only("Revealing a worktree")?;
+    link.local_only("Revealing a worktree", owner(&link, &task_id).as_deref())?;
     let path: String = link.call(Call::TaskWorktree { task_id }).await?;
     sidebar::reveal(std::path::Path::new(&path))
 }
 #[tauri::command]
 async fn open_worktree_terminal(link: State<'_, Arc<Link>>, task_id: String) -> Result<(), String> {
-    link.local_only("Opening the system terminal")?;
+    link.local_only(
+        "Opening the system terminal",
+        owner(&link, &task_id).as_deref(),
+    )?;
     let path: String = link.call(Call::TaskWorktree { task_id }).await?;
     sidebar::open_terminal(std::path::Path::new(&path))
 }
-/// The icons of these projects as data URLs, by project path; projects without one are left out.
+/// The device a thread is on, when known.
+fn owner(link: &Link, task_id: &str) -> Option<String> {
+    link.devices().owner(&Call::TaskWorktree {
+        task_id: task_id.into(),
+    })
+}
+/// The icons of these projects on `device` as data URLs, by project path; projects
+/// without one are left out.
 #[tauri::command]
 async fn project_icons(
     link: State<'_, Arc<Link>>,
     repo_paths: Vec<String>,
+    device: Option<String>,
 ) -> Result<std::collections::HashMap<String, String>, String> {
-    link.call(Call::ProjectIcons { repo_paths }).await
+    link.call_on(device.as_deref(), Call::ProjectIcons { repo_paths })
+        .await
 }
 /// Asks for an image and makes it the project's icon. False when the user cancelled.
 #[tauri::command]
-async fn pick_project_icon(link: State<'_, Arc<Link>>, repo_path: String) -> Result<bool, String> {
+async fn pick_project_icon(
+    link: State<'_, Arc<Link>>,
+    repo_path: String,
+    device: Option<String>,
+) -> Result<bool, String> {
     use base64::Engine;
     let Some(file) = rfd::AsyncFileDialog::new()
         .set_title("Choose a project icon")
@@ -389,17 +422,24 @@ async fn pick_project_icon(link: State<'_, Arc<Link>>, repo_path: String) -> Res
         return Ok(false);
     };
     let data = base64::engine::general_purpose::STANDARD.encode(file.read().await);
-    link.call::<Value>(Call::SetProjectIcon {
-        repo_path,
-        file_name: file.file_name(),
-        data,
-    })
+    link.call_on::<Value>(
+        device.as_deref(),
+        Call::SetProjectIcon {
+            repo_path,
+            file_name: file.file_name(),
+            data,
+        },
+    )
     .await?;
     Ok(true)
 }
 #[tauri::command]
-async fn reset_project_icon(link: State<'_, Arc<Link>>, repo_path: String) -> Result<(), String> {
-    link.call::<Value>(Call::ResetProjectIcon { repo_path })
+async fn reset_project_icon(
+    link: State<'_, Arc<Link>>,
+    repo_path: String,
+    device: Option<String>,
+) -> Result<(), String> {
+    link.call_on::<Value>(device.as_deref(), Call::ResetProjectIcon { repo_path })
         .await
         .map(drop)
 }
@@ -414,11 +454,15 @@ async fn thread_info(
     link: State<'_, Arc<Link>>,
     path: String,
     refresh_pr: Option<bool>,
+    device: Option<String>,
 ) -> Result<Value, String> {
-    link.call(Call::ThreadInfo {
-        path,
-        refresh_pr: refresh_pr.unwrap_or(false),
-    })
+    link.call_on(
+        device.as_deref(),
+        Call::ThreadInfo {
+            path,
+            refresh_pr: refresh_pr.unwrap_or(false),
+        },
+    )
     .await
 }
 /// Bytes the daemon sent as base64, raw for the window to show from a blob URL.
@@ -434,16 +478,24 @@ fn image_bytes(base64_text: String) -> Result<tauri::ipc::Response, String> {
 async fn read_attachment(
     link: State<'_, Arc<Link>>,
     path: String,
+    device: Option<String>,
 ) -> Result<tauri::ipc::Response, String> {
-    image_bytes(link.call(Call::ReadAttachment { path }).await?)
+    image_bytes(
+        link.call_on(device.as_deref(), Call::ReadAttachment { path })
+            .await?,
+    )
 }
 /// An image file anywhere on disk, for chat messages that show one by its path.
 #[tauri::command]
 async fn read_local_image(
     link: State<'_, Arc<Link>>,
     path: String,
+    device: Option<String>,
 ) -> Result<tauri::ipc::Response, String> {
-    image_bytes(link.call(Call::ReadImage { path }).await?)
+    image_bytes(
+        link.call_on(device.as_deref(), Call::ReadImage { path })
+            .await?,
+    )
 }
 #[tauri::command]
 async fn list_harnesses(link: State<'_, Arc<Link>>) -> Result<Vec<HarnessInfo>, String> {
@@ -457,67 +509,20 @@ async fn list_models(
     link.call(Call::ListModels { harness }).await
 }
 #[tauri::command]
-async fn pick_project(link: State<'_, Arc<Link>>) -> Result<Option<String>, String> {
-    link.local_only("The folder picker")?;
+async fn pick_project() -> Result<Option<String>, String> {
     Ok(rfd::AsyncFileDialog::new()
         .set_title("Choose a folder")
         .pick_folder()
         .await
         .map(|p| p.path().to_string_lossy().into()))
 }
-/// The group's devices, as the daemon the window shows sees them.
+/// Every daemon in the group, this computer's first, with whether the window reaches it.
 #[tauri::command]
-async fn devices(link: State<'_, Arc<Link>>) -> Result<Value, String> {
-    link.call(Call::Devices).await
-}
-/// The other computer the window shows, or null for this one.
-#[tauri::command]
-fn shown_device(link: State<'_, Arc<Link>>) -> Option<link::Remote> {
-    link.remote()
-}
-/// Shows the daemon with `key`, on another computer in the group, or with null this
-/// computer's. Keeps showing the current one when the other does not answer.
-#[tauri::command]
-async fn show_device(
-    app: AppHandle,
-    link: State<'_, Arc<Link>>,
-    key: Option<String>,
-) -> Result<(), String> {
-    use ht2_client::protocol::Group;
-    let link = link.inner().clone();
-    let target = match key {
-        None => None,
-        Some(key) => {
-            let group: Group = link.call(Call::Group).await?;
-            let member = group
-                .members
-                .into_iter()
-                .find(|member| member.key == key && !member.revoked)
-                .ok_or("That device is not in the group.")?;
-            if member.key == link.identity()?.fingerprint {
-                None
-            } else {
-                Some(link::Remote {
-                    address: member.address.ok_or(
-                        "That device is a client, not a daemon, so it has nothing to show.",
-                    )?,
-                    key: member.key,
-                    name: member.name,
-                })
-            }
-        }
-    };
-    let previous = link.remote();
-    link.show(target).await;
-    if let Err(error) = link.client().await {
-        link.show(previous).await;
-        return Err(error);
-    }
-    // The window reloads with the other computer's tabs; the pages of these would stay.
-    browser::close_all(&app);
-    Ok(())
+fn devices(link: State<'_, Arc<Link>>) -> Vec<margin_core::devices::DeviceState> {
+    link.list()
 }
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn create_task(
     link: State<'_, Arc<Link>>,
     repo_path: String,
@@ -526,23 +531,29 @@ async fn create_task(
     options: Option<CreateTaskOptions>,
     harness: Option<String>,
     effort: Option<String>,
-) -> Result<Task, String> {
-    link.call(Call::CreateTask {
-        repo_path,
-        title,
-        model,
-        options,
-        harness,
-        effort,
-    })
+    device: Option<String>,
+) -> Result<Value, String> {
+    link.call_on(
+        device.as_deref(),
+        Call::CreateTask {
+            repo_path,
+            title,
+            model,
+            options,
+            harness,
+            effort,
+        },
+    )
     .await
 }
 #[tauri::command]
 async fn list_project_branches(
     link: State<'_, Arc<Link>>,
     repo_path: String,
+    device: Option<String>,
 ) -> Result<Vec<ProjectBranch>, String> {
-    link.call(Call::ProjectBranches { repo_path }).await
+    link.call_on(device.as_deref(), Call::ProjectBranches { repo_path })
+        .await
 }
 #[tauri::command]
 async fn send_message(
@@ -656,20 +667,24 @@ async fn send_heff(link: State<'_, Arc<Link>>, text: String) -> Result<(), Strin
 async fn clear_heff(link: State<'_, Arc<Link>>) -> Result<Task, String> {
     link.call(Call::ClearHeff).await
 }
-/// The workspaces, as the daemon keeps them, with their version.
+/// Every reachable device's workspaces, as its daemon keeps them, with their version.
 #[tauri::command]
-async fn workspaces(link: State<'_, Arc<Link>>) -> Result<Value, String> {
-    link.call(Call::Workspaces).await
+async fn workspaces(
+    link: State<'_, Arc<Link>>,
+) -> Result<Vec<margin_core::devices::DeviceWorkspaces>, String> {
+    link.devices().workspaces().await
 }
-/// Saves the window's edit to the workspaces, made from version `base`.
+/// Saves the window's edit to `device`'s workspaces, made from version `base`.
 #[tauri::command]
 async fn set_workspaces(
     link: State<'_, Arc<Link>>,
+    device: Option<String>,
     base: u64,
     state: Value,
 ) -> Result<Value, String> {
     let state = serde_json::from_value(state).map_err(|e| e.to_string())?;
-    link.call(Call::SetWorkspaces { base, state }).await
+    link.call_on(device.as_deref(), Call::SetWorkspaces { base, state })
+        .await
 }
 /// What this device keeps in the daemon: shared values and its own.
 #[tauri::command]
@@ -688,15 +703,27 @@ async fn set_preference(
         .await
         .map(drop)
 }
-/// The pane with keyboard focus, which "active" app actions act on.
+/// The pane with keyboard focus, on `device`, which "active" app actions act on.
 #[tauri::command]
-async fn focus_pane(link: State<'_, Arc<Link>>, pane: Option<String>) -> Result<(), String> {
-    link.call::<Value>(Call::Focus { pane }).await.map(drop)
+async fn focus_pane(
+    link: State<'_, Arc<Link>>,
+    pane: Option<String>,
+    device: Option<String>,
+) -> Result<(), String> {
+    link.call_on::<Value>(device.as_deref(), Call::Focus { pane })
+        .await
+        .map(drop)
 }
-/// Applies app actions a Lua function asked for, as checked, and answers their results.
+/// Applies app actions a Lua function asked for, as checked by `device`, and answers
+/// their results.
 #[tauri::command]
-async fn apply_actions(link: State<'_, Arc<Link>>, actions: Value) -> Result<Value, String> {
-    link.call(Call::ApplyActions { actions }).await
+async fn apply_actions(
+    link: State<'_, Arc<Link>>,
+    actions: Value,
+    device: Option<String>,
+) -> Result<Value, String> {
+    link.call_on(device.as_deref(), Call::ApplyActions { actions })
+        .await
 }
 #[tauri::command]
 async fn refresh_task(link: State<'_, Arc<Link>>, task_id: String) -> Result<Task, String> {
@@ -716,8 +743,10 @@ async fn read_markdown(
     link: State<'_, Arc<Link>>,
     path: String,
     since: Option<u64>,
+    device: Option<String>,
 ) -> Result<Option<margin_core::files::MarkdownFile>, String> {
-    link.call(Call::ReadMarkdown { path, since }).await
+    link.call_on(device.as_deref(), Call::ReadMarkdown { path, since })
+        .await
 }
 #[tauri::command]
 async fn list_branches(link: State<'_, Arc<Link>>, task_id: String) -> Result<Vec<Branch>, String> {
@@ -731,7 +760,8 @@ async fn compare_branch(
 ) -> Result<Snapshot, String> {
     link.call(Call::CompareBranch { task_id, base_ref }).await
 }
-/// A shell or Neovim in a thread's worktree (`task_id`), or in a workspace folder (`folder`).
+/// A shell or Neovim in a thread's worktree (`task_id`), or in a workspace folder
+/// (`folder`), on the device of the thread or tab, else `device`.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn open_terminal(
@@ -743,8 +773,9 @@ async fn open_terminal(
     path: Option<String>,
     line: Option<u32>,
     tab_id: Option<String>,
+    device: Option<String>,
 ) -> Result<String, String> {
-    link.call(Call::OpenTerminal {
+    let call = Call::OpenTerminal {
         task_id,
         folder,
         cols,
@@ -752,8 +783,11 @@ async fn open_terminal(
         path,
         line,
         tab_id,
-    })
-    .await
+    };
+    // The thread's or tab's device when known, else the workspace's: a new tab may not
+    // have reached its daemon yet.
+    let owner = link.devices().owner(&call).or(device);
+    link.call_on(owner.as_deref(), call).await
 }
 #[tauri::command]
 async fn write_terminal(
@@ -788,9 +822,13 @@ async fn remove_clean_worktrees(
     link: State<'_, Arc<Link>>,
     folders: Vec<String>,
     keep: Vec<String>,
+    device: Option<String>,
 ) -> Result<Vec<String>, String> {
-    link.call(Call::RemoveCleanWorktrees { folders, keep })
-        .await
+    link.call_on(
+        device.as_deref(),
+        Call::RemoveCleanWorktrees { folders, keep },
+    )
+    .await
 }
 #[tauri::command]
 async fn terminal_state(link: State<'_, Arc<Link>>, session_id: String) -> Result<Value, String> {
@@ -923,7 +961,7 @@ fn main() {
             app.manage(LastLayout::default());
             app.manage(CliInbox::default());
             let link = Link::new(app.handle().clone(), app.path().app_data_dir()?)?;
-            if let Err(error) = tauri::async_runtime::block_on(link.client()) {
+            if let Err(error) = tauri::async_runtime::block_on(link.start()) {
                 eprintln!("{error}");
             }
             app.manage(link);
@@ -1008,8 +1046,6 @@ fn main() {
             workspaces,
             set_workspaces,
             devices,
-            shown_device,
-            show_device,
             preferences,
             set_preference,
             focus_pane,

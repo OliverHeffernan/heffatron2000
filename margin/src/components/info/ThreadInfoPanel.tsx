@@ -107,7 +107,7 @@ export function ThreadInfoPanel({ task }: { task: Task }) {
   const selectThread = useContext(SelectThread);
   const openSubThread = openInModal ?? selectThread;
   const busy = interruptible(task);
-  const info = useThreadInfo(task.archived ? "" : task.worktreePath, busy);
+  const info = useThreadInfo(task.archived ? "" : task.worktreePath, busy, task.device);
   const [folded, fold] = usePreference(foldedPreference);
 
   const host = useRef<HTMLDivElement>(null);

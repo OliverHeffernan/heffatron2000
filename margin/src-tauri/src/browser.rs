@@ -457,9 +457,12 @@ fn page(url: &str) -> Result<Url, String> {
     }
 }
 
-/// [`page`], through a portal when the window shows another computer's `localhost`.
-fn shown_page(app: &AppHandle, url: &str) -> Result<Url, String> {
-    app.state::<Arc<Link>>().through_portal(page(url)?)
+/// [`page`] for tab `id` of `device`, else of the device that owns the tab: through a
+/// portal for another computer's `localhost`.
+fn shown_page(app: &AppHandle, id: &str, device: Option<String>, url: &str) -> Result<Url, String> {
+    let link = app.state::<Arc<Link>>();
+    let device = device.or_else(|| link.devices().tab_owner(id));
+    link.through_portal(device.as_deref(), page(url)?)
 }
 
 /// On Linux, Tauri packs each page into the window's vertical box below the app's own
@@ -658,6 +661,7 @@ pub fn browser_open(
     url: String,
     place: Place,
     visible: bool,
+    device: Option<String>,
 ) -> Result<(), String> {
     let Place {
         x,
@@ -673,10 +677,11 @@ pub fn browser_open(
         .ok_or_else(|| "The main window is gone.".to_string())?;
     let (loads, titles, windows) = (app.clone(), app.clone(), app.clone());
     let (load_id, title_id, window_id) = (id.clone(), id.clone(), id.clone());
-    let builder = WebviewBuilder::new(label(&id)?, WebviewUrl::External(shown_page(&app, &url)?))
+    let first = shown_page(&app, &id, device, &url)?;
+    let builder = WebviewBuilder::new(label(&id)?, WebviewUrl::External(first))
         .on_page_load(move |_, payload| {
             let started = matches!(payload.event(), PageLoadEvent::Started);
-            // The shown computer's address, which the layout keeps for every device.
+            // The address on the tab's own computer, which the layout keeps for every device.
             let address = loads
                 .state::<Arc<Link>>()
                 .remote_address(payload.url().clone())
@@ -796,9 +801,14 @@ pub fn browser_place(
 }
 
 #[tauri::command]
-pub fn browser_navigate(app: AppHandle, id: String, url: String) -> Result<(), String> {
+pub fn browser_navigate(
+    app: AppHandle,
+    id: String,
+    url: String,
+    device: Option<String>,
+) -> Result<(), String> {
     webview(&app, &id)?
-        .navigate(shown_page(&app, &url)?)
+        .navigate(shown_page(&app, &id, device, &url)?)
         .map_err(|e| e.to_string())
 }
 
@@ -846,21 +856,6 @@ pub fn browser_close(app: AppHandle, id: String) -> Result<(), String> {
             view.close().map_err(|e| e.to_string())
         }
         Err(_) => Ok(()),
-    }
-}
-
-/// Closes every tab's page, such as when the window switches to another computer, whose
-/// tabs it then opens anew.
-pub fn close_all(app: &AppHandle) {
-    let ids: Vec<String> = PAGES
-        .lock()
-        .unwrap()
-        .open
-        .iter()
-        .map(|page| page.id.clone())
-        .collect();
-    for id in ids {
-        let _ = browser_close(app.clone(), id);
     }
 }
 

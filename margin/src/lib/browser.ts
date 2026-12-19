@@ -35,11 +35,13 @@ export function loadInBackground(tabId: string) {
 export const inBackground = (tabId: string) => background.has(tabId);
 
 export const browser = {
-  open: (id: string, url: string, place: Place, visible: boolean) =>
-    invoke("browser_open", { id, url, place, visible }),
+  /** `device` is the workspace's: another computer's localhost pages load from there. */
+  open: (id: string, url: string, place: Place, visible: boolean, device: string | undefined) =>
+    invoke("browser_open", { id, url, place, visible, device }),
   place: (id: string, place: Place, visible: boolean) =>
     invoke("browser_place", { id, ...place, visible }),
-  navigate: (id: string, url: string) => invoke("browser_navigate", { id, url }),
+  navigate: (id: string, url: string, device: string | undefined) =>
+    invoke("browser_navigate", { id, url, device }),
   history: (id: string, action: "back" | "forward" | "reload") =>
     invoke("browser_history", { id, action }),
   focus: (id: string) => invoke("browser_focus", { id }),
