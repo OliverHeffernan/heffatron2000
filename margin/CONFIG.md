@@ -18,7 +18,7 @@ heffatron.keymap.set("", "<C-s>h", "pane_left")  -- tmux-style chord in every mo
 | | |
 |---|---|
 | `heffatron.scheme = "dark" \| "light"` | Base theme for any colour left unset. |
-| `heffatron.colors.<name> = "#rrggbb"` | `bg panel code hover fg muted faint border accent green red warning focus input-focus syntax-keyword syntax-string syntax-number syntax-function syntax-comment canvas hint hint_fg hint_border`. Use `heffatron.colors["input-focus"]` for hyphenated names. `canvas` is derived from `bg` when unset; `hint`, `hint_fg` and `hint_border` are the fill, text and border of the link hints `f` draws over browser pages (default yellow with dark text), which also use the `mono` font and `font_scale`. |
+| `heffatron.colors.<name> = "#rrggbb"` | `bg panel code hover fg muted faint border accent green red warning focus input-focus syntax-keyword syntax-string syntax-number syntax-function syntax-comment canvas selection row-hover control-border island-border island-header hint hint_fg hint_border`. Use `heffatron.colors["input-focus"]` for hyphenated names. `canvas` is derived from `bg` when unset, and `selection row-hover control-border island-border island-header` from the other colours; `hint`, `hint_fg` and `hint_border` are the fill, text and border of the link hints `f` draws over browser pages (default yellow with dark text), which also use the `mono` font and `font_scale`. |
 | `heffatron.terminal.<name> = "#rrggbb"` | `background foreground cursor selectionBackground black red green yellow blue magenta cyan white brightBlack brightRed brightGreen brightYellow brightBlue brightMagenta brightCyan brightWhite` |
 | `heffatron.keymap.set(mode, keys, action, opts)` | Binds a chord of keys in Vim notation. See [Key bindings](#key-bindings). |
 | `heffatron.keymap.del(mode, keys)` | Removes a binding, the built-in ones included. |
@@ -28,7 +28,7 @@ heffatron.keymap.set("", "<C-s>h", "pane_left")  -- tmux-style chord in every mo
 | `heffatron.model = "name"` | Default model for that agent. Unset uses the CLI's own default. |
 | `heffatron.executables.<agent> = "path"` | The CLI to run when it is not on `PATH`. |
 | `heffatron.sidebar = "left" \| "right"` | Sidebar side. |
-| `heffatron.font_scale = 1.1` | Multiplies every font size, from `0.5` to `2`. Default `1.1`. Terminals follow it too: their text is the size of chat paragraphs (13px × the scale), and open terminals resize and refit as soon as it changes. |
+| `heffatron.font_scale = 1.1` | Multiplies every font size, from `0.5` to `2`. Default `1.1`. Terminals follow it too, unless `heffatron.terminal_options.font_size` is set: their text is the size of chat paragraphs (13px × the scale), and open terminals resize and refit as soon as it changes. |
 | `heffatron.fonts = { ui = "SF Pro Text", mono = "Fira Code", terminal = "MesloLGS NF" }` | Fonts by role, each the name of one installed font family (also settable one field at a time, as `heffatron.fonts.mono = "Fira Code"`). `ui` is interface and chat text, `mono` is code, diffs, paths and shortcuts, and `terminal` is terminals and saved terminal output. Unset fields use the bundled fonts: Inter, JetBrains Mono, and for terminals FiraCode Nerd Font when installed, else JetBrains Mono. The bundled fonts stay behind yours as fallbacks, so a missing name or missing characters fall back to them, and terminals keep the bundled Nerd Font symbols for icons. Names cannot contain quotes, commas, semicolons, braces or backslashes. |
 | `heffatron.heff = { agent = "claude", model = "name" }` | Heff's own agent and model (also settable one field at a time, as `heffatron.heff.model = "name"`). Unset fields fall back to `heffatron.agent` and `heffatron.model`; a default model is used only with the default agent. |
 | `heffatron.notifications = "bottom-right"` | Corner notifications stack in, such as Heff's approval requests: `"bottom-right"` (default), `"bottom-left"`, `"top-right"` or `"top-left"`. |
@@ -36,11 +36,14 @@ heffatron.keymap.set("", "<C-s>h", "pane_left")  -- tmux-style chord in every mo
 | `heffatron.auto_approve = true` | Accepts every approval request from every agent, Heff included, without asking. Default `false`. |
 | `heffatron.diff = "inline" \| "side-by-side"` | How an agent's file edits show their changes in the chat. Default `"inline"`. |
 | `heffatron.chat_full_width = true` | Lets the chat column, its composer and approval requests fill the pane instead of stopping at 820px. Default `false`. |
+| `heffatron.corner_scale`, `.island_gap`, `.tab_style`, `.motion_scale`, … | The shape, spacing, tabs, motion and terminal look. See [Appearance](#appearance). |
 | `heffatron.config_dir` | This folder. |
 | `heffatron.device` | Where the config is running: `name` (the computer's name), `role` (`"daemon"` for the background process that runs threads and jobs, `"client"` for a window), `os` (`"macos"`, `"windows"` or `"linux"`) and `capabilities`, a table such as `{ browser = true }`. Read-only. See [Devices](#devices). |
 | `heffatron.schedule.add(spec)` | Runs a Lua function at set times. See [Scheduled jobs](#scheduled-jobs). |
 | `heffatron.palette.add(spec)` | Adds a command to the command palette. See below. |
-| `heffatron.statusbar.left = { … }`, `.right = { … }` | What the status bar shows. See [Status bar, tooltip and chat card](#status-bar-tooltip-and-chat-card). |
+| `heffatron.statusbar.left = { … }`, `.right = { … }` | What the status bar shows. See [Status bar, title band, tooltip and chat card](#status-bar-title-band-tooltip-and-chat-card). |
+| `heffatron.titlebar.layout`, `.sidebar_button`, `.left`, `.center`, `.right` | Where macOS's window buttons sit, and what the title band shows. See [Appearance](#appearance). |
+| `heffatron.sidebar_header.left = { … }`, `.right = { … }` | The buttons in the bar above the sidebar's workspaces. See [Status bar, title band, tooltip and chat card](#status-bar-title-band-tooltip-and-chat-card). |
 | `heffatron.ui.workspace_tooltip = function(ws) … end` | The card beside the sidebar when the pointer rests on a workspace. |
 | `heffatron.ui.chat_card = function(thread) … end` | The card at the top right of a chat. |
 | `heffatron.ui.workspace_row = function(ws) … end` | A workspace's entry in the sidebar. |
@@ -52,6 +55,32 @@ heffatron.keymap.set("", "<C-s>h", "pane_left")  -- tmux-style chord in every mo
 Each run starts from the defaults, so deleting a line removes its setting. Unknown names and invalid values are errors shown with their file and line; the last working config stays active until you fix them. The Lua is sandboxed: only `string`, `table`, `math` and `utf8` are available, files load only from this folder, and a run that loops too long is stopped.
 
 Agents can read and edit this folder, so you can ask one to make a theme, switch to it, or remap a key.
+
+## Appearance
+
+Every setting here applies the moment its file is saved, and each has a default that matches the app's built-in look.
+
+| | |
+|---|---|
+| `heffatron.corner_scale = 1` | Multiplies the radius of every rounded corner: islands, tabs and their trays, buttons, cards, inputs, menus and chat bubbles. `0` squares them all, `2` doubles them. From `0` to `3`. Status dots and other circles stay round. |
+| `heffatron.island_gap = 10` | Pixels between two islands, and between an island and the window's edge. From `0` to `40`. The gap between panes stays draggable when it is narrow. |
+| `heffatron.island_border = 1` | Width of each island's border in pixels, from `0` (none) to `4`. Its colour is `heffatron.colors["island-border"]`. |
+| `heffatron.shadows = false` | Flattens the islands: no shadow under them or under selected tabs and rows, and no highlight along their top edge. Menus, the palette and other popups keep their shadows. Default `true`. |
+| `heffatron.focus_glow = false` | The focused island no longer glows in the accent colour; it still lifts a little. Default `true`. |
+| `heffatron.density = 1` | Multiplies the padding and gaps inside controls, tabs, cards and messages, from `0.5` (compact) to `2` (roomy). |
+| `heffatron.motion_scale = 1` | Multiplies the duration of every animation, from `0` to `3`: `2` is half speed, `0` turns animation off like the system's reduced-motion setting. |
+| `heffatron.tab_style = "pill" \| "underline"` | Tabs in a rounded tray (default), or flat with a line under the open one. |
+| `heffatron.tab_icons = false` | Tabs show just their name, without the program's icon. Default `true`. |
+| `heffatron.tab_bar_height = 40` | Height of each pane's tab bar in pixels, from `32` to `64`. |
+| `heffatron.chat_width = 820` | The chat column's widest, in pixels, from `320` to `4000`; in a narrower pane it shrinks with the pane. `heffatron.chat_full_width = true` removes the limit. |
+| `heffatron.chat_line_height = 1.5` | Line height of chat text, as a multiple of its size, from `1` to `2.5`. |
+| `heffatron.chat_paragraph_spacing = 12` | Pixels between paragraphs, lists, code blocks and tables in chat, from `0` to `48`. |
+| `heffatron.font_features = { "ss01", "zero", "-calt" }` | OpenType features for interface text: four-letter tags to turn on, or `-tag` to turn one off. Unset, the bundled Inter gets its alternate digits and letters (`cv11`, `ss01`) and any other `heffatron.fonts.ui` font keeps its own defaults; `{}` turns them all off. |
+| `heffatron.status_bar = false` | Hides the status bar. Default `true`. |
+| `heffatron.tool_stripe = false` | Hides the strip beside the sidebar holding its button; the sidebar still opens from the keyboard or the palette. Default `true`. |
+| `heffatron.titlebar.layout = "align"` | macOS only: where the close, minimise and zoom buttons sit. `"align"` (default) puts the sidebar's header on the canvas beside them, like a pane's tab bar, with its island level with the panes' islands. `"band"` adds a strip across the top for the buttons, filled with `heffatron.titlebar.left`, `.center` and `.right` (see [Status bar, title band, tooltip and chat card](#status-bar-title-band-tooltip-and-chat-card)). `"inside"` puts the buttons in the sidebar's header, as Finder does, and moves the sidebar button from the tool stripe to the left of the top-left pane's first tab; `heffatron.titlebar.sidebar_button = false` removes that button (the sidebar still opens from the keyboard or the palette). Windows and Linux keep their system title bar. |
+| `heffatron.vibrancy = true` | macOS only: the window's background turns translucent and blurs the desktop behind it, while the islands stay solid. Default `false`. |
+| `heffatron.terminal_options = { cursor = "bar", line_height = 1.2 }` | How terminals draw (also settable one field at a time, as `heffatron.terminal_options.cursor = "bar"`; a whole table resets the fields it leaves out). `cursor`: `"block"` (default), `"bar"` or `"underline"`. `cursor_blink`: default `true`. `line_height`: row height as a multiple of the font's, `1` to `2`, default `1`. `padding`: pixels around the text, `0` to `32`, default `8`. `font_weight`: `"normal"` (default), `"bold"` or `100` to `900`; bold text stays heavier. `font_size`: pixels, `6` to `40`; unset, terminals match chat text. |
 
 ## Command palette
 
@@ -147,9 +176,9 @@ Workspaces, panes and tabs are named by ID (from `state()`), `"active"` for what
 | `threads` | Every thread: `id`, `title`, `status`, `status_text`, `working`, `needs_you`, `approvals`, `agent`, `model`, `effort`, `branch`, `worktree`, `repo`, `archived`, `parent`, `subthreads` (IDs), `created`, `status_since`, `error` and `git`. |
 | `git` | A folder's Git state once the window has looked it up, else nil: `branch`, `detached`, `base`, `ahead`, `files_changed`, `added`, `removed`, `untracked` and `pr` (`{ number, url, state }`). |
 
-## Status bar, tooltip and chat card
+## Status bar, title band, tooltip and chat card
 
-The status bar, the workspace tooltip, the chat card and the sidebar's workspace entries are drawn by Lua, made with this API before `init.lua` runs. Each built-in piece is kept in `heffatron.ui.defaults`, so you can put it back or build on it.
+The status bar, the title band, the workspace tooltip, the chat card and the sidebar's workspace entries are drawn by Lua, made with this API before `init.lua` runs. Each built-in piece is kept in `heffatron.ui.defaults`, so you can put it back or build on it.
 
 ```lua
 local defaults = heffatron.ui.defaults
@@ -171,6 +200,29 @@ heffatron.statusbar.right = {                           -- the first is right-mo
 }
 ```
 
+The title band, shown on macOS when `heffatron.titlebar.layout = "band"`, takes the same segments in `heffatron.titlebar.left` (after the window buttons), `.center` (centred in the window) and `.right` (the first is right-most). By default only `center = { defaults.title }`, the workspace's name, is set. Setting `heffatron.titlebar = { … }` whole resets the sides and `layout` it leaves out; empty space in the band drags the window.
+
+```lua
+heffatron.titlebar = {
+  layout = "band",
+  left = { heffatron.ui.defaults.mode },
+  center = { heffatron.ui.defaults.location },
+  right = { heffatron.ui.defaults.chord },
+}
+```
+
+The bar above the sidebar's workspaces is `heffatron.sidebar_header.left` and `.right`, also lists of segments. By default it is `right = { defaults.hide_sidebar, defaults.new_workspace }`: buttons drawn with `style = "button"` that run the palette commands `view.hide-sidebar` and `workspace.new-home`.
+
+```lua
+local ui = heffatron.ui
+heffatron.sidebar_header.right = {
+  heffatron.ui.defaults.hide_sidebar,
+  heffatron.ui.defaults.new_workspace,
+  ui.part():icon("terminal"):style("button"):tooltip("Terminal in a new pane")
+    :on_click(function() heffatron.app.split({ edge = "right", open = { terminal = { cwd = "~" } } }) end),
+}
+```
+
 Each side is a list of segments, or functions that take the window's state and return one (nil shows nothing). Functions run again whenever anything in the state changes, so keep them quick; `heffatron.git` is refused while drawing. The defaults are `left = { defaults.mode, defaults.location }` and `right = { defaults.chord }`.
 
 A segment is a string, a part, or a list of parts. A part is a table of:
@@ -178,13 +230,13 @@ A segment is a string, a part, or a list of parts. A part is a table of:
 | | |
 |---|---|
 | `text` | Its text. |
-| `icon` | A Nerd Font glyph (`"\u{e0a0}"`; the symbols are bundled), or one of `chevron-right folder git-branch git-commit git-pull-request spinner question shield-alert circle-alert info terminal message globe bot check x clock dot`. |
+| `icon` | A Nerd Font glyph (`"\u{e0a0}"`; the symbols are bundled), or one of `chevron-right folder folder-plus plus minus panel-left git-branch git-commit git-pull-request spinner question shield-alert circle-alert info terminal message globe bot check x clock dot`. |
 | `fg`, `bg` | A theme colour name from `heffatron.colors`, such as `"accent"` or `"green"`, or `"#rrggbb"`. |
-| `style` | `"pill"`, `"badge"` (an outlined pill), `"mode"` (like the mode), `"keys"` (like a chord) or `"code"` (monospace). |
+| `style` | `"pill"`, `"badge"` (an outlined pill), `"mode"` (like the mode), `"keys"` (like a chord), `"code"` (monospace) or `"button"` (a square button for an icon, as in the sidebar's header). |
 | `bold`, `small`, `grow` | `grow` takes the free width, as a sub-thread's title does. |
 | `tooltip` | What shows while the pointer rests on it: text, a list of rows (as a card's, so they can have icons, colours, pills and tooltips of their own), or a function returning either, run only when the tooltip opens. |
 | `link`, `thread` | A web address, or a thread's chat, it opens when clicked. |
-| `on_click` | A function run when it is clicked, with `{ button, shift, ctrl, alt, meta }` (`button` is `"left"`, `"middle"` or `"right"`; right clicks come here only without a `menu`). |
+| `on_click` | Makes it a button, with the pointing-hand cursor and a hover highlight: a function run when it is clicked, with `{ button, shift, ctrl, alt, meta }` (`button` is `"left"`, `"middle"` or `"right"`; right clicks come here only without a `menu`). |
 | `menu` | A native menu shown on a right click: a list of `{ title, run }` items, `{ title, children }` submenus and `"separator"`, each also taking `enabled = false` and `checked = true`, or a function returning one, run when the menu opens. |
 
 A part can also list parts to run together, such as `{ { text = "+3", fg = "green" }, " ", { text = "−1", fg = "red" } }`. A segment or part that fails shows its error in red in its place.

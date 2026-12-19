@@ -4,6 +4,7 @@ import { AllTasks, OpenSubThread, SelectThread } from "../../lib/allTasks";
 import { openLink } from "../../lib/browser";
 import { interruptible, needsYou, working } from "../../lib/format";
 import { useRendered } from "../../lib/luaUi";
+import { motionMs } from "../../lib/motion";
 import { preference, usePreference } from "../../lib/preferences";
 import { useThreadInfo, type ThreadInfo } from "../../lib/threadInfo";
 import { CardRows } from "../app/Segments";
@@ -146,7 +147,7 @@ export function ThreadInfoPanel({ task }: { task: Task }) {
       setLingering(true);
       return;
     }
-    const timer = window.setTimeout(() => setLingering(false), leaveMs);
+    const timer = window.setTimeout(() => setLingering(false), motionMs(leaveMs));
     return () => window.clearTimeout(timer);
   }, [present]);
   const rendered = present || lingering;

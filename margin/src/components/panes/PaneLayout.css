@@ -1,9 +1,7 @@
 .pane-layout.tabbed-pane-layout {
   /* Each split is an island on the window canvas, as in JetBrains' Islands theme. */
   padding: 0;
-  --pane-gap: 3px;
-  --pane-toolbar-height: 40px;
-  --island-radius: 10px;
+  --pane-toolbar-height: var(--tab-bar-height);
   background: transparent;
 }
 /* A pane is its tab bar, sitting on the window canvas, above an island holding its widgets.
@@ -22,19 +20,18 @@
   position: absolute;
   inset: var(--pane-toolbar-height) 0 0 0;
   box-sizing: border-box;
-  border: 1px solid var(--island-border);
+  border: var(--island-border-width) solid var(--island-border);
   border-radius: var(--island-radius);
   background: var(--bg);
   pointer-events: none;
 }
 .tabbed-pane-layout .pane-toolbar {
   box-sizing: border-box;
-  height: calc(var(--pane-toolbar-height) - 1px);
   min-height: 0;
-  padding: 0 6px;
+  padding: 0 calc(6px * var(--density));
   background: transparent;
   border: none;
-  gap: 2px;
+  gap: calc(2px * var(--density));
   overflow: auto hidden;
   scrollbar-width: thin;
   cursor: grab;
@@ -43,7 +40,7 @@
   display: flex;
   align-items: center;
   align-self: stretch;
-  gap: 4px;
+  gap: calc(4px * var(--density));
   flex: 1;
   min-width: 24px;
   overflow: auto hidden;
@@ -54,10 +51,10 @@
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: calc(6px * var(--density));
   border: 1px solid transparent;
-  border-radius: 6px;
-  padding: 0 10px;
+  border-radius: calc(6px * var(--corner-scale));
+  padding: 0 calc(10px * var(--density));
   min-height: 0;
   height: 28px;
   background: transparent;
@@ -83,19 +80,19 @@
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 4px 0 10px;
+  gap: calc(6px * var(--density));
+  height: min(28px, calc(var(--pane-tray-height) - 6px));
+  padding: 0 calc(4px * var(--density)) 0 calc(10px * var(--density));
   border: 1px solid color-mix(in srgb, var(--accent) 70%, transparent);
-  border-radius: 6px;
+  border-radius: calc(6px * var(--corner-scale));
   background: color-mix(in srgb, var(--accent) 22%, var(--bg));
 }
 .tabbed-pane-layout .pane-tab-rename input {
   height: 20px;
   min-height: 0;
-  padding: 0 4px;
+  padding: 0 calc(4px * var(--density));
   border: none;
-  border-radius: 4px;
+  border-radius: calc(4px * var(--corner-scale));
   background: var(--bg);
   color: var(--fg);
   font: inherit;
@@ -115,7 +112,7 @@
 .tabbed-pane-layout .pane-add:focus-within { outline: 2px solid var(--focus, #8aa8d7); }
 .tabbed-pane-layout .pane-toolbar .pane-close { width: 20px; min-width: 20px; opacity: .65; }
 .tabbed-pane-layout .pane-workspace-empty {
-  padding: 18px;
+  padding: calc(18px * var(--density));
   color: var(--muted);
   font-size: calc(12px * var(--font-scale));
 }
@@ -125,17 +122,17 @@
   box-sizing: border-box;
   width: min(100%, 440px);
   margin: auto;
-  padding: 24px;
+  padding: calc(24px * var(--density));
   color: var(--fg);
 }
 .tabbed-pane-layout .pane-widget-chooser h2 { margin: 0 0 6px; font-size: calc(16px * var(--font-scale)); }
 .tabbed-pane-layout .pane-widget-chooser p { margin: 0 0 20px; font-size: calc(12px * var(--font-scale)); color: var(--muted); }
-.tabbed-pane-layout .pane-widget-options { display: grid; gap: 8px; }
+.tabbed-pane-layout .pane-widget-options { display: grid; gap: calc(8px * var(--density)); }
 .tabbed-pane-layout .pane-widget-options > button {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
+  gap: calc(10px * var(--density));
+  padding: calc(8px * var(--density)) calc(12px * var(--density));
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--panel);
@@ -156,15 +153,15 @@
   container-type: inline-size;
   /* Clips widgets with their own background, such as the terminal, inside the island's
      border and corners; the transparent border lets the island's own border show. */
-  border: 1px solid transparent;
+  border: var(--island-border-width) solid transparent;
   border-radius: var(--island-radius);
   background-clip: padding-box;
   overflow: hidden;
 }
 .tabbed-pane-layout .pane-widget-host[hidden] { display: none !important; }
 .tabbed-pane-layout .pane-widget-host[data-empty-tab] { overflow: auto; }
-.tabbed-pane-layout .pane-divider { z-index: 3; width: calc(2 * var(--pane-gap)); }
-.tabbed-pane-layout .pane-divider.vertical { width: auto; height: calc(2 * var(--pane-gap)); }
+.tabbed-pane-layout .pane-divider { z-index: 3; width: max(7px, calc(2 * var(--pane-gap))); }
+.tabbed-pane-layout .pane-divider.vertical { width: auto; height: max(7px, calc(2 * var(--pane-gap))); }
 .tabbed-pane-layout .pane-drop-preview {
   position: absolute;
   z-index: 5;
@@ -173,17 +170,17 @@
   display: grid;
   place-items: center;
   border: 1px solid var(--focus, #8aa8d7);
-  border-radius: 5px;
+  border-radius: calc(5px * var(--corner-scale));
   background: color-mix(in srgb, var(--focus, #8aa8d7) 16%, transparent);
   color: var(--fg);
   font-size: calc(12px * var(--font-scale));
   font-weight: 500;
-  transition: left 160ms ease, top 160ms ease, width 160ms ease, height 160ms ease;
-  animation: pane-drop-appear 120ms ease-out;
+  transition: left calc(160ms * var(--motion-scale)) ease, top calc(160ms * var(--motion-scale)) ease, width calc(160ms * var(--motion-scale)) ease, height calc(160ms * var(--motion-scale)) ease;
+  animation: pane-drop-appear calc(120ms * var(--motion-scale)) ease-out;
 }
 .pane-layout-animating :is(.pane, .pane-widget-host, .pane-divider) {
   transition-property: left, top, width, height;
-  transition-duration: 260ms;
+  transition-duration: calc(260ms * var(--motion-scale));
   transition-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 @keyframes pane-drop-appear {
@@ -205,7 +202,7 @@
   flex-shrink: 0;
   width: var(--tile-size, 18px);
   height: var(--tile-size, 18px);
-  border-radius: 5px;
+  border-radius: calc(5px * var(--corner-scale));
   color: var(--tile-ink, #fff);
   background: linear-gradient(
     180deg,
@@ -229,7 +226,7 @@
   width: var(--tile-size, 18px);
   height: var(--tile-size, 18px);
 }
-.tab-favicon img { display: block; object-fit: contain; border-radius: 3px; }
+.tab-favicon img { display: block; object-fit: contain; border-radius: calc(3px * var(--corner-scale)); }
 
 /* A tab group lifted by its tab bar floats above the others while it follows the pointer. */
 .tabbed-pane-layout .pane-toolbar { cursor: grab; user-select: none; -webkit-user-select: none; }
@@ -256,11 +253,11 @@
   flex: 0 1 auto;
   align-self: center;
   box-sizing: border-box;
-  height: 34px;
-  padding: 3px;
-  gap: 2px;
+  height: var(--pane-tray-height);
+  padding: calc(3px * var(--density));
+  gap: calc(2px * var(--density));
   border: 1px solid transparent;
-  border-radius: 999px;
+  border-radius: calc(999px * var(--corner-scale));
   scrollbar-width: none;
 }
 .tabbed-pane-layout .pane-tabs::-webkit-scrollbar { display: none; }
@@ -275,11 +272,11 @@
     0 1px 2px rgb(0 0 0 / 0.25);
 }
 .tabbed-pane-layout .pane-tabs > button {
-  height: 26px;
+  height: min(26px, calc(var(--pane-tray-height) - 8px));
   max-width: 260px;
-  padding: 0 12px 0 5px;
-  gap: 8px;
-  border-radius: 999px;
+  padding: 0 calc(12px * var(--density)) 0 calc(5px * var(--density));
+  gap: calc(8px * var(--density));
+  border-radius: calc(999px * var(--corner-scale));
 }
 .tabbed-pane-layout .pane-tab-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tabbed-pane-layout .pane-tabs-tray > button:hover {
@@ -312,13 +309,13 @@
   color: var(--muted);
 }
 .tabbed-pane-layout .pane.pane-focused .pane-tabs:not(.pane-tabs-tray) > button[role="tab"] { color: var(--fg); }
-.tabbed-pane-layout .pane-tabs .program-tile { border-radius: 6px; }
+.tabbed-pane-layout .pane-tabs .program-tile { border-radius: calc(6px * var(--corner-scale)); }
 
 /* ── Tab status ── working dots, then a dot for needs you, failed or finished. */
 .tab-indicator {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: calc(3px * var(--density));
   flex-shrink: 0;
   margin-left: 2px;
 }
@@ -330,11 +327,11 @@
   background: currentColor;
 }
 .tab-working { color: var(--muted); }
-.tab-working i { width: 4px; height: 4px; animation: tab-working 1.2s ease-in-out infinite; }
-.tab-working i:nth-child(2) { animation-delay: 0.15s; }
-.tab-working i:nth-child(3) { animation-delay: 0.3s; }
+.tab-working i { width: 4px; height: 4px; animation: tab-working calc(1.2s * var(--motion-scale)) ease-in-out infinite; }
+.tab-working i:nth-child(2) { animation-delay: calc(0.15s * var(--motion-scale)); }
+.tab-working i:nth-child(3) { animation-delay: calc(0.3s * var(--motion-scale)); }
 .tab-attention { color: var(--warning, #e5a50a); }
-.tab-attention i { box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 25%, transparent); animation: tab-attention 1.6s ease-in-out infinite; }
+.tab-attention i { box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 25%, transparent); animation: tab-attention calc(1.6s * var(--motion-scale)) ease-in-out infinite; }
 .tab-failed { color: var(--red, #e5484d); }
 .tab-done { color: var(--green, #46a758); }
 .tab-failed i, .tab-done i { box-shadow: 0 0 6px color-mix(in srgb, currentColor 60%, transparent); }
@@ -351,29 +348,44 @@
   .tab-working i { opacity: 0.8; }
 }
 
-/* The tray sits at the top of its tab bar, 6px above its island. Panes below another
-   rise 4px (see position.ts), leaving the tray 6px below the island above too. */
-.tabbed-pane-layout { --pane-tray-lift: 4px; }
-.tabbed-pane-layout .pane-toolbar { align-items: flex-start; }
-.tabbed-pane-layout .pane-tabs { align-self: flex-start; }
+/* The tray is as tall as fits up to 34px and sits centred in the strip of canvas above
+   its island: the tab bar (--tab-bar-height) plus the pane gap above it, which is the
+   window's edge for a top pane. Panes below another rise by the pane gap (see position.ts),
+   so their strip is as tall and the tray sits midway between the two islands. A taller
+   tab bar adds the same space above and below the tabs. */
+.tabbed-pane-layout {
+  --pane-tray-height: min(34px, calc(var(--pane-toolbar-height, var(--tab-bar-height)) - 6px));
+  --pane-tray-space: calc((var(--pane-toolbar-height, var(--tab-bar-height)) - var(--pane-tray-height) - var(--pane-gap)) / 2);
+  --pane-tray-lift: var(--pane-gap);
+}
+.tabbed-pane-layout .pane-toolbar {
+  --pane-bar-cut: max(0px, calc(var(--pane-lift, 0px) - 2 * var(--pane-gap)));
+  align-items: flex-start;
+  margin-top: var(--pane-bar-cut);
+  height: calc(var(--pane-toolbar-height) - 1px - var(--pane-bar-cut));
+}
+.tabbed-pane-layout .pane-tabs {
+  align-self: flex-start;
+  margin-top: calc(var(--pane-tray-space) - var(--pane-bar-cut, 0px));
+}
 
 /* A closed tab's handle shrinks and fades where it was while the others slide over. */
 .tabbed-pane-layout .pane-tabs > .pane-tab-leaving {
   display: inline-flex;
   align-items: center;
   flex-shrink: 0;
-  gap: 8px;
+  gap: calc(8px * var(--density));
   box-sizing: border-box;
-  height: 26px;
-  padding: 0 12px 0 5px;
+  height: min(26px, calc(var(--pane-tray-height) - 8px));
+  padding: 0 calc(12px * var(--density)) 0 calc(5px * var(--density));
   border: 1px solid transparent;
-  border-radius: 999px;
+  border-radius: calc(999px * var(--corner-scale));
   overflow: hidden;
   white-space: nowrap;
   color: var(--muted);
   font-size: calc(12.5px * var(--font-scale));
   pointer-events: none;
-  animation: tab-leave 300ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
+  animation: tab-leave calc(300ms * var(--motion-scale)) cubic-bezier(0.4, 0, 0.2, 1) forwards;
 }
 /* It shrinks and fades together, so the tab itself is seen to go as its slot closes. */
 @keyframes tab-leave {
@@ -396,7 +408,7 @@
   flex-shrink: 0;
   overflow: hidden;
   white-space: nowrap;
-  animation: tab-enter 300ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation: tab-enter calc(300ms * var(--motion-scale)) cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 @keyframes tab-enter {
   from { max-width: 0; padding-left: 0; padding-right: 0; margin-left: -2px; opacity: 0; transform: scale(0.8); }
@@ -404,7 +416,7 @@
 }
 /* A new tab's widget, or the one shown when the open tab closes, fades in. */
 .tabbed-pane-layout .pane-widget-host.pane-widget-entering {
-  animation: widget-enter 260ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation: widget-enter calc(260ms * var(--motion-scale)) cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 @keyframes widget-enter {
   from { opacity: 0; }
@@ -415,7 +427,7 @@
   .tabbed-pane-layout .pane-widget-host.pane-widget-entering { animation: none; }
 }
 .tabbed-pane-layout .pane-tabs {
-  transition: background-color 200ms ease, border-color 200ms ease, box-shadow 200ms ease;
+  transition: background-color calc(200ms * var(--motion-scale)) ease, border-color calc(200ms * var(--motion-scale)) ease, box-shadow calc(200ms * var(--motion-scale)) ease;
 }
 
 /* While a tab grows or shrinks, its name keeps its full width and the tab's edge clips it,
@@ -442,6 +454,7 @@
   display: block;
   overflow: visible;
   height: auto;
+  margin: 0;
   padding: 0;
   border: 0;
   background: none;
@@ -455,3 +468,61 @@
 }
 /* The tab being dragged stays faintly in its place until it is dropped. */
 .tabbed-pane-layout .pane-tabs > button.pane-tab-dragging { opacity: 0.35; }
+
+/* ── heffatron.tab_icons = false ── tabs show just their name and status, no icon. */
+:root[data-tab-icons="off"] .tabbed-pane-layout .pane-tabs :is(.program-tile, .tab-favicon) { display: none; }
+:root[data-tab-icons="off"] .tabbed-pane-layout .pane-tabs > :is(button, .pane-tab-leaving) {
+  padding-left: calc(12px * var(--density));
+}
+
+/* ── heffatron.tab_style = "underline" ── tabs lie flat on the tab bar, with no tray, and
+   the open one has a line under its name: the accent in the focused pane, quieter in the
+   others. Hovering a tab only brightens its name. A lone tab is unchanged. */
+:root[data-tab-style="underline"] .tabbed-pane-layout .pane-tabs.pane-tabs-tray {
+  border-color: transparent;
+  background: none;
+  box-shadow: none;
+}
+:root[data-tab-style="underline"] .tabbed-pane-layout .pane-tabs > :is(button, .pane-tab-leaving) {
+  position: relative;
+  padding: 0 calc(8px * var(--density));
+  border-radius: 0;
+}
+:root[data-tab-style="underline"] .tabbed-pane-layout .pane-tabs-tray > button:hover {
+  color: var(--fg);
+  background: transparent;
+}
+:root[data-tab-style="underline"] .tabbed-pane-layout .pane-tabs-tray > button[aria-selected="true"],
+:root[data-tab-style="underline"] .tabbed-pane-layout .pane-tabs-tray > .pane-tab-leaving.pane-tab-leaving-selected {
+  color: var(--fg);
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+:root[data-tab-style="underline"] .tabbed-pane-layout .pane-tabs-tray > :is(button[aria-selected="true"], .pane-tab-leaving-selected)::after {
+  content: "";
+  position: absolute;
+  left: calc(8px * var(--density));
+  right: calc(8px * var(--density));
+  bottom: 0;
+  height: 2px;
+  border-radius: calc(1px * var(--corner-scale));
+  background: color-mix(in srgb, var(--muted) 70%, transparent);
+}
+:root[data-tab-style="underline"] .tabbed-pane-layout .pane.pane-focused .pane-tabs-tray > :is(button[aria-selected="true"], .pane-tab-leaving-selected)::after,
+:root[data-tab-style="underline"] .tabbed-pane-layout.tab-drag-ghost .pane-tabs-tray > button::after {
+  background: var(--accent);
+}
+/* The name being edited is underlined too, in the accent. */
+:root[data-tab-style="underline"] .tabbed-pane-layout .pane-tabs > .pane-tab-rename {
+  border-color: transparent;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+/* A dragged tab still needs something behind it to read against what it passes over. */
+:root[data-tab-style="underline"] .tabbed-pane-layout.tab-drag-ghost .pane-tabs > button[aria-selected="true"] {
+  border-radius: calc(6px * var(--corner-scale));
+  background: var(--bg);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.4), 0 2px 6px rgb(0 0 0 / 0.3);
+}

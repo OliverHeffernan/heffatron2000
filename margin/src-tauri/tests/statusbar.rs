@@ -212,6 +212,116 @@ fn bad_status_bar_settings_are_config_errors() {
 }
 
 #[test]
+fn the_title_band_uses_the_status_bar_api_with_a_centre_and_a_layout() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    // By default the window buttons line up with the islands and the band, when chosen,
+    // shows the focused workspace's name in its middle.
+    let band = session(dir, "");
+    assert_eq!(config::load(dir).unwrap().titlebar, "align");
+    let drawn = render(&band, screen("PANES", &[], Some("w2")), &[], &[]);
+    assert_eq!(shown(&drawn["titlebar"]["center"]), ["docs:muted"]);
+    assert_eq!(shown(&drawn["titlebar"]["left"]), Vec::<String>::new());
+
+    let band = session(
+        dir,
+        r#"
+        heffatron.titlebar.layout = "band"
+        heffatron.titlebar.left = { heffatron.ui.defaults.mode }
+        heffatron.titlebar.right = { "far right", function() error("boom") end }
+        "#,
+    );
+    assert_eq!(config::load(dir).unwrap().titlebar, "band");
+    let drawn = render(&band, screen("CHAT", &[], Some("w1")), &[], &[]);
+    assert_eq!(shown(&drawn["titlebar"]["left"]), ["CHAT.mode"]);
+    assert_eq!(shown(&drawn["titlebar"]["center"]), ["app:muted"]);
+    let right = shown(&drawn["titlebar"]["right"]);
+    assert_eq!(right[0], "far right");
+    assert!(
+        right[1].starts_with("error: titlebar.right:"),
+        "{}",
+        right[1]
+    );
+    // The status bar is drawn as before beside it.
+    assert_eq!(shown(&drawn["statusbar"]["left"])[0], "CHAT.mode");
+
+    // A whole table resets what it leaves out, the layout included.
+    let band = session(dir, "heffatron.titlebar = { right = { \"r\" } }");
+    assert_eq!(config::load(dir).unwrap().titlebar, "align");
+    let drawn = render(&band, screen("PANES", &[], Some("w1")), &[], &[]);
+    assert_eq!(shown(&drawn["titlebar"]["center"]), Vec::<String>::new());
+    assert_eq!(shown(&drawn["titlebar"]["right"]), ["r"]);
+
+    for (init, error) in [
+        (
+            "heffatron.titlebar.layout = \"today\"",
+            "init.lua:1: heffatron.titlebar.layout must be \"align\", \"band\" or \"inside\"",
+        ),
+        (
+            "heffatron.titlebar.middle = {}",
+            "init.lua:1: unknown heffatron.titlebar side \"middle\": use layout, sidebar_button, left, center or right",
+        ),
+        (
+            "heffatron.titlebar = { center = \"x\" }",
+            "init.lua:1: heffatron.titlebar.center must be a list",
+        ),
+        (
+            "heffatron.titlebar.sidebar_button = \"no\"",
+            "init.lua:1: heffatron.titlebar.sidebar_button must be true or false",
+        ),
+        (
+            "heffatron.sidebar_header.center = {}",
+            "init.lua:1: unknown heffatron.sidebar_header side \"center\": use left or right",
+        ),
+        (
+            "heffatron.statusbar.center = {}",
+            "init.lua:1: unknown heffatron.statusbar side \"center\"",
+        ),
+    ] {
+        fs::write(dir.join("init.lua"), init).unwrap();
+        let got = config::load_session(dir).err().expect(init);
+        assert!(got.starts_with(error), "{init}: {got}");
+    }
+}
+
+#[test]
+fn the_sidebar_header_holds_clickable_buttons_drawn_like_status_bar_segments() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    // By default: New workspace, then Hide right-most, as buttons that run palette commands.
+    let header = session(dir, "");
+    assert!(config::load(dir).unwrap().titlebar_sidebar_button);
+    let drawn = render(&header, screen("PANES", &[], Some("w1")), &[], &[]);
+    assert_eq!(
+        shown(&drawn["sidebarHeader"]["right"]),
+        ["[minus].button", "[folder-plus].button"]
+    );
+    for part in drawn["sidebarHeader"]["right"].as_array().unwrap() {
+        let part = &part["parts"][0];
+        assert_eq!(part["style"], "button");
+        assert!(part["click"].is_number(), "{part}");
+        assert!(part["tooltip"].is_object(), "{part}");
+    }
+
+    let header = session(
+        dir,
+        r#"
+        heffatron.titlebar.sidebar_button = false
+        heffatron.sidebar_header = {
+          left = { heffatron.ui.part():icon("plus"):style("button"):on_click(function() end) },
+        }
+        "#,
+    );
+    assert!(!config::load(dir).unwrap().titlebar_sidebar_button);
+    let drawn = render(&header, screen("PANES", &[], Some("w1")), &[], &[]);
+    assert_eq!(shown(&drawn["sidebarHeader"]["left"]), ["[plus].button"]);
+    assert_eq!(
+        shown(&drawn["sidebarHeader"]["right"]),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
 fn the_default_chat_card_and_tooltip_show_git_and_live_sub_threads() {
     let root = tempfile::tempdir().unwrap();
     let session = session(root.path(), "");

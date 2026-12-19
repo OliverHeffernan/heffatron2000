@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { X } from "lucide-react";
+import { motionMs, reducedMotion } from "../../lib/motion";
 import "./PaneModal.css";
 
 interface PaneModalProps {
@@ -17,9 +18,8 @@ interface PaneModalProps {
   children: ReactNode;
 }
 
-/** How long the closing fade lasts; matches PaneModal.css. */
+/** How long the closing fade lasts at motion scale 1; matches PaneModal.css. */
 const closeMs = 140;
-const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 const focusable =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
@@ -50,7 +50,7 @@ export function PaneModal(props: PaneModalProps) {
       return;
     }
     setClosing(true);
-    timer.current = window.setTimeout(() => close.current(), closeMs);
+    timer.current = window.setTimeout(() => close.current(), motionMs(closeMs));
   };
 
   useLayoutEffect(() => {

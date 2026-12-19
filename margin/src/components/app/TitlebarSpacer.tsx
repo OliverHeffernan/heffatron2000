@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { desktop } from "../../lib/api";
+import { useConfig } from "../ConfigProvider";
 
 /** On macOS the window has no title bar: its close, minimise and zoom buttons float over
  *  the top-left corner of the app (see trafficLightPosition in tauri.conf.json). Windows
@@ -15,6 +16,9 @@ const buttonsBottom = 44;
 export function TitlebarSpacer({ vertical = false }: { vertical?: boolean }) {
   const element = useRef<HTMLSpanElement>(null);
   const [size, setSize] = useState(0);
+  const layout = useConfig().config?.titlebar ?? "align";
+  // The title band holds the window buttons, so nothing below it needs room.
+  const right = layout === "band" ? 0 : buttonsRight;
   // Every render: the row may have moved, as when panes swap places.
   useLayoutEffect(() => {
     if (!macTitlebar) return;
@@ -22,8 +26,8 @@ export function TitlebarSpacer({ vertical = false }: { vertical?: boolean }) {
     if (!own) return;
     const measure = () => {
       const rect = own.getBoundingClientRect();
-      const under = rect.left < buttonsRight && rect.top < buttonsBottom;
-      const next = !under ? 0 : vertical ? buttonsBottom - rect.top : buttonsRight - rect.left;
+      const under = rect.left < right && rect.top < buttonsBottom;
+      const next = !under ? 0 : vertical ? buttonsBottom - rect.top : right - rect.left;
       setSize((current) => (Math.abs(current - next) < 1 ? current : Math.max(0, next)));
     };
     measure();

@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-
-const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+import { motionMs, reducedMotion } from "../lib/motion";
 
 /** IDs that have just appeared in `ids`, for an entrance animation. Nothing counts as new
- *  until `ready`, so what is there on load does not animate. Each stays new for `ms`. */
+ *  until `ready`, so what is there on load does not animate. Each stays new for `ms`,
+ *  times the motion scale. */
 export function useEntering(ids: string[], ready = true, ms = 600) {
   const known = useRef<Set<string> | null>(null);
   const [entering, setEntering] = useState<ReadonlySet<string>>(new Set());
@@ -18,7 +18,7 @@ export function useEntering(ids: string[], ready = true, ms = 600) {
   }, [key, ready]);
   useEffect(() => {
     if (!entering.size) return;
-    const timeout = window.setTimeout(() => setEntering(new Set()), ms);
+    const timeout = window.setTimeout(() => setEntering(new Set()), motionMs(ms));
     return () => window.clearTimeout(timeout);
   }, [entering, ms]);
   return entering;

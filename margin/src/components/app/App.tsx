@@ -22,8 +22,9 @@ import {
   selectTab,
 } from "../../lib/layout";
 import { useKeyAction, useKeymap, usePendingChord } from "../../lib/keymap";
-import { renderUi, setUiHost } from "../../lib/luaUi";
+import { renderUi, setUiHost, useRendered } from "../../lib/luaUi";
 import { preference, usePreference } from "../../lib/preferences";
+import { listen } from "@tauri-apps/api/event";
 import { screenState } from "../../lib/screenState";
 import { useTabInfoVersion } from "../../lib/tabInfo";
 import { useThreadInfoVersion } from "../../lib/threadInfo";
@@ -49,7 +50,9 @@ import { CloseConfirm } from "./CloseConfirm";
 import { ConfigError } from "./ConfigError";
 import { ErrorBanner } from "./ErrorBanner";
 import { RemoteBar } from "./RemoteBar";
-import { StatusBar } from "./StatusBar";
+import { SidebarControl } from "./SidebarButton";
+import { BarSegments } from "./Segments";
+import { StatusBar, TitleBand } from "./StatusBar";
 import { macTitlebar, TitlebarSpacer } from "./TitlebarSpacer";
 
 /** The pane holding keyboard focus, if any. */
@@ -75,6 +78,7 @@ const dialogOpen = () => !!document.querySelector('dialog[open], [role="dialog"]
 export function App() {
   const { state, setState, update, loaded: stateLoaded, error, setError, reconnect } = useAppState();
   const { keymap, error: configError, config, dir: configDir } = useConfig();
+  const rendered = useRendered();
   // A reload may change how the status bar and cards are drawn.
   const configVersion = config;
   const spaces = useWorkspaces();
@@ -184,6 +188,12 @@ export function App() {
     setHoverPeek(false);
     setModePeek(false);
     setSidebarOpen((open) => !open);
+  }
+  function hideSidebar() {
+    window.clearTimeout(hideTimer.current);
+    setHoverPeek(false);
+    setModePeek(false);
+    setSidebarOpen(false);
   }
   useEffect(() => () => window.clearTimeout(hideTimer.current), []);
   // Going back into WORKSPACES mode shows the sidebar and focuses the selected workspace.
@@ -389,6 +399,8 @@ export function App() {
       renameWorkspace: spaces.rename,
       closeWorkspace: (id) => void closeWorkspace(id),
       toggleSidebar,
+      hideSidebar,
+      newWorkspace: () => void newWorkspace(),
       selectThread,
       update,
       openLevel: openPaletteAt,
@@ -506,8 +518,12 @@ export function App() {
     if (first) openChat(first.id);
   }
 
+  const titlebar = macTitlebar ? (config?.titlebar ?? "align") : "native";
+  const sidebarControl = { open: sidebarOpen, toggle: toggleSidebar, peek, unpeek };
   return (
+    <SidebarControl.Provider value={sidebarControl}>
     <div className="app-shell">
+      {titlebar === "band" && <TitleBand />}
       <div className={`app-layout${sidebarRight ? " sidebar-right" : ""}`}>
         <nav
           className="tool-stripe"
@@ -536,30 +552,34 @@ export function App() {
         >
           <header className="tool-window-header" data-tauri-drag-region={macTitlebar || undefined}>
             <TitlebarSpacer />
+            {rendered && <BarSegments segments={rendered.sidebarHeader.left} side="left" select={selectThread} />}
             <span className="tool-window-title" data-tauri-drag-region={macTitlebar || undefined} />
-            <button
-              type="button"
-              className="icon"
-              aria-label="New workspace"
-              title="New workspace (Ctrl+N)"
-              disabled={!loaded}
-              onClick={() => void newWorkspace()}
-            >
-              <FolderPlus size={16} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className="icon"
-              aria-label="Hide workspaces"
-              title="Hide workspaces"
-              onClick={() => {
-                setHoverPeek(false);
-                setModePeek(false);
-                setSidebarOpen(false);
-              }}
-            >
-              <Minus size={16} aria-hidden="true" />
-            </button>
+            {/* init.lua's heffatron.sidebar_header draws its buttons; these show until it has. */}
+            {rendered ? (
+              <BarSegments segments={rendered.sidebarHeader.right} side="right" select={selectThread} />
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="icon"
+                  aria-label="New workspace"
+                  title="New workspace (Ctrl+N)"
+                  disabled={!loaded}
+                  onClick={() => void newWorkspace()}
+                >
+                  <FolderPlus size={16} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className="icon"
+                  aria-label="Hide workspaces"
+                  title="Hide workspaces"
+                  onClick={hideSidebar}
+                >
+                  <Minus size={16} aria-hidden="true" />
+                </button>
+              </>
+            )}
           </header>
           {!desktop && <DemoTools load={loadDemo} />}
           <div className="task-list">
@@ -620,5 +640,6 @@ export function App() {
       <CloseConfirm />
       <Notifications corner={config?.notifications ?? "bottom-right"} />
     </div>
+    </SidebarControl.Provider>
   );
 }

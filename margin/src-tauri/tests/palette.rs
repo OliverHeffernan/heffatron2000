@@ -322,7 +322,24 @@ fn switching_theme_and_settings_edits_only_their_lines_in_init_lua() {
     fs::write(dir.join("themes/ocean.lua"), "heffatron.scheme = 'dark'").unwrap();
     fs::write(dir.join("themes/not a theme.txt"), "").unwrap();
     let themes = config::themes(dir);
-    assert_eq!(themes.names, ["dark", "icecold", "light", "ocean"]);
+    assert_eq!(
+        themes.names,
+        [
+            "brutalist",
+            "bubblegum",
+            "compact",
+            "crayon",
+            "dark",
+            "focus",
+            "glass",
+            "hacker",
+            "icecold",
+            "light",
+            "ocean",
+            "paper",
+            "synthwave"
+        ]
+    );
     assert_eq!(themes.active.as_deref(), Some("dark"));
 
     let before = fs::read_to_string(dir.join("init.lua")).unwrap();

@@ -81,6 +81,18 @@ fn file_name(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
 }
 
+/// Colours the stylesheet derives from the others unless a theme sets them.
+pub const OPTIONAL_COLORS: &[&str] = &[
+    "canvas",
+    "selection",
+    "row-hover",
+    "control-border",
+    "island-border",
+    "island-header",
+    "hint",
+    "hint_fg",
+    "hint_border",
+];
 pub const COLORS: &[&str] = &[
     "bg",
     "panel",
@@ -105,6 +117,11 @@ pub const COLORS: &[&str] = &[
     "hint",
     "hint_fg",
     "hint_border",
+    "selection",
+    "row-hover",
+    "control-border",
+    "island-border",
+    "island-header",
 ];
 pub const TERMINAL: &[&str] = &[
     "background",
@@ -314,6 +331,47 @@ pub struct Config {
     pub diff: String,
     /// Let the chat column fill its pane instead of capping it at a readable width.
     pub chat_full_width: bool,
+    /// Multiplies every rounded corner's radius; 0 squares them.
+    pub corner_scale: f64,
+    /// Pixels between islands, and between an island and the window's edge.
+    pub island_gap: f64,
+    /// Islands and raised controls cast shadows.
+    pub shadows: bool,
+    /// The chat column's widest, in pixels; narrower panes shrink it.
+    pub chat_width: f64,
+    /// Line height of chat text, as a multiple of its size.
+    pub chat_line_height: f64,
+    /// Pixels between paragraphs, lists and code blocks in chat.
+    pub chat_paragraph_spacing: f64,
+    /// Height of each pane's tab bar, in pixels.
+    pub tab_bar_height: f64,
+    /// How tabs look: "pill" or "underline".
+    pub tab_style: String,
+    /// Tabs show their program's icon.
+    pub tab_icons: bool,
+    /// Width of each island's border in pixels; 0 hides it.
+    pub island_border: f64,
+    /// The focused island glows in the accent colour.
+    pub focus_glow: bool,
+    /// Multiplies every animation's duration; 0 turns animation off.
+    pub motion_scale: f64,
+    /// Multiplies the padding and spacing inside controls, cards and messages.
+    pub density: f64,
+    /// Show the status bar along the bottom of the window.
+    pub status_bar: bool,
+    /// Show the strip of tool window buttons beside the sidebar.
+    pub tool_stripe: bool,
+    /// macOS: blur the desktop through the window's canvas.
+    pub vibrancy: bool,
+    /// OpenType features for interface text, such as "ss01" or "-calt" to turn one off;
+    /// None uses Inter's when the bundled interface font is in use.
+    pub font_features: Option<Vec<String>>,
+    /// How terminals draw their cursor and text.
+    pub terminal_options: TerminalOptions,
+    /// macOS: where the window buttons sit: "align", "band" or "inside".
+    pub titlebar: String,
+    /// With the "inside" layout, the sidebar button left of the first tab.
+    pub titlebar_sidebar_button: bool,
     /// Tell the system when a chat finishes, fails or needs the user while it is not on screen.
     pub system_notifications: bool,
     /// Jobs from `heffatron.schedule.add`, run when they fall due.
@@ -416,6 +474,23 @@ pub struct HeffConfig {
     pub model: Option<String>,
 }
 
+/// How terminals draw their cursor and text.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalOptions {
+    /// "block", "bar" or "underline".
+    pub cursor: String,
+    pub cursor_blink: bool,
+    /// Row height as a multiple of the font's.
+    pub line_height: f64,
+    /// Pixels between the text and the terminal's edge.
+    pub padding: f64,
+    /// "normal", "bold" or a weight from 100 to 900.
+    pub font_weight: String,
+    /// Pixels; None follows the chat's text size.
+    pub font_size: Option<f64>,
+}
+
 /// A font family name for each role; None uses the bundled fonts alone.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Fonts {
@@ -435,7 +510,7 @@ pub struct Loaded {
     pub error: Option<String>,
 }
 
-const TEMPLATES: [(&str, &str); 5] = [
+const TEMPLATES: [(&str, &str); 14] = [
     ("init.lua", include_str!("../templates/init.lua")),
     ("keymap.lua", KEYMAP),
     (
@@ -450,7 +525,60 @@ const TEMPLATES: [(&str, &str); 5] = [
         "themes/icecold.lua",
         include_str!("../templates/themes/icecold.lua"),
     ),
+    (
+        "themes/paper.lua",
+        include_str!("../templates/themes/paper.lua"),
+    ),
+    (
+        "themes/compact.lua",
+        include_str!("../templates/themes/compact.lua"),
+    ),
+    (
+        "themes/focus.lua",
+        include_str!("../templates/themes/focus.lua"),
+    ),
+    (
+        "themes/glass.lua",
+        include_str!("../templates/themes/glass.lua"),
+    ),
+    (
+        "themes/bubblegum.lua",
+        include_str!("../templates/themes/bubblegum.lua"),
+    ),
+    (
+        "themes/brutalist.lua",
+        include_str!("../templates/themes/brutalist.lua"),
+    ),
+    (
+        "themes/synthwave.lua",
+        include_str!("../templates/themes/synthwave.lua"),
+    ),
+    (
+        "themes/hacker.lua",
+        include_str!("../templates/themes/hacker.lua"),
+    ),
+    (
+        "themes/crayon.lua",
+        include_str!("../templates/themes/crayon.lua"),
+    ),
 ];
+
+/// Example themes from `TEMPLATES` that an existing config also receives, once each:
+/// the first run of a version that ships one writes it unless a file of that name exists.
+pub const EXAMPLES: [&str; 9] = [
+    "themes/paper.lua",
+    "themes/compact.lua",
+    "themes/focus.lua",
+    "themes/glass.lua",
+    "themes/bubblegum.lua",
+    "themes/brutalist.lua",
+    "themes/synthwave.lua",
+    "themes/hacker.lua",
+    "themes/crayon.lua",
+];
+/// Hidden file in the config folder listing, one per line, the examples already offered,
+/// so one the user deleted is not written again.
+pub const OFFERED_EXAMPLES: &str = ".offered-examples";
 
 /// The starter keymap.lua: how to change the bindings, with examples.
 pub const KEYMAP: &str = include_str!("../templates/keymaps/keymap.lua");
@@ -492,10 +620,12 @@ const PREVIOUS_THEMES: [(&str, &str); 6] = [
 
 /// Creates the starter config when there is no init.lua, appending `extra` (such as
 /// settings carried over from an older version) to it. Files the user changed are never
-/// overwritten; unedited built-in themes are updated to their current colours.
+/// overwritten; unedited built-in themes are updated to their current colours, and an
+/// existing config receives example themes it has not been offered yet.
 pub fn ensure(dir: &Path, extra: &str) -> Result<(), String> {
     if dir.join("init.lua").exists() {
         upgrade_themes(dir);
+        offer_examples(dir);
         return Ok(());
     }
     fs::create_dir_all(dir.join("themes")).map_err(|e| e.to_string())?;
@@ -515,7 +645,39 @@ pub fn ensure(dir: &Path, extra: &str) -> Result<(), String> {
     if !ignore.exists() {
         fs::write(ignore, "local.lua\n").map_err(|e| e.to_string())?;
     }
+    // Best effort: without the record, the examples are only offered again while missing.
+    let _ = fs::write(dir.join(OFFERED_EXAMPLES), EXAMPLES.join("\n") + "\n");
     Ok(())
+}
+
+/// Writes each example theme not yet listed in `OFFERED_EXAMPLES`, unless a file of that
+/// name exists, and lists it there so it is never written again.
+fn offer_examples(dir: &Path) {
+    let record = dir.join(OFFERED_EXAMPLES);
+    let offered = fs::read_to_string(&record).unwrap_or_default();
+    let offered: Vec<&str> = offered.lines().map(str::trim).collect();
+    let new: Vec<&str> = EXAMPLES
+        .into_iter()
+        .filter(|name| !offered.contains(name))
+        .collect();
+    if new.is_empty() {
+        return;
+    }
+    let _ = fs::create_dir_all(dir.join("themes"));
+    for name in &new {
+        let path = dir.join(name);
+        let body = TEMPLATES.iter().find(|(file, _)| file == name);
+        if let (false, Some((_, body))) = (path.exists(), body) {
+            // Best effort: an example that cannot be written is simply not there.
+            let _ = fs::write(path, body);
+        }
+    }
+    let all: Vec<&str> = offered
+        .into_iter()
+        .filter(|name| !name.is_empty())
+        .chain(new)
+        .collect();
+    let _ = fs::write(record, all.join("\n") + "\n");
 }
 
 fn upgrade_themes(dir: &Path) {
@@ -544,7 +706,7 @@ pub fn read(dir: &Path, host: &Host) -> Loaded {
 
 const PRELUDE: &str = r##"
 local load_file, colors_keys, terminal_keys, actions, parse_keys, dir, agents, app_call, app_names, modes, git_call, device = ...
-local state = { scheme = "dark", sidebar = "left", font_scale = 1.1, colors = {}, terminal = {}, keymap = {}, keymap_functions = {}, executables = {}, palette = {}, heff = {}, fonts = {}, notifications = "bottom-right", auto_approve = false, diff = "inline", chat_full_width = false, system_notifications = true, schedule = {}, panes_mode = true, statusbar = { left = {}, right = {} }, ui = {}, asks = { next = 0, fns = {} } }
+local state = { scheme = "dark", sidebar = "left", font_scale = 1.1, colors = {}, terminal = {}, keymap = {}, keymap_functions = {}, executables = {}, palette = {}, heff = {}, fonts = {}, notifications = "bottom-right", auto_approve = false, diff = "inline", chat_full_width = false, corner_scale = 1, island_gap = 10, shadows = true, chat_width = 820, chat_line_height = 1.5, chat_paragraph_spacing = 12, tab_bar_height = 40, tab_style = "pill", tab_icons = true, island_border = 1, focus_glow = true, motion_scale = 1, density = 1, status_bar = true, tool_stripe = true, vibrancy = false, terminal_options = {}, system_notifications = true, schedule = {}, panes_mode = true, statusbar = { left = {}, right = {} }, titlebar = { layout = "align", sidebar_button = true, left = {}, center = {}, right = {} }, sidebar_header = { left = {}, right = {} }, ui = {}, asks = { next = 0, fns = {} } }
 -- One font family name per role; the bundled fonts stay behind it as fallbacks.
 local font_fields = { ui = true, mono = true, terminal = true }
 local function set_font(key, value, level)
@@ -558,6 +720,30 @@ local function set_font(key, value, level)
   end
   state.fonts[key] = value
 end
+-- Terminal options start from these defaults on every run.
+local terminal_option_defaults = { cursor = "block", cursor_blink = true, line_height = 1, padding = 8, font_weight = "normal" }
+local terminal_option_fields = {
+  cursor = function(v) return v == "block" or v == "bar" or v == "underline", '"block", "bar" or "underline"' end,
+  cursor_blink = function(v) return type(v) == "boolean", "true or false" end,
+  line_height = function(v) return type(v) == "number" and v >= 1 and v <= 2, "a number from 1 to 2" end,
+  padding = function(v) return type(v) == "number" and v >= 0 and v <= 32, "a number of pixels from 0 to 32" end,
+  font_weight = function(v)
+    return v == "normal" or v == "bold" or (math.type(v) == "integer" and v >= 100 and v <= 900 and v % 100 == 0),
+      '"normal", "bold" or a weight from 100 to 900 in hundreds'
+  end,
+  font_size = function(v) return v == nil or (type(v) == "number" and v >= 6 and v <= 40), "a number of pixels from 6 to 40, or nil to match chat text" end,
+}
+local function set_terminal_option(key, value, level)
+  local check = terminal_option_fields[key]
+  if not check then
+    error(("unknown heffatron.terminal_options field %q: use cursor, cursor_blink, line_height, padding, font_weight or font_size"):format(tostring(key)), level + 1)
+  end
+  local ok, expected = check(value)
+  if not ok then error(("heffatron.terminal_options.%s must be %s"):format(key, expected), level + 1) end
+  if key == "font_weight" then value = tostring(value) end
+  state.terminal_options[key] = value
+end
+for key, value in pairs(terminal_option_defaults) do set_terminal_option(key, value, 1) end
 local heff_fields = {
   agent = function(v) return v == nil or agents[v], "an agent ID or nil" end,
   model = function(v) return v == nil or (type(v) == "string" and v ~= ""), "a model name or nil" end,
@@ -603,6 +789,10 @@ local api = {
   fonts = setmetatable({}, {
     __index = function(_, key) return state.fonts[key] end,
     __newindex = function(_, key, value) set_font(key, value, 2) end,
+  }),
+  terminal_options = setmetatable({}, {
+    __index = function(_, key) return state.terminal_options[key] end,
+    __newindex = function(_, key, value) set_terminal_option(key, value, 2) end,
   }),
 }
 -- Palette commands: { title, description?, run? | children? }, where children is a list
@@ -764,22 +954,41 @@ for _, name in ipairs({ "branches", "worktrees" }) do
   end
 end
 
--- The status bar: lists of segments, or functions of the window's state returning one.
-local function check_bar(key, value, level)
-  if key ~= "left" and key ~= "right" then
-    error(("unknown heffatron.statusbar side %q: use left or right"):format(tostring(key)), level + 1)
+-- The status bar and the title band: lists of segments, or functions of the window's
+-- state returning one, for each side.
+local bar_sides = {
+  statusbar = { names = "left or right", left = true, right = true },
+  titlebar = { names = "layout, sidebar_button, left, center or right", left = true, center = true, right = true },
+  sidebar_header = { names = "left or right", left = true, right = true },
+}
+local titlebar_layouts = { align = true, band = true, inside = true }
+local function check_bar(bar, key, value, level)
+  if bar == "titlebar" and key == "layout" then
+    if not titlebar_layouts[value] then
+      error('heffatron.titlebar.layout must be "align", "band" or "inside"', level + 1)
+    end
+    return
+  end
+  if bar == "titlebar" and key == "sidebar_button" then
+    if type(value) ~= "boolean" then error("heffatron.titlebar.sidebar_button must be true or false", level + 1) end
+    return
+  end
+  if not bar_sides[bar][key] then
+    error(("unknown heffatron.%s side %q: use %s"):format(bar, tostring(key), bar_sides[bar].names), level + 1)
   end
   if type(value) ~= "table" then
-    error(("heffatron.statusbar.%s must be a list of segments or functions, such as { heffatron.ui.defaults.mode }"):format(key), level + 1)
+    error(("heffatron.%s.%s must be a list of segments or functions, such as { heffatron.ui.defaults.mode }"):format(bar, key), level + 1)
   end
 end
-api.statusbar = setmetatable({}, {
-  __index = function(_, key) return state.statusbar[key] end,
-  __newindex = function(_, key, value)
-    check_bar(key, value, 2)
-    state.statusbar[key] = value
-  end,
-})
+for bar in pairs(bar_sides) do
+  api[bar] = setmetatable({}, {
+    __index = function(_, key) return state[bar][key] end,
+    __newindex = function(_, key, value)
+      check_bar(bar, key, value, 2)
+      state[bar][key] = value
+    end,
+  })
+end
 
 -- heffatron.ui: the workspace tooltip and chat card, and palette steps that ask for
 -- something and call a function with the answer.
@@ -959,6 +1168,33 @@ local scalars = {
   auto_approve = function(v) return type(v) == "boolean", "true or false" end,
   diff = function(v) return v == "inline" or v == "side-by-side", '"inline" or "side-by-side"' end,
   chat_full_width = function(v) return type(v) == "boolean", "true or false" end,
+  corner_scale = function(v) return type(v) == "number" and v >= 0 and v <= 3, "a number from 0 (square) to 3" end,
+  island_gap = function(v) return type(v) == "number" and v >= 0 and v <= 40, "a number of pixels from 0 to 40" end,
+  shadows = function(v) return type(v) == "boolean", "true or false" end,
+  chat_width = function(v) return type(v) == "number" and v >= 320 and v <= 4000, "a number of pixels from 320 to 4000" end,
+  chat_line_height = function(v) return type(v) == "number" and v >= 1 and v <= 2.5, "a number from 1 to 2.5" end,
+  chat_paragraph_spacing = function(v) return type(v) == "number" and v >= 0 and v <= 48, "a number of pixels from 0 to 48" end,
+  tab_bar_height = function(v) return type(v) == "number" and v >= 32 and v <= 64, "a number of pixels from 32 to 64" end,
+  tab_style = function(v) return v == "pill" or v == "underline", '"pill" or "underline"' end,
+  tab_icons = function(v) return type(v) == "boolean", "true or false" end,
+  island_border = function(v) return type(v) == "number" and v >= 0 and v <= 4, "a number of pixels from 0 to 4" end,
+  focus_glow = function(v) return type(v) == "boolean", "true or false" end,
+  motion_scale = function(v) return type(v) == "number" and v >= 0 and v <= 3, "a number from 0 (no animation) to 3" end,
+  density = function(v) return type(v) == "number" and v >= 0.5 and v <= 2, "a number from 0.5 to 2" end,
+  status_bar = function(v) return type(v) == "boolean", "true or false" end,
+  tool_stripe = function(v) return type(v) == "boolean", "true or false" end,
+  vibrancy = function(v) return type(v) == "boolean", "true or false" end,
+  font_features = function(v)
+    local expected = 'a list of OpenType feature tags such as { "ss01", "zero", "-calt" }, or nil'
+    if v == nil then return true end
+    if type(v) ~= "table" then return false, expected end
+    local count = 0
+    for _ in pairs(v) do count = count + 1 end
+    for i = 1, count do
+      if type(v[i]) ~= "string" or not v[i]:match("^%-?%w%w%w%w$") then return false, expected end
+    end
+    return true
+  end,
   system_notifications = function(v) return type(v) == "boolean", "true or false" end,
   panes_mode = function(v) return type(v) == "boolean", "true or false" end,
   chord_timeout = function(v)
@@ -1057,10 +1293,16 @@ heffatron = setmetatable({}, {
     return api[key]
   end,
   __newindex = function(_, key, value)
-    if key == "statusbar" then
-      if type(value) ~= "table" then error("heffatron.statusbar must be a table such as { left = { … }, right = { … } }", 2) end
-      for side in pairs(value) do check_bar(side, value[side], 2) end
-      state.statusbar = { left = value.left or {}, right = value.right or {} }
+    if bar_sides[key] then
+      if type(value) ~= "table" then error(("heffatron.%s must be a table such as { left = { … }, right = { … } }"):format(key), 2) end
+      for side in pairs(value) do check_bar(key, side, value[side], 2) end
+      local fresh = { left = value.left or {}, right = value.right or {} }
+      if key == "titlebar" then
+        fresh.center = value.center or {}
+        fresh.layout = value.layout or "align"
+        fresh.sidebar_button = value.sidebar_button ~= false
+      end
+      state[key] = fresh
       return
     end
     if key == "heff" then
@@ -1070,6 +1312,19 @@ heffatron = setmetatable({}, {
       end
       state.heff = {}
       for field in pairs(heff_fields) do set_heff(field, value[field], 2) end
+      return
+    end
+    if key == "terminal_options" then
+      if type(value) ~= "table" then error('heffatron.terminal_options must be a table such as { cursor = "bar", line_height = 1.2 }', 2) end
+      state.terminal_options = {}
+      for field, default in pairs(terminal_option_defaults) do set_terminal_option(field, default, 2) end
+      for field, field_value in pairs(value) do set_terminal_option(field, field_value, 2) end
+      return
+    end
+    if key == "font_features" and type(value) == "table" then
+      local ok, expected = scalars.font_features(value)
+      if not ok then error(("heffatron.font_features must be %s"):format(expected), 2) end
+      state.font_features = { table.unpack(value) }
       return
     end
     if key == "fonts" then
@@ -1373,10 +1628,42 @@ impl Session {
         let result = self.call(Some(screen.clone()), false, || {
             self.window.lock().unwrap().rendering = true;
             let state = json_to_lua(&self.lua, screen_state(&screen))?;
-            let bar: Table = self.state.get("statusbar")?;
-            for (side, list) in [
-                ("left", &mut rendered.statusbar.left),
-                ("right", &mut rendered.statusbar.right),
+            let statusbar: Table = self.state.get("statusbar")?;
+            let titlebar: Table = self.state.get("titlebar")?;
+            let header: Table = self.state.get("sidebar_header")?;
+            for (bar, name, side, list) in [
+                (
+                    &statusbar,
+                    "statusbar",
+                    "left",
+                    &mut rendered.statusbar.left,
+                ),
+                (
+                    &statusbar,
+                    "statusbar",
+                    "right",
+                    &mut rendered.statusbar.right,
+                ),
+                (&titlebar, "titlebar", "left", &mut rendered.titlebar.left),
+                (
+                    &titlebar,
+                    "titlebar",
+                    "center",
+                    &mut rendered.titlebar.center,
+                ),
+                (&titlebar, "titlebar", "right", &mut rendered.titlebar.right),
+                (
+                    &header,
+                    "sidebar_header",
+                    "left",
+                    &mut rendered.sidebar_header.left,
+                ),
+                (
+                    &header,
+                    "sidebar_header",
+                    "right",
+                    &mut rendered.sidebar_header.right,
+                ),
             ] {
                 let items: Table = bar.get(side)?;
                 for item in items.sequence_values::<LuaValue>() {
@@ -1391,7 +1678,7 @@ impl Session {
                     {
                         Ok(Some(segment)) => list.push(segment),
                         Ok(None) => {}
-                        Err(error) => list.push(failed(&format!("statusbar.{side}: {error}"))),
+                        Err(error) => list.push(failed(&format!("{name}.{side}: {error}"))),
                     }
                 }
             }
@@ -1724,6 +2011,36 @@ fn run(
         auto_approve: state.get("auto_approve")?,
         diff: state.get("diff")?,
         chat_full_width: state.get("chat_full_width")?,
+        corner_scale: state.get("corner_scale")?,
+        island_gap: state.get("island_gap")?,
+        shadows: state.get("shadows")?,
+        chat_width: state.get("chat_width")?,
+        chat_line_height: state.get("chat_line_height")?,
+        chat_paragraph_spacing: state.get("chat_paragraph_spacing")?,
+        tab_bar_height: state.get("tab_bar_height")?,
+        tab_style: state.get("tab_style")?,
+        tab_icons: state.get("tab_icons")?,
+        island_border: state.get("island_border")?,
+        focus_glow: state.get("focus_glow")?,
+        motion_scale: state.get("motion_scale")?,
+        density: state.get("density")?,
+        status_bar: state.get("status_bar")?,
+        tool_stripe: state.get("tool_stripe")?,
+        vibrancy: state.get("vibrancy")?,
+        font_features: state.get("font_features")?,
+        titlebar: state.get::<Table>("titlebar")?.get("layout")?,
+        titlebar_sidebar_button: state.get::<Table>("titlebar")?.get("sidebar_button")?,
+        terminal_options: {
+            let options: Table = state.get("terminal_options")?;
+            TerminalOptions {
+                cursor: options.get("cursor")?,
+                cursor_blink: options.get("cursor_blink")?,
+                line_height: options.get("line_height")?,
+                padding: options.get("padding")?,
+                font_weight: options.get("font_weight")?,
+                font_size: options.get("font_size")?,
+            }
+        },
         system_notifications: state.get("system_notifications")?,
         jobs: state
             .get::<Table>("schedule")?
@@ -2025,12 +2342,26 @@ fn device_table(lua: &Lua, device: &DeviceInfo) -> mlua::Result<Table> {
 #[serde(rename_all = "camelCase")]
 pub struct Rendered {
     pub statusbar: Statusbar,
+    /// The title band along the top of the window on macOS, when its layout is "band".
+    pub titlebar: Titlebar,
+    /// The bar above the sidebar's list of workspaces.
+    pub sidebar_header: Statusbar,
     /// Rows by thread ID; none hides the card.
     pub chat_cards: BTreeMap<String, Vec<Segment>>,
     /// Rows by workspace ID.
     pub workspace_tooltips: BTreeMap<String, Vec<Segment>>,
     /// Each workspace's entry in the sidebar, by workspace ID.
     pub workspace_rows: BTreeMap<String, Vec<Segment>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Titlebar {
+    /// After the window buttons.
+    pub left: Vec<Segment>,
+    /// Centred in the window.
+    pub center: Vec<Segment>,
+    /// From the right edge: the first is right-most.
+    pub right: Vec<Segment>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -2114,6 +2445,10 @@ pub struct Part {
 pub const ICONS: &[&str] = &[
     "chevron-right",
     "folder",
+    "folder-plus",
+    "plus",
+    "minus",
+    "panel-left",
     "git-branch",
     "git-commit",
     "git-pull-request",
@@ -2131,7 +2466,7 @@ pub const ICONS: &[&str] = &[
     "clock",
     "dot",
 ];
-const PART_STYLES: &[&str] = &["pill", "badge", "mode", "keys", "code"];
+const PART_STYLES: &[&str] = &["pill", "badge", "mode", "keys", "code", "button"];
 const ROW_STYLES: &[&str] = &["heading", "code"];
 /// At most this many parts in a segment, and rows in a card.
 const MAX_PARTS: usize = 64;

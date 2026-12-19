@@ -12,6 +12,7 @@ import {
 import { dismiss, notify } from "../../lib/notifications";
 import { watchThread } from "../../lib/systemNotifications";
 import { useKeyAction } from "../../lib/keymap";
+import { motionMs, reducedMotion } from "../../lib/motion";
 import type { Approval, Message, Task } from "../../lib/types";
 import { RichText } from "../markdown/RichText";
 import { HeffClearConfirm } from "./HeffClearConfirm";
@@ -22,7 +23,6 @@ import "./Heff.css";
  *  particle exit. */
 type Phase = "closed" | "open" | "closing" | "exiting";
 
-const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 /** System notes worth showing in Heff's window: what went wrong, not what went right. */
 const worthShowing = (text: string) =>
   /not (applied|delivered|started|sent|made)|^No |Unsupported|refused/.test(text);
@@ -92,7 +92,7 @@ export function Heff() {
   function close() {
     if (phaseRef.current !== "open") return;
     setPhase("closing");
-    window.setTimeout(() => finish(), reducedMotion() ? 120 : 170);
+    window.setTimeout(() => finish(), motionMs(reducedMotion() ? 120 : 170));
   }
   function finish() {
     setPhase("closed");
@@ -107,7 +107,7 @@ export function Heff() {
     if (!rect || reducedMotion()) return close();
     setPhase("exiting");
     // The window dissolves while the particles take over from it.
-    window.setTimeout(() => finish(), 220);
+    window.setTimeout(() => finish(), motionMs(220));
     void playHeffExit(rect, [...turn.current.panes], nextPhrase());
   }
 

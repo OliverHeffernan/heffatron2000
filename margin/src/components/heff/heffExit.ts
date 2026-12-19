@@ -5,6 +5,7 @@
  *
  *  Everything is drawn on one canvas over the app, with transforms and opacity only: no
  *  DOM is measured once it starts, so it holds 60 fps beside the app's own rendering. */
+import { motionScale, reducedMotion } from "../../lib/motion";
 
 interface Particle {
   /** Where the burst threw it, and its velocity there. */
@@ -109,6 +110,9 @@ let running: { stop: () => void } | null = null;
  *  resolves once it has finished. A new exit cuts short one still playing. */
 export function playHeffExit(from: DOMRect, paneIds: string[], phrase: string): Promise<void> {
   running?.stop();
+  if (reducedMotion()) return Promise.resolve();
+  // Read as it starts, since the config reloads live: at 2 the exit plays at half speed.
+  const pace = motionScale();
   return new Promise((resolve) => {
     const root = getComputedStyle(document.documentElement);
     const accent = root.getPropertyValue("--accent").trim() || "#3574f0";
@@ -211,7 +215,7 @@ export function playHeffExit(from: DOMRect, paneIds: string[], phrase: string): 
     running = { stop };
 
     const tick = (now: number) => {
-      const t = now - start;
+      const t = (now - start) / pace;
       if (!aimed && t >= HOLD_END - 120) {
         // Measured once, after the window's actions have been laid out.
         aim();
@@ -268,7 +272,7 @@ export function playHeffExit(from: DOMRect, paneIds: string[], phrase: string): 
           if (k < 1) alive = true;
           else if (p.target >= 0 && !landed.has(p.target)) {
             landed.add(p.target);
-            pulses.push({ rect: targets[p.target], start: now });
+            pulses.push({ rect: targets[p.target], start: t });
           }
         }
         if (alpha <= 0) continue;
@@ -279,7 +283,7 @@ export function playHeffExit(from: DOMRect, paneIds: string[], phrase: string): 
 
       // Each target pane lights up faintly where the stream arrives, then fades.
       for (const pulse of pulses) {
-        const k = (now - pulse.start) / PULSE;
+        const k = (t - pulse.start) / PULSE;
         if (k >= 1) continue;
         alive = true;
         const { left, top, width: w, height: h } = pulse.rect;
@@ -300,7 +304,7 @@ export function playHeffExit(from: DOMRect, paneIds: string[], phrase: string): 
     };
     frame = requestAnimationFrame(tick);
     // Never left on screen, whatever happens to the frames.
-    window.setTimeout(stop, 3000);
+    window.setTimeout(stop, 3000 * pace);
   });
 }
 
