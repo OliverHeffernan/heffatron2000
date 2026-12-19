@@ -821,14 +821,10 @@ impl Daemon {
         };
         // Subscribe before welcoming, so no event after the welcome is missed.
         let mut events = self.events.subscribe();
-        let welcome = self.welcome().await;
-        if write_line(&mut write, &welcome).await.is_err() {
-            return;
-        }
-
         let (replies, mut outgoing) = mpsc::unbounded_channel::<DaemonFrame>();
         let connection = self.next_id.fetch_add(1, Ordering::Relaxed);
-        // Only a window on this computer can load this computer's pages.
+        // Only a window on this computer can load this computer's pages. Registered before
+        // the welcome, so a request the client makes once welcomed finds it.
         if peer == Peer::Local && hello.capabilities.contains(&Capability::Browser) {
             let mut browsers = self.browsers.lock().unwrap();
             browsers.push((connection, replies.clone()));
@@ -837,6 +833,14 @@ impl Daemon {
                     event: Event::Window(request),
                 });
             }
+        }
+        let welcome = self.welcome().await;
+        if write_line(&mut write, &welcome).await.is_err() {
+            self.browsers
+                .lock()
+                .unwrap()
+                .retain(|(id, _)| *id != connection);
+            return;
         }
         let (daemon, device, watcher) = (self.clone(), hello.device.id.clone(), peer.clone());
         tokio::spawn(async move {
