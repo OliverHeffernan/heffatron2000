@@ -2483,6 +2483,7 @@ dependencies = [
  "block2",
  "chrono",
  "gdk",
+ "gtk",
  "ht2-client",
  "ht2-config",
  "libc",

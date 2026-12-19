@@ -134,6 +134,22 @@ impl Link {
         Ok(url)
     }
 
+    /// The address `url`, loaded through a portal, has on the shown computer: its own
+    /// port where the portal listens on another one here.
+    pub fn remote_address(&self, mut url: Url) -> Url {
+        if !matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")) {
+            return url;
+        }
+        let Some(local) = url.port_or_known_default() else {
+            return url;
+        };
+        let portals = self.portals.lock().unwrap();
+        if let Some((port, _)) = portals.iter().find(|(_, (at, _))| *at == local) {
+            let _ = url.set_port(Some(*port));
+        }
+        url
+    }
+
     /// The open connection, connecting first, and starting the daemon, when there is none.
     pub async fn client(self: &Arc<Self>) -> Result<Arc<Client>, String> {
         let mut current = self.client.lock().await;

@@ -456,7 +456,11 @@ fn shown_device(link: State<'_, Arc<Link>>) -> Option<link::Remote> {
 /// Shows the daemon with `key`, on another computer in the group, or with null this
 /// computer's. Keeps showing the current one when the other does not answer.
 #[tauri::command]
-async fn show_device(link: State<'_, Arc<Link>>, key: Option<String>) -> Result<(), String> {
+async fn show_device(
+    app: AppHandle,
+    link: State<'_, Arc<Link>>,
+    key: Option<String>,
+) -> Result<(), String> {
     use ht2_client::protocol::Group;
     let link = link.inner().clone();
     let target = match key {
@@ -487,6 +491,8 @@ async fn show_device(link: State<'_, Arc<Link>>, key: Option<String>) -> Result<
         link.show(previous).await;
         return Err(error);
     }
+    // The window reloads with the other computer's tabs; the pages of these would stay.
+    browser::close_all(&app);
     Ok(())
 }
 #[tauri::command]

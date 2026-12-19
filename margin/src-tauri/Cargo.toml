@@ -18,7 +18,7 @@ members = ["client", "config", "ht2"]
 
 [features]
 default = ["desktop"]
-desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-single-instance", "dep:tauri-plugin-updater", "dep:tauri-plugin-clipboard-manager", "dep:tauri-plugin-notification", "dep:rfd", "dep:objc2-web-kit", "dep:block2", "dep:webview2-com", "dep:windows", "dep:webkit2gtk", "dep:gdk"]
+desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-single-instance", "dep:tauri-plugin-updater", "dep:tauri-plugin-clipboard-manager", "dep:tauri-plugin-notification", "dep:rfd", "dep:objc2-web-kit", "dep:block2", "dep:webview2-com", "dep:windows", "dep:webkit2gtk", "dep:gdk", "dep:gtk"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [], optional = true }
@@ -74,3 +74,4 @@ windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell", 
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = { version = "2.0", features = ["v2_40"], optional = true }
 gdk = { version = "0.18", optional = true }
+gtk = { version = "0.18", optional = true }

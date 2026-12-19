@@ -13,7 +13,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 use tauri::Rect;
 use tauri::{
     webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder},
@@ -462,6 +462,66 @@ fn shown_page(app: &AppHandle, url: &str) -> Result<Url, String> {
     app.state::<Arc<Link>>().through_portal(page(url)?)
 }
 
+/// On Linux, Tauri packs each page into the window's vertical box below the app's own
+/// webview, where it cannot be placed: pages showed under the app instead of in their
+/// panes. So the app's webview goes into an overlay whose top layer is a fixed layout,
+/// and each page moves into that layer, where it is placed like on other systems.
+#[cfg(target_os = "linux")]
+mod layer {
+    use gtk::prelude::*;
+
+    /// Moves `page` from the window's box into the layer above the app, making the
+    /// layer the first time.
+    pub fn contain(page: gtk::Widget) {
+        let Some(vbox) = page.parent().and_then(|p| p.downcast::<gtk::Box>().ok()) else {
+            return;
+        };
+        let fixed = match vbox
+            .children()
+            .into_iter()
+            .find_map(|child| child.downcast::<gtk::Overlay>().ok())
+        {
+            Some(overlay) => fixed_of(&overlay),
+            None => {
+                let overlay = gtk::Overlay::new();
+                for app in vbox.children() {
+                    if app != page {
+                        vbox.remove(&app);
+                        overlay.add(&app);
+                    }
+                }
+                let fixed = gtk::Fixed::new();
+                overlay.add_overlay(&fixed);
+                // Clicks outside a page reach the app below.
+                overlay.set_overlay_pass_through(&fixed, true);
+                vbox.pack_start(&overlay, true, true, 0);
+                overlay.show_all();
+                Some(fixed)
+            }
+        };
+        if let Some(fixed) = fixed {
+            vbox.remove(&page);
+            fixed.put(&page, 0, 0);
+            page.show();
+        }
+    }
+
+    fn fixed_of(overlay: &gtk::Overlay) -> Option<gtk::Fixed> {
+        overlay
+            .children()
+            .into_iter()
+            .find_map(|child| child.downcast::<gtk::Fixed>().ok())
+    }
+
+    /// Places `page` in its layer, in the window's logical pixels.
+    pub fn place(page: gtk::Widget, x: f64, y: f64, width: f64, height: f64) {
+        if let Some(fixed) = page.parent().and_then(|p| p.downcast::<gtk::Fixed>().ok()) {
+            fixed.move_(&page, x.round() as i32, y.round() as i32);
+            page.set_size_request(width.max(1.0) as i32, height.max(1.0) as i32);
+        }
+    }
+}
+
 /// On macOS each page sits in a container view the size of its pane, and the container is
 /// what moves. WebKit docks a page's Web Inspector inside the page's parent view, so with
 /// the window as the parent, Inspect Element took over the whole window; in a container,
@@ -561,6 +621,13 @@ fn arrange(
         if !visible {
             return view.hide().map_err(|e| e.to_string());
         }
+        #[cfg(target_os = "linux")]
+        view.with_webview(move |platform| {
+            use gtk::prelude::Cast;
+            layer::place(platform.inner().upcast(), x, y, width, height)
+        })
+        .map_err(|e| e.to_string())?;
+        #[cfg(not(target_os = "linux"))]
         view.set_bounds(bounds(x, y, width, height))
             .map_err(|e| e.to_string())?;
         view.show().map_err(|e| e.to_string())
@@ -572,7 +639,7 @@ fn webview(app: &AppHandle, id: &str) -> Result<tauri::Webview, String> {
         .ok_or_else(|| "That browser tab is not open.".to_string())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn bounds(x: f64, y: f64, width: f64, height: f64) -> Rect {
     Rect {
         position: LogicalPosition::new(x, y).into(),
@@ -609,8 +676,13 @@ pub fn browser_open(
     let builder = WebviewBuilder::new(label(&id)?, WebviewUrl::External(shown_page(&app, &url)?))
         .on_page_load(move |_, payload| {
             let started = matches!(payload.event(), PageLoadEvent::Started);
+            // The shown computer's address, which the layout keeps for every device.
+            let address = loads
+                .state::<Arc<Link>>()
+                .remote_address(payload.url().clone())
+                .to_string();
             with_page(&load_id, |page| {
-                page.url = payload.url().to_string();
+                page.url = address.clone();
                 if started {
                     page.started += 1;
                 } else {
@@ -621,7 +693,7 @@ pub fn browser_open(
                 "margin://browser",
                 BrowserEvent {
                     id: load_id.clone(),
-                    url: Some(payload.url().to_string()),
+                    url: Some(address),
                     title: None,
                     loading: Some(matches!(payload.event(), PageLoadEvent::Started)),
                     opened: None,
@@ -692,6 +764,12 @@ pub fn browser_open(
         })
         .map_err(|e| e.to_string())?;
     }
+    #[cfg(target_os = "linux")]
+    view.with_webview(|platform| {
+        use gtk::prelude::Cast;
+        layer::contain(platform.inner().upcast())
+    })
+    .map_err(|e| e.to_string())?;
     #[cfg(target_os = "windows")]
     watch_page_keys(&view, app.clone(), id.clone())?;
     arrange(&view, x, y, width, height, visible)?;
@@ -768,6 +846,21 @@ pub fn browser_close(app: AppHandle, id: String) -> Result<(), String> {
             view.close().map_err(|e| e.to_string())
         }
         Err(_) => Ok(()),
+    }
+}
+
+/// Closes every tab's page, such as when the window switches to another computer, whose
+/// tabs it then opens anew.
+pub fn close_all(app: &AppHandle) {
+    let ids: Vec<String> = PAGES
+        .lock()
+        .unwrap()
+        .open
+        .iter()
+        .map(|page| page.id.clone())
+        .collect();
+    for id in ids {
+        let _ = browser_close(app.clone(), id);
     }
 }
 
