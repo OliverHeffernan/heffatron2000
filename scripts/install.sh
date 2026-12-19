@@ -94,6 +94,8 @@ install_linux() {
 	cp "$tmp/x/ht2" "$bin/.ht2.new.$$"
 	chmod 755 "$bin/.ht2.new.$$"
 	mv "$bin/.ht2.new.$$" "$bin/ht2" || die "Could not install ht2 in $bin."
+	# Git runs git-remote-ht2 for ht2:// remotes, such as the config's origin.
+	ln -sf ht2 "$bin/git-remote-ht2"
 	say "Installed ht2 $version in $bin."
 	add_to_path
 

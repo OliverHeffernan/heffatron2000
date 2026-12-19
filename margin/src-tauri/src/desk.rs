@@ -696,6 +696,10 @@ impl Daemon {
     /// its settings and scheduled jobs, and runs the jobs as they fall due.
     pub fn follow_config(self: &Arc<Self>, dir: PathBuf) {
         *self.config_dir.lock().unwrap() = Some(dir.clone());
+        // Without Git the config still works; it only cannot be shared.
+        if let Err(error) = crate::config_repo::prepare(&dir) {
+            eprintln!("ht2 daemon: the config folder is not a Git repository: {error}");
+        }
         let daemon = self.clone();
         std::thread::spawn(move || {
             let mut last = None;

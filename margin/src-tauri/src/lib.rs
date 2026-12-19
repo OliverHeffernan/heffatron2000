@@ -6,6 +6,7 @@ pub mod apply;
 pub mod attachments;
 pub mod cli;
 pub mod config;
+pub mod config_repo;
 pub mod daemon;
 pub mod desk;
 pub mod files;

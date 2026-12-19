@@ -16,6 +16,8 @@ pub fn install(exe: &Path, replace: bool) -> Result<String, String> {
     let dir = bin_dir()?;
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let installed = place(exe, &dir, replace)?;
+    // Git runs git-remote-ht2 for ht2:// remotes, such as the config's origin.
+    helper(exe, &dir)?;
     let on_path = std::env::var_os("PATH")
         .is_some_and(|path| std::env::split_paths(&path).any(|entry| entry == dir));
     Ok(match (installed, on_path) {
@@ -54,6 +56,26 @@ fn place(exe: &Path, dir: &Path, replace: bool) -> Result<Option<PathBuf>, Strin
     }
     std::os::unix::fs::symlink(exe, &link).map_err(|e| e.to_string())?;
     Ok(Some(link))
+}
+
+#[cfg(unix)]
+fn helper(exe: &Path, dir: &Path) -> Result<(), String> {
+    let link = dir.join("git-remote-ht2");
+    if fs::read_link(&link).ok().as_deref() == Some(exe) {
+        return Ok(());
+    }
+    if fs::symlink_metadata(&link).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+        fs::remove_file(&link).map_err(|e| e.to_string())?;
+    }
+    std::os::unix::fs::symlink(exe, &link).map_err(|e| e.to_string())
+}
+
+/// Git for Windows runs an extensionless script with a shebang through its own shell.
+#[cfg(windows)]
+fn helper(exe: &Path, dir: &Path) -> Result<(), String> {
+    let exe = exe.to_string_lossy().replace('\\', "/");
+    let body = format!("#!/bin/sh\nexec \"{exe}\" --cli git-remote-ht2 \"$@\"\n");
+    fs::write(dir.join("git-remote-ht2"), body).map_err(|e| e.to_string())
 }
 
 #[cfg(windows)]

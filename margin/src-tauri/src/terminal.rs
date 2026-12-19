@@ -29,18 +29,18 @@ pub fn app_bin(data_dir: &Path) -> Option<PathBuf> {
         .ok()?;
     let bin = data_dir.join("bin");
     std::fs::create_dir_all(&bin).ok()?;
+    // git-remote-ht2 is ht2 under the name Git runs for ht2:// remotes.
     #[cfg(unix)]
-    {
-        let link = bin.join("ht2");
+    for name in ["ht2", "git-remote-ht2"] {
+        let link = bin.join(name);
         if std::fs::read_link(&link).ok().as_deref() != Some(exe.as_path()) {
             let _ = std::fs::remove_file(&link);
             std::os::unix::fs::symlink(&exe, &link).ok()?;
         }
     }
     #[cfg(windows)]
-    {
-        let copy = bin.join("ht2.exe");
-        std::fs::copy(&exe, &copy).ok()?;
+    for name in ["ht2.exe", "git-remote-ht2.exe"] {
+        std::fs::copy(&exe, bin.join(name)).ok()?;
     }
     Some(bin)
 }

@@ -69,6 +69,8 @@ Usage:
   ht2 devices             The group's devices: which answer, their versions and config commits
   ht2 unpair DEVICE       Remove a device from the group, on every member
   ht2 home DEVICE         Make a device's daemon the group's home
+  ht2 config clone [DEVICE]  Replace this computer's config with a clone of a device's (the
+                          home daemon's by default), which Git then pushes to and pulls from
   ht2 portal DEVICE PORT  Reach a port on a device's localhost, such as its dev server, at the
                           same port here (or another when that one is taken)
 
@@ -511,6 +513,9 @@ pub fn invocation() -> Option<Vec<String>> {
     let program = args.next()?;
     let rest: Vec<String> = args.collect();
     let name = Path::new(&program).file_stem()?.to_string_lossy();
+    if name.eq_ignore_ascii_case("git-remote-ht2") {
+        return Some([vec!["git-remote-ht2".to_string()], rest].concat());
+    }
     if name.eq_ignore_ascii_case("ht2") {
         // Services and the app start the daemon as `--cli daemon`, whichever binary it is.
         Some(match rest.first() {
@@ -650,7 +655,7 @@ fn run(args: Vec<String>) -> Result<i32, String> {
             | "browser" | "cd" | "diff" | "wait" | "archive" | "unarchive" | "config"
             | "doctor" | "install" | "help" | "version" | "workspace" | "workspaces"
             | "tab" | "pane" | "actions" | "layout" | "daemon" | "update" | "pair"
-            | "unpair" | "devices" | "home" | "portal"),
+            | "unpair" | "devices" | "home" | "portal" | "git-remote-ht2"),
         ) => (command, &args[1..]),
         Some("-h" | "--help") => ("help", &args[1..]),
         Some("-V" | "--version") => ("version", &args[1..]),
@@ -785,6 +790,7 @@ fn run(args: Vec<String>) -> Result<i32, String> {
         "workspace" | "workspaces" | "tab" | "pane" | "actions" | "layout" => {
             layout(command, rest, &cwd)
         }
+        "config" if rest.first().is_some_and(|arg| arg == "clone") => config_clone(&rest[1..]),
         "config" => {
             let args = Args::parse(rest, &[("path", None, false)])?;
             let dir = config_dir()?;
@@ -800,6 +806,7 @@ fn run(args: Vec<String>) -> Result<i32, String> {
         "daemon" => daemon(rest),
         "pair" | "unpair" | "devices" | "home" => devices(command, rest),
         "portal" => portal(rest),
+        "git-remote-ht2" => git_remote(rest),
         "update" => {
             let args = Args::parse(rest, &[("check", None, false), ("force", None, false)])?;
             args.single()?;
@@ -971,6 +978,183 @@ fn portal(rest: &[String]) -> Result<i32, String> {
         }
         Ok(0)
     })
+}
+
+/// `git-remote-ht2 REMOTE ht2://DEVICE/config`, which Git runs for `ht2://` remotes:
+/// answers Git's `capabilities` and `connect` commands, then joins Git to `git
+/// upload-pack` or `git receive-pack` on that device's daemon.
+fn git_remote(rest: &[String]) -> Result<i32, String> {
+    use crate::config_repo::{GitOpen, GitRequest, GitService};
+    use ht2_client::{
+        connection::write_line,
+        portal::first_line,
+        protocol::Refusal,
+        tailnet::{Identity, Tailnet},
+        transport::Transport,
+    };
+    use std::io::{BufRead, Write};
+    let url = rest
+        .get(1)
+        .or(rest.first())
+        .ok_or("git-remote-ht2 is run by Git for ht2:// remotes, such as ht2://pi/config.")?;
+    let name = url
+        .strip_prefix("ht2://")
+        .and_then(|rest| rest.strip_suffix("/config").or(Some(rest)))
+        .filter(|name| !name.is_empty() && !name.contains('/'))
+        .ok_or_else(|| format!("{url} is not a device's config; use ht2://DEVICE/config."))?;
+    let device = find_device(name)?;
+    let address = device.address.as_deref().ok_or_else(|| {
+        format!(
+            "{} is a client, not a daemon, so it has no config.",
+            device.name
+        )
+    })?;
+    let address = format!("{}@{address}", device.key);
+
+    // Git's commands, one per line, until it asks to connect.
+    let stdin = std::io::stdin();
+    let mut stdout = std::io::stdout();
+    let service = loop {
+        let mut line = String::new();
+        if stdin
+            .lock()
+            .read_line(&mut line)
+            .map_err(|e| e.to_string())?
+            == 0
+        {
+            return Ok(0);
+        }
+        match line.trim_end() {
+            "capabilities" => {
+                stdout
+                    .write_all(b"connect\n\n")
+                    .and_then(|()| stdout.flush())
+                    .map_err(|e| e.to_string())?;
+            }
+            "" => return Ok(0),
+            command => match command
+                .strip_prefix("connect ")
+                .and_then(GitService::from_git)
+            {
+                Some(service) => break service,
+                None => {
+                    return Err(format!(
+                        "Git asked for {command}, which ht2 does not serve."
+                    ))
+                }
+            },
+        }
+    };
+
+    let identity = Identity::load_or_create(&data_dir()?).map_err(|e| e.to_string())?;
+    let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
+    runtime.block_on(async move {
+        let transport = Tailnet::new(std::sync::Arc::new(identity));
+        let mut stream = transport
+            .connect(&address)
+            .await
+            .map_err(|error| format!("Could not reach {}: {error}", device.name))?;
+        write_line(&mut stream, &GitRequest { git: service }).await?;
+        let line = first_line(&mut stream, 4096)
+            .await
+            .ok_or_else(|| format!("{} closed the connection.", device.name))?;
+        if let Ok(refusal) = serde_json::from_slice::<Refusal>(&line) {
+            return Err(format!("{}: {}", device.name, refusal.refused));
+        }
+        serde_json::from_slice::<GitOpen>(&line).map_err(|_| {
+            format!(
+                "{}'s daemon does not serve its config. Update it.",
+                device.name
+            )
+        })?;
+        // An empty line tells Git the connection is made; from here it speaks its own protocol.
+        stdout
+            .write_all(b"\n")
+            .and_then(|()| stdout.flush())
+            .map_err(|e| e.to_string())?;
+        let (mut read, mut write) = tokio::io::split(stream);
+        tokio::spawn(async move {
+            let _ = tokio::io::copy(&mut tokio::io::stdin(), &mut write).await;
+        });
+        let mut out = tokio::io::stdout();
+        tokio::io::copy(&mut read, &mut out)
+            .await
+            .map_err(|e| e.to_string())?;
+        tokio::io::AsyncWriteExt::flush(&mut out)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(0)
+    })
+}
+
+/// `ht2 config clone [DEVICE]`: replaces this computer's config with a clone of a
+/// device's, the home daemon's by default, whose `origin` it then is. The config it
+/// replaces is kept beside it.
+fn config_clone(rest: &[String]) -> Result<i32, String> {
+    use ht2_client::protocol::{Call, Group};
+    let args = Args::parse(rest, &[])?;
+    let device = match args.single()? {
+        Some(name) => find_device(name)?,
+        None => {
+            let group: Group = daemon_call(Call::Group)?;
+            let home = group.home.ok_or(
+                "The group has no home daemon. Name the device, or set one with ht2 home DEVICE.",
+            )?;
+            find_device(&home)?
+        }
+    };
+    let dir = config_dir()?;
+    if git::text(&dir, &["status", "--porcelain"]).is_ok_and(|changes| !changes.is_empty()) {
+        return Err(format!(
+            "{} has uncommitted changes. Commit or remove them first.",
+            dir.display()
+        ));
+    }
+    // Git finds the helper on PATH: put this ht2, under that name, first.
+    let data = data_dir()?;
+    let bin = crate::terminal::app_bin(&data)
+        .ok_or("Could not link git-remote-ht2 into the data folder.")?;
+    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))
+    .map_err(|e| e.to_string())?;
+    let parent = dir.parent().ok_or("The config folder has no parent.")?;
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let kept = dir.exists().then(|| {
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        parent.join(format!("heffatron2000.before-clone-{stamp}"))
+    });
+    if let Some(kept) = &kept {
+        std::fs::rename(&dir, kept).map_err(|e| e.to_string())?;
+    }
+    // By name, unless another device shares it.
+    let unique = find_device(&device.name).is_ok_and(|named| named.key == device.key);
+    let url = format!(
+        "ht2://{}/config",
+        if unique { &device.name } else { &device.key }
+    );
+    let cloned = git::command(parent)?
+        .env("PATH", &path)
+        .args(["clone", "-q", "--origin", "origin", &url])
+        .arg(&dir)
+        .status()
+        .map_err(|e| format!("Could not run Git: {e}"));
+    if !matches!(cloned, Ok(status) if status.success()) {
+        let _ = std::fs::remove_dir_all(&dir);
+        if let Some(kept) = &kept {
+            let _ = std::fs::rename(kept, &dir);
+        }
+        return Err(format!("Could not clone {url}; the config is unchanged."));
+    }
+    crate::config_repo::prepare(&dir)?;
+    println!(
+        "The config is now a clone of {}'s, with origin {url}.",
+        device.name
+    );
+    if let Some(kept) = kept {
+        println!("The config it replaced is in {}.", kept.display());
+    }
+    Ok(0)
 }
 
 /// `ht2 pair`, `ht2 unpair`, `ht2 devices` and `ht2 home`.

@@ -5,6 +5,7 @@ use crate::{
     app_actions,
     apply::Home,
     attachments,
+    config_repo::{self, GitRequest, GitService},
     desk::{futures_join, Desk, WindowRequest},
     files,
     group::{now_ms, Invitation, Membership},
@@ -491,6 +492,31 @@ impl Daemon {
         }
     }
 
+    /// Serves this computer's config repository to a device: fetching for any member,
+    /// pushing only with full scope.
+    async fn config_git(&self, mut stream: Box<dyn Stream>, peer: Peer, service: GitService) {
+        let scope = self.scope_of(&peer);
+        let refused = match (scope, service) {
+            (None, _) => Some("This device is not in the group. Pair it with ht2 pair first."),
+            (Some(scope), GitService::ReceivePack) if scope != Scope::Full => {
+                Some("Only a device paired with full scope can push to the config.")
+            }
+            _ => None,
+        };
+        let folder = self.config_dir.lock().unwrap().clone();
+        let started = match (refused, folder) {
+            (Some(refused), _) => Err(refused.to_string()),
+            (None, None) => Err("This daemon has no config folder.".to_string()),
+            (None, Some(folder)) => config_repo::start(&folder, service),
+        };
+        match started {
+            Ok(child) => config_repo::pipe(child, service, stream).await,
+            Err(refused) => {
+                let _ = write_line(&mut stream, &Refusal { refused }).await;
+            }
+        }
+    }
+
     async fn client(self: Arc<Self>, mut stream: Box<dyn Stream>, peer: Peer) {
         // Read unbuffered, so the bytes after a portal request stay on the stream.
         let Some(line) = first_line(&mut stream, MAX_FIRST_LINE).await else {
@@ -498,6 +524,9 @@ impl Daemon {
         };
         if let Ok(request) = serde_json::from_slice::<PortalRequest>(&line) {
             return self.portal(stream, peer, request.portal).await;
+        }
+        if let Ok(request) = serde_json::from_slice::<GitRequest>(&line) {
+            return self.config_git(stream, peer, request.git).await;
         }
         let line = String::from_utf8_lossy(&line);
         let (read, mut write) = tokio::io::split(stream);
