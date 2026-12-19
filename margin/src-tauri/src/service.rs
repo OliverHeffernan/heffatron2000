@@ -479,11 +479,29 @@ impl Service {
         })?;
         if let Err(error) = session.steer(&input).await {
             self.update(task_id, |task| task.messages.retain(|m| m.id != id))?;
+            // The agent finished its turn just before the message reached it, and the turn
+            // is wrapping up: the message waits for it and starts the next.
+            if self.turn_ending(task_id, &runtime).await {
+                return Box::pin(self.steer(task_id, text, files)).await;
+            }
             return Err(error);
         }
         // The user is attending to this turn, so messages it sends start a new chain.
         runtime.hops.store(0, Ordering::Relaxed);
         Ok(())
+    }
+    /// Whether `runtime`'s turn ends within a moment: the agent may report its turn done
+    /// slightly before the turn's runtime does.
+    async fn turn_ending(&self, task_id: &str, runtime: &Arc<Runtime>) -> bool {
+        for _ in 0..40 {
+            let current = self.active.lock().unwrap().get(task_id).cloned();
+            let same = current.is_some_and(|current| Arc::ptr_eq(&current, runtime));
+            if !same || runtime.ended.load(Ordering::Relaxed) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        false
     }
     /// Renames a thread. Its branch and worktree keep their names.
     pub fn rename_task(&self, task_id: &str, title: &str) -> Result<Task, String> {
