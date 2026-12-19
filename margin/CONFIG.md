@@ -24,7 +24,7 @@ heffatron.keymap.set("", "<C-s>h", "pane_left")  -- tmux-style chord in every mo
 | `heffatron.keymap.del(mode, keys)` | Removes a binding, the built-in ones included. |
 | `heffatron.chord_timeout = 1000` | Milliseconds to wait for the next key of a chord. Default unset: wait until it comes or Escape. |
 | `heffatron.panes_mode = false` | Removes PANES mode. Default `true`. See [Navigation modes](#navigation-modes). |
-| `heffatron.agent = "codex" \| "claude" \| "amp"` | Default agent for new threads. Unset uses Codex. |
+| `heffatron.agent = "codex" \| "claude" \| "amp" \| "opencode"` | Default agent for new threads. Unset uses Codex. |
 | `heffatron.model = "name"` | Default model for that agent. Unset uses the CLI's own default. |
 | `heffatron.executables.<agent> = "path"` | The CLI to run when it is not on `PATH`. |
 | `heffatron.sidebar = "left" \| "right"` | Sidebar side. |

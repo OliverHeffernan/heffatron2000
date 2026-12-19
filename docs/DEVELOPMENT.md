@@ -7,7 +7,7 @@ How to run heffatron2000 from source, check it, package it and publish releases.
 Requirements:
 
 - Node.js 22+, pnpm 10.12.1, Git, and current stable Rust.
-- An agent CLI: **Codex CLI 0.172 or newer** (older versions are rejected; newer ones are accepted), **Claude Code** or the **Amp CLI**. Sign in through the CLI's own flow, such as `codex login` or `amp login`.
+- An agent CLI: **Codex CLI 0.172 or newer** (older versions are rejected; newer ones are accepted), **Claude Code**, the **Amp CLI** or **opencode**. Sign in through the CLI's own flow, such as `codex login`, `amp login` or `opencode auth login`.
 - Neovim (`nvim`) on PATH to open file references. macOS also checks `/opt/homebrew/bin/nvim` and `/usr/local/bin/nvim`.
 - Windows 10/11: Microsoft C++ Build Tools with "Desktop development with C++", the Windows SDK, and WebView2. Use native Windows Git and agent CLIs, not ones inside WSL.
 - macOS 13+: Xcode Command Line Tools (`xcode-select --install`). The app uses the system WKWebView.

@@ -23,7 +23,7 @@ You still drive it from the keyboard. Vim-style keys scroll and search a chat ju
 
 ### Bring the agent you already use
 
-heffatron2000 drives the CLIs you already have: **Codex** (through `codex app-server`), **Claude Code** and **Amp**, each with your own sign-in. The CLI owns model access, tool execution and its sandbox. heffatron2000 owns workspaces, terminals, threads, worktrees and the interface.
+heffatron2000 drives the CLIs you already have: **Codex** (through `codex app-server`), **Claude Code**, **Amp** and **opencode** (through `opencode acp`), each with your own sign-in. The CLI owns model access, tool execution and its sandbox. heffatron2000 owns workspaces, terminals, threads, worktrees and the interface.
 
 You choose the agent and model for each thread, so one workspace can hold a Codex chat and a Claude chat side by side. A chat can work in its own Git worktree and branch, start sub-threads and message other threads. With `ht2 browser`, agents read and click the same browser tabs you are looking at.
 
@@ -96,7 +96,7 @@ Running the install command again also updates to the latest release. On Linux w
 
 ## Get started
 
-You need an agent CLI: **Codex CLI 0.172 or newer**, **Claude Code** or the **Amp CLI**. Sign in through the CLI's own flow, such as `codex login` or `amp login`; heffatron2000 never copies your agent credentials into its database. File references open in Neovim, so put `nvim` on your PATH (macOS also checks `/opt/homebrew/bin/nvim` and `/usr/local/bin/nvim`).
+You need an agent CLI: **Codex CLI 0.172 or newer**, **Claude Code**, the **Amp CLI** or **opencode**. Sign in through the CLI's own flow, such as `codex login`, `amp login` or `opencode auth login`; heffatron2000 never copies your agent credentials into its database. File references open in Neovim, so put `nvim` on your PATH (macOS also checks `/opt/homebrew/bin/nvim` and `/usr/local/bin/nvim`).
 
 The app opens with a terminal in your home folder.
 
@@ -114,7 +114,7 @@ Then press **Cmd+Shift+P** for the command palette, **Cmd+;** for Heff, and open
 ## Boundaries and data
 
 - **Terminal commands run directly on your machine**, outside any agent's sandbox and approval flow.
-- Codex threads run in Codex's own `workspace-write` sandbox, with network access off by default; anything outside it asks for approval. **Amp runs commands under its own permission rules without asking the app**, outside any sandbox.
+- Codex threads run in Codex's own `workspace-write` sandbox, with network access off by default; anything outside it asks for approval. **Amp runs commands under its own permission rules without asking the app**, outside any sandbox. opencode also follows its own permission rules, outside any sandbox, but the actions those rules ask about come to the app for approval.
 - "Local" means the CLI processes, worktrees and heffatron2000's database live on your machine. **The agent CLI still sends context to its model provider.** heffatron2000 is not an offline model runtime or an independent security sandbox.
 - Thread history and worktrees live in the app's per-user data folder. They include code excerpts, conversations and tool output and are **not encrypted**; treat that folder like your source code.
 

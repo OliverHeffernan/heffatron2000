@@ -13,6 +13,7 @@ use std::{
 pub mod amp;
 pub mod claude;
 pub mod codex;
+pub mod opencode;
 mod process;
 pub use process::executable;
 
@@ -135,8 +136,13 @@ pub trait Session: Send + Sync {
     async fn close(&self);
 }
 
-pub fn all() -> [&'static dyn Harness; 3] {
-    [&codex::Codex, &claude::Claude, &amp::Amp]
+pub fn all() -> [&'static dyn Harness; 4] {
+    [
+        &codex::Codex,
+        &claude::Claude,
+        &amp::Amp,
+        &opencode::Opencode,
+    ]
 }
 
 pub fn get(id: &str) -> Result<&'static dyn Harness, String> {

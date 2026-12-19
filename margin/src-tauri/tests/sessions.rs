@@ -1739,6 +1739,222 @@ async fn amp_steered_messages_finish_in_the_same_run() {
     steer_running_turn("amp", include_str!("fixtures/amp.py")).await;
 }
 
+#[tokio::test]
+async fn opencode_threads_ask_for_commands_show_edits_and_resume_their_session() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let repo = root.join("project");
+    repository(&repo);
+    let peer = root.join("opencode fixture.py");
+    fs::write(&peer, include_str!("fixtures/opencode.py")).unwrap();
+    fs::set_permissions(&peer, fs::Permissions::from_mode(0o755)).unwrap();
+    let service = Service::open(root.join("state"), |_| {}).unwrap();
+    service
+        .save_settings(&Settings {
+            harness: "opencode".into(),
+            executables: [("opencode".to_string(), peer.to_string_lossy().into())].into(),
+            model: None,
+        })
+        .unwrap();
+    let config_dir = root.join("config");
+    service.set_config_dir(config_dir.clone());
+    // Reasoning variants are listed in increasing order, whatever order opencode gives.
+    let models = service.list_models("opencode").await.unwrap();
+    assert_eq!(
+        serde_json::to_value(&models).unwrap(),
+        serde_json::json!([
+            {"id": "opencode/big-pickle", "name": "Big Pickle", "description": "opencode",
+             "isDefault": false, "efforts": [], "defaultEffort": null},
+            {"id": "anthropic/claude-opus-5-5", "name": "Claude Opus 5.5", "description": "anthropic",
+             "isDefault": false, "efforts": ["low", "high", "max"], "defaultEffort": null}
+        ])
+    );
+    let diagnostics = serde_json::to_value(service.diagnostics().await).unwrap();
+    let opencode = diagnostics["harnesses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["id"] == "opencode")
+        .unwrap();
+    assert_eq!(opencode["version"], "1.19.6");
+    assert_eq!(opencode["authenticated"], true);
+    assert_eq!(opencode["accountLabel"], "GitHub Copilot, Anthropic");
+
+    let task = service
+        .create_task(
+            repo.to_str().unwrap(),
+            "Verify policy",
+            Some("anthropic/claude-opus-5-5".into()),
+        )
+        .unwrap();
+    assert_eq!(task.harness, "opencode");
+    service
+        .set_task_effort(&task.id, Some("high".into()))
+        .unwrap();
+    service
+        .start(&task.id, Action::Code("Add the constant".into(), vec![]))
+        .unwrap();
+    let awaiting = wait_for(&service, &task.id, |t| t.status == "needsApproval").await;
+    let approval = &awaiting.approvals[0];
+    assert_eq!(approval.method, "bash");
+    assert!(approval.command.contains("1 check passed"));
+    service
+        .approve(&task.id, &approval.id, "accept")
+        .await
+        .unwrap();
+    let done = wait_for(&service, &task.id, |t| {
+        t.status == "idle" || t.status == "error"
+    })
+    .await;
+    assert_eq!(done.status, "idle", "{:?}", done.error);
+    let assistant: Vec<_> = done
+        .messages
+        .iter()
+        .filter(|m| m.role == "assistant")
+        .map(|m| m.text.as_str())
+        .collect();
+    assert_eq!(
+        assistant,
+        ["Editing the policy.", "Fixture coding complete."]
+    );
+    // Edits arrive as Codex reports them, so the chat renders every agent's edits alike.
+    let changes: Vec<_> = done
+        .messages
+        .iter()
+        .filter(|m| m.role == "tool" && m.text.starts_with("File changes: "))
+        .map(|m| m.text.as_str())
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            r#"File changes: [{"diff":"@@ -1,1 +1,2 @@\n export const retries = 2;\n+export const verified = 5;\n","kind":{"type":"update"},"path":"policy.ts"}]"#,
+            r#"File changes: [{"diff":"one\ntwo\n","kind":{"type":"add"},"path":"notes.md"}]"#,
+        ]
+    );
+    assert!(done
+        .messages
+        .iter()
+        .any(|m| m.role == "tool" && m.text == "read policy.ts"));
+    // Output streamed while the command ran is not repeated.
+    let evidence = &done.evidence[0];
+    assert_eq!(evidence.exit_code, Some(0));
+    assert_eq!(evidence.output, "1 check passed\n");
+    let thread = done.thread_id.clone().unwrap();
+    assert_eq!(thread, "ses_fixture");
+
+    // A second message resumes the same session; a declined command does not run.
+    service
+        .start(&task.id, Action::Code("Again".into(), vec![]))
+        .unwrap();
+    let awaiting = wait_for(&service, &task.id, |t| t.status == "needsApproval").await;
+    service
+        .approve(&task.id, &awaiting.approvals[0].id, "decline")
+        .await
+        .unwrap();
+    let declined = wait_for(&service, &task.id, |t| {
+        t.status == "idle" || t.status == "error"
+    })
+    .await;
+    assert_eq!(declined.status, "idle", "{:?}", declined.error);
+    assert_eq!(
+        declined.messages.last().unwrap().text,
+        "Understood, not running it."
+    );
+    let record = declined.evidence.last().unwrap();
+    assert_eq!(record.exit_code, None);
+    assert!(record.output.contains("rejected"), "{}", record.output);
+
+    // Stopping a turn that waits on an approval answers the approval and cancels the turn.
+    service
+        .start(&task.id, Action::Code("WAIT_FOR_CANCEL".into(), vec![]))
+        .unwrap();
+    wait_for(&service, &task.id, |t| t.status == "needsApproval").await;
+    service.interrupt(&task.id).await.unwrap();
+    let stopped = wait_for(&service, &task.id, |t| {
+        !["running", "needsApproval"].contains(&t.status.as_str())
+    })
+    .await;
+    assert_eq!(stopped.status, "interrupted", "{:?}", stopped.error);
+    assert!(stopped.approvals.is_empty());
+
+    // opencode ends a turn it could not run, such as one the provider refused, as if it
+    // finished; the thread shows it failed instead of finishing silently.
+    service
+        .start(&task.id, Action::Code("SILENT".into(), vec![]))
+        .unwrap();
+    let silent = wait_for(&service, &task.id, |t| {
+        t.status == "idle" || t.status == "error"
+    })
+    .await;
+    assert_eq!(silent.status, "error");
+    assert!(silent
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("opencode run -m anthropic/claude-opus-5-5 hi"));
+    service.shutdown().await;
+
+    let protocol: Vec<serde_json::Value> = fs::read_to_string(root.join("opencode-protocol.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let kinds = |kind: &str| -> Vec<&serde_json::Value> {
+        protocol.iter().filter(|r| r["kind"] == kind).collect()
+    };
+    let sessions: Vec<_> = protocol
+        .iter()
+        .filter(|r| r["kind"] == "session/new" || r["kind"] == "session/resume")
+        .map(|r| r["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        sessions,
+        [
+            "session/new",
+            "session/resume",
+            "session/resume",
+            "session/resume"
+        ]
+    );
+    // Every turn selects the thread's model with its reasoning level as the variant.
+    for model in kinds("model") {
+        assert_eq!(model["model"], "anthropic/claude-opus-5-5/high");
+    }
+    let turns = kinds("turn");
+    for turn in &turns {
+        assert_eq!(turn["session"], thread);
+        assert_eq!(turn["cwd"], task.worktree_path);
+        assert_eq!(turn["args"][2], task.worktree_path);
+        // Tools may use the app's config folder without asking.
+        let config: serde_json::Value =
+            serde_json::from_str(turn["config"].as_str().unwrap()).unwrap();
+        let folder = format!("{}/**", config_dir.display());
+        assert_eq!(config["permission"]["external_directory"][&folder], "allow");
+    }
+    assert!(turns[0]["context"]
+        .as_str()
+        .unwrap()
+        .contains("heffatron2000 context for this turn"));
+    let decisions: Vec<_> = kinds("decision")
+        .iter()
+        .map(|d| d["outcome"].clone())
+        .collect();
+    assert_eq!(
+        decisions,
+        [
+            serde_json::json!({"outcome": "selected", "optionId": "once"}),
+            serde_json::json!({"outcome": "selected", "optionId": "reject"}),
+            serde_json::json!({"outcome": "cancelled"}),
+        ]
+    );
+    assert_eq!(kinds("cancel").len(), 1);
+}
+
+#[tokio::test]
+async fn opencode_steered_messages_finish_in_the_same_turn() {
+    steer_running_turn("opencode", include_str!("fixtures/opencode.py")).await;
+}
+
 #[test]
 fn settings_saved_by_the_single_cli_version_keep_their_codex_path() {
     let legacy: Settings =

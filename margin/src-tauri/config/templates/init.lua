@@ -10,7 +10,7 @@
 --   heffatron.keymap.del(mode, keys)         remove a binding, built-in ones included
 --   heffatron.chord_timeout = 1000           give up on an unfinished chord (default: wait)
 --   heffatron.panes_mode = false             no PANES mode between workspaces and widgets
---   heffatron.agent = "codex" | "claude" | "amp"  default agent for new threads
+--   heffatron.agent = "codex" | "claude" | "amp" | "opencode"  default agent for new threads
 --   heffatron.model = "name"                 default model for that agent
 --   heffatron.executables.<agent> = "path"   CLI executable when not on PATH
 --   heffatron.sidebar = "left" | "right"
