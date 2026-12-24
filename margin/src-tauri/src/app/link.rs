@@ -2,7 +2,7 @@
 //! workspaces: this computer's, which the app starts when none runs, and every other one
 //! in the group (see [`Devices`]). Their events reach the window as the `margin://`
 //! events it always had, each thread and set of workspaces tagged with its device.
-use crate::browser;
+use super::browser;
 use ht2_client::tailnet::{Identity, Tailnet};
 use ht2_client::{
     connection::RequestHandler,
@@ -69,7 +69,7 @@ impl Listener for Window {
             Event::Preference(change) if local => app.emit("margin://preference", change),
             Event::Window(request) => {
                 let raise = request["raise"] == true;
-                crate::to_window(app, request, raise);
+                super::to_window(app, request, raise);
                 Ok(())
             }
             _ => Ok(()),
@@ -84,7 +84,7 @@ impl Listener for Window {
 /// Keeps this computer's browser tabs for `ht2 browser` to list.
 fn keep(app: &AppHandle, state: &ht2_client::layout::Workspaces) {
     let report = margin_core::apply::report(state, None, &[]);
-    *app.state::<crate::LastLayout>().0.lock().unwrap() = Some(report);
+    *app.state::<super::LastLayout>().0.lock().unwrap() = Some(report);
 }
 
 impl Link {

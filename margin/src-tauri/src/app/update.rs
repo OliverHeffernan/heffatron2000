@@ -1,6 +1,6 @@
 //! In-app updates from the latest GitHub release (`plugins.updater` in
 //! tauri.conf.json). Development builds never check.
-use crate::link::Link;
+use super::link::Link;
 use ht2_client::{model::AppState, protocol::Call};
 use serde::Serialize;
 use std::sync::{Arc, Mutex};

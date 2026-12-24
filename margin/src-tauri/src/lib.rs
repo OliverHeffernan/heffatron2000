@@ -1,5 +1,10 @@
 //! The app's protocol types live in `ht2_client`, shared with every client.
 pub use ht2_client::model;
+// The app refers to this library by name, as it did when it was a separate binary.
+extern crate self as margin_core;
+
+#[cfg(feature = "desktop")]
+pub mod app;
 
 pub mod app_actions;
 pub mod apply;

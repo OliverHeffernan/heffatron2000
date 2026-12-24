@@ -4,7 +4,7 @@
 //! Pages are remote origins, so no capability grants them the app's IPC. `ht2 browser`
 //! reads and drives them from here, through scripts whose results come back natively.
 
-use crate::{link::Link, page};
+use super::{link::Link, page};
 use base64::Engine;
 use margin_core::{app_actions::browser_tabs, cli::ipc::BrowserRequest};
 use serde::Serialize;
@@ -1165,7 +1165,7 @@ fn tabs(app: &AppHandle) -> Vec<Tab> {
             loaded: true,
         })
         .collect();
-    let layout = app.state::<crate::LastLayout>().0.lock().unwrap().clone();
+    let layout = app.state::<super::LastLayout>().0.lock().unwrap().clone();
     for found in layout.as_ref().map(browser_tabs).unwrap_or_default() {
         match tabs.iter_mut().find(|tab| tab.id == found.id) {
             Some(tab) => tab.workspace = Some(found.workspace),
@@ -1249,7 +1249,7 @@ async fn opened(id: &str) -> bool {
 /// without switching the window to it.
 async fn page_of(app: &AppHandle, id: &str) -> Result<tauri::Webview, String> {
     if loads(id).is_none() {
-        crate::to_window(
+        super::to_window(
             app,
             serde_json::json!({ "command": "loadBrowser", "tab": id }),
             false,
