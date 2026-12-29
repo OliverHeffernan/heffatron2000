@@ -7,7 +7,7 @@ use ht2_client::tailnet::{Identity, Tailnet};
 use ht2_client::{
     connection::RequestHandler,
     portal,
-    protocol::{Call, Capability, ClientRequest, Device, DeviceKind, Event, Group},
+    protocol::{Call, Capability, ClientRequest, ConfigFiles, Device, DeviceKind, Event, Group},
     transport::Transport,
     Client,
 };
@@ -73,12 +73,18 @@ impl Listener for Window {
                 super::to_window(app, request, raise);
                 Ok(())
             }
+            Event::Config if local => {
+                mirror_config(app);
+                Ok(())
+            }
             _ => Ok(()),
         };
     }
 
     fn devices_changed(&self) {
         let _ = self.app.emit("margin://devices", ());
+        // The primary daemon may have just connected, with a config changed meanwhile.
+        mirror_config(&self.app);
     }
 
     fn group_changed(&self, group: &Group) {
@@ -87,6 +93,27 @@ impl Listener for Window {
             eprintln!("Could not keep the device group: {error}");
         }
     }
+}
+
+/// On a device with no config folder of its own, copies the primary daemon's into the
+/// one the app runs, whose watcher then reruns init.lua.
+pub(super) fn mirror_config(app: &AppHandle) {
+    if !cfg!(mobile) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let (Some(link), Ok(dir)) = (app.try_state::<Arc<Link>>(), super::config_dir(&app)) else {
+            return;
+        };
+        // Fails while no daemon answers; the next connection tries again.
+        let Ok(files) = link.call::<ConfigFiles>(Call::ConfigFiles).await else {
+            return;
+        };
+        if let Err(error) = margin_core::config::mirror(&dir, &files) {
+            eprintln!("Could not copy the config folder: {error}");
+        }
+    });
 }
 
 /// Keeps this computer's browser tabs for `ht2 browser` to list.

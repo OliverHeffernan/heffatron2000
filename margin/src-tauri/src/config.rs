@@ -114,3 +114,41 @@ pub fn computer_name() -> String {
     }
     "this computer".into()
 }
+
+/// Makes `dir` hold exactly `files`, a daemon's config folder, for a device with none of
+/// its own. Writes only the files that changed, so the folder's watcher reruns init.lua
+/// only when something did, and removes the ones the daemon no longer has.
+pub fn mirror(dir: &Path, files: &ht2_client::protocol::ConfigFiles) -> std::io::Result<()> {
+    use std::path::Component;
+    let mut keep = std::collections::HashSet::new();
+    for file in &files.files {
+        let relative = Path::new(&file.path);
+        // The daemon names files inside its folder; anything else stays out of this one.
+        if !relative
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+        {
+            continue;
+        }
+        let path = dir.join(relative);
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(file.text.as_str()) {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&path, &file.text)?;
+        }
+        keep.insert(path);
+    }
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(folder) = pending.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                pending.push(path);
+            } else if !keep.contains(&path) {
+                std::fs::remove_file(&path)?;
+            }
+        }
+    }
+    Ok(())
+}

@@ -666,3 +666,45 @@ fn fonts_are_set_whole_or_one_field_at_a_time_and_bad_names_are_reported() {
         assert!(error.contains(expected), "{lua}: {error}");
     }
 }
+
+#[test]
+fn a_phones_config_folder_mirrors_the_daemons_and_nothing_outside_it() {
+    use ht2_client::protocol::{ConfigFile, ConfigFiles};
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("config");
+    let file = |path: &str, text: &str| ConfigFile {
+        path: path.into(),
+        text: text.into(),
+    };
+    config::mirror(
+        &dir,
+        &ConfigFiles {
+            commit: None,
+            files: vec![
+                file("init.lua", "require(\"themes.mine\")"),
+                file("themes/mine.lua", "heffatron.scheme = \"light\""),
+                file("themes/old.lua", ""),
+            ],
+        },
+    )
+    .unwrap();
+    assert_eq!(config::load(&dir).unwrap().scheme, "light");
+
+    // The daemon dropped a theme and renamed another; a path out of the folder is ignored.
+    config::mirror(
+        &dir,
+        &ConfigFiles {
+            commit: None,
+            files: vec![
+                file("init.lua", "require(\"themes.new\")"),
+                file("themes/new.lua", "heffatron.scheme = \"dark\""),
+                file("../escaped.lua", "x"),
+            ],
+        },
+    )
+    .unwrap();
+    assert!(!dir.join("themes/old.lua").exists());
+    assert!(!dir.join("themes/mine.lua").exists());
+    assert!(!root.path().join("escaped.lua").exists());
+    assert_eq!(config::load(&dir).unwrap().scheme, "dark");
+}

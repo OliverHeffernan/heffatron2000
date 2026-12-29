@@ -60,7 +60,16 @@ fn take_cli_requests(inbox: State<'_, CliInbox>) -> Vec<Value> {
 }
 
 /// `~/.config/heffatron2000` on every platform, so a config can be shared across machines.
+/// A phone or tablet has none of its own: it runs a copy of its primary daemon's, which
+/// [`Link`] keeps in the app's data folder.
 fn config_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    if cfg!(mobile) {
+        return Ok(app
+            .path()
+            .app_data_dir()
+            .map_err(|e| e.to_string())?
+            .join("config"));
+    }
     Ok(app
         .path()
         .home_dir()
@@ -90,14 +99,21 @@ fn reload(app: &AppHandle, dir: &std::path::Path) -> config::Loaded {
 /// This window as init.lua sees it: a client, which asks its daemon about Git, since the
 /// daemon's computer holds the folders.
 fn client_host(app: &AppHandle) -> config::Host {
-    let mut host = config::host_as(
-        config::Role::Client,
+    // A phone has none of a desktop's windows, Finder or folder picker, and is known by
+    // the name it paired as, since iOS calls every device "localhost".
+    let capabilities: &[Capability] = if cfg!(mobile) {
+        &[]
+    } else {
         &[
             Capability::Browser,
             Capability::RevealFiles,
             Capability::SystemPicker,
-        ],
-    );
+        ]
+    };
+    let mut host = config::host_as(config::Role::Client, capabilities);
+    if let Some(name) = paired_name(app) {
+        host.device.name = name;
+    }
     let link = app.state::<Arc<Link>>().inner().clone();
     host.git = Arc::new(move |query| {
         let call = Call::Git {
@@ -567,13 +583,33 @@ fn take_pair_link(link: State<'_, PairLink>) -> Option<String> {
 /// Joins the group with a code from `ht2 pair`, on a device with no daemon of its own,
 /// such as a phone, as `name`.
 #[tauri::command]
-async fn pair_device(link: State<'_, Arc<Link>>, code: String, name: String) -> Result<(), String> {
+async fn pair_device(
+    app: AppHandle,
+    link: State<'_, Arc<Link>>,
+    code: String,
+    name: String,
+) -> Result<(), String> {
     let name = name.trim();
     if name.is_empty() {
         return Err("Give this device a name.".into());
     }
-    link.pair(&code, name).await.map(drop)
+    link.pair(&code, name).await?;
+    if let Ok(dir) = app.path().app_data_dir() {
+        let _ = std::fs::write(dir.join(PAIRED_NAME), name);
+    }
+    Ok(())
 }
+
+/// The file a device with no daemon keeps the name it paired as in.
+const PAIRED_NAME: &str = "paired-name.txt";
+
+/// The name this device paired as, when it has no daemon of its own.
+fn paired_name(app: &AppHandle) -> Option<String> {
+    let dir = app.path().app_data_dir().ok()?;
+    let name = std::fs::read_to_string(dir.join(PAIRED_NAME)).ok()?;
+    Some(name.trim().to_string()).filter(|name| !name.is_empty())
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn create_task(
@@ -1027,6 +1063,8 @@ pub fn run() {
                 eprintln!("{error}");
             }
             app.manage(link);
+            // The first connection may have come before the window could copy the config.
+            link::mirror_config(app.handle());
             app.manage(UserPalette::default());
             if let Ok(dir) = config_dir(app.handle()) {
                 reload(app.handle(), &dir);
