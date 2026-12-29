@@ -75,12 +75,12 @@ pub async fn install_update(app: AppHandle, pending: State<'_, Pending>) -> Resu
     }
     // Stop the daemon first, so the new version starts its own, and because on Windows
     // `install` starts the installer and exits.
-    if let Ok(client) = link.client().await {
-        if client.call(Call::Shutdown).await.is_ok() {
-            client.closed().await;
-        }
-    }
-    if let Err(error) = update.install(bytes) {
+    stop_daemon(&link).await;
+    let installed = update.install(bytes);
+    // This window starts a daemon as soon as it loses its own, which ran the old version
+    // until it was replaced; stopping it again lets the new version start its own.
+    stop_daemon(&link).await;
+    if let Err(error) = installed {
         // The agents are already stopped, so restart the current version cleanly.
         rfd::AsyncMessageDialog::new()
             .set_title("Could not install the update")
@@ -91,4 +91,13 @@ pub async fn install_update(app: AppHandle, pending: State<'_, Pending>) -> Resu
             .await;
     }
     app.restart();
+}
+
+/// Stops this computer's daemon and waits until it has closed.
+async fn stop_daemon(link: &Link) {
+    if let Ok(client) = link.client().await {
+        if client.call(Call::Shutdown).await.is_ok() {
+            client.closed().await;
+        }
+    }
 }

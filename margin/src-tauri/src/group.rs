@@ -300,19 +300,25 @@ impl Membership {
 /// This computer's tailnet IP and MagicDNS name, from the Tailscale it runs; None when
 /// Tailscale is not installed, not running or signed out.
 pub fn tailnet_self() -> Option<(String, Option<String>)> {
+    // A daemon started at login has a bare PATH, without /usr/local/bin or Homebrew's.
     let candidates = [
         "tailscale",
+        "/usr/local/bin/tailscale",
+        "/opt/homebrew/bin/tailscale",
         "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
         r"C:\Program Files\Tailscale\tailscale.exe",
     ];
-    let output = candidates.iter().find_map(|program| {
-        Command::new(program)
+    let status = candidates.iter().find_map(|program| {
+        let output = Command::new(program)
             .args(["status", "--json"])
+            // Run from outside a terminal, the Mac app's binary tries to open the app
+            // instead of answering, and still succeeds.
+            .env("TAILSCALE_BE_CLI", "1")
             .output()
             .ok()
-            .filter(|output| output.status.success())
+            .filter(|output| output.status.success())?;
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).ok()
     })?;
-    let status: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
     if status["BackendState"] != "Running" {
         return None;
     }
