@@ -90,6 +90,11 @@ export const isLocalPage = (url: string) => /^file:\/\/[^?#]*\.x?html?([?#]|$)/i
 
 /** Opens a web link: in a browser tab, or with Cmd (Ctrl elsewhere) held, in the user's
  *  own browser. A local HTML page always opens in a tab. Anything else is ignored. */
+/** Shows `url` in a Safari sheet over the app, on a phone or tablet. `device` is the
+ *  workspace's: its localhost pages load from that computer. */
+export const openInSafari = (url: string, device: string | undefined) =>
+  invoke<void>("open_external", { url, device });
+
 export function openLink(
   url: string,
   event?: { metaKey?: boolean; ctrlKey?: boolean; target?: EventTarget | null },

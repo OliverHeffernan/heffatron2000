@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { ArrowLeft, ArrowRight, LoaderCircle, RotateCw } from "lucide-react";
+import { ArrowLeft, ArrowRight, Compass, LoaderCircle, RotateCw } from "lucide-react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { desktop } from "../../lib/api";
+import { desktop, mobile } from "../../lib/api";
 import { useWorkspaceDevice } from "../../lib/device";
-import { addressOf, browser, inBackground, openLink, type Place } from "../../lib/browser";
+import { addressOf, browser, inBackground, openInSafari, openLink, type Place } from "../../lib/browser";
 import {
   findScript,
   hideHintsScript,
@@ -68,9 +68,61 @@ const SNAPSHOT_WAIT = 150;
 const painted = () =>
   new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())));
 
+/** A browser tab: on a phone or tablet, an address that opens in a Safari sheet, since
+ *  pages cannot sit in a pane there; elsewhere the page itself. */
+export default function BrowserPane(props: BrowserPaneProps) {
+  return mobile ? <SafariPane {...props} /> : <PagePane {...props} />;
+}
+
+/** A browser tab on a phone or tablet: its address, which opens in a Safari sheet over the
+ *  app. A page on the workspace computer's localhost loads through a portal to it. */
+function SafariPane({ url, navigated }: BrowserPaneProps) {
+  const device = useWorkspaceDevice();
+  const [address, setAddress] = useState(url);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => setAddress(url), [url]);
+  function open(event: FormEvent) {
+    event.preventDefault();
+    const next = addressOf(address);
+    setAddress(next);
+    setError(null);
+    if (next !== url) navigated(next);
+    openInSafari(next, device).catch((failure) => setError(String(failure)));
+  }
+  return (
+    <div className="browser-pane">
+      <form className="browser-bar" onSubmit={open}>
+        <input
+          className="browser-address"
+          aria-label="Address"
+          type="url"
+          inputMode="url"
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
+          value={address}
+          onChange={(event) => setAddress(event.target.value)}
+        />
+        <button type="submit" className="safari-open">
+          Open
+        </button>
+      </form>
+      {error && (
+        <div className="banner error" role="alert">
+          {error}
+        </div>
+      )}
+      <div className="safari-pane">
+        <Compass size={28} aria-hidden="true" />
+        <p>Pages open in Safari on this device.</p>
+      </div>
+    </div>
+  );
+}
+
 /** A browser tab: an address bar, and a native web page kept exactly over the space below
  *  it, following every split, move, resize and animation, and hidden whenever this tab is. */
-export default function BrowserPane({ tabId, url, navigated, retitle }: BrowserPaneProps) {
+function PagePane({ tabId, url, navigated, retitle }: BrowserPaneProps) {
   /** Another computer's localhost pages load from there. */
   const device = useWorkspaceDevice();
   const surface = useRef<HTMLDivElement>(null);

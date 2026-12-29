@@ -70,6 +70,13 @@ rfd = { version = "0.17", optional = true }
 [target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
 tauri-plugin-deep-link = { version = "2", optional = true }
 
+# Browser tabs open their pages in a Safari sheet over the app.
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL"] }
+objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "block2", "UIResponder", "UIViewController"] }
+block2 = "0.6"
+
 # Browser tabs place their native pages in container views of their own, and read their
 # pages through each platform's web view: script results and snapshots.
 [target.'cfg(target_os = "macos")'.dependencies]

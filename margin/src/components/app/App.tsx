@@ -8,7 +8,7 @@ import { useWorkspaceNavigation } from "../../hooks/useWorkspaceNavigation";
 import { useWorkspaces } from "../../hooks/useWorkspaces";
 import { AllTasks, SelectThread } from "../../lib/allTasks";
 import { api, desktop, homeFolder, mobile, workspacesApi } from "../../lib/api";
-import { handleLinks, loadInBackground } from "../../lib/browser";
+import { handleLinks, loadInBackground, openInSafari } from "../../lib/browser";
 import { busyReasons, confirmClose } from "../../lib/closeGuard";
 import { HEFF_ID, heffApplied, openHeff, requestHeffClear, toggleHeff } from "../../lib/heff";
 import { resetDemo, type DemoExample } from "../../lib/demo";
@@ -489,6 +489,11 @@ export function App() {
   // Links clicked in chats and terminals open as browser tabs in the workspace on screen.
   const showPage = useRef<(url: string, paneId?: string) => void>(() => {});
   showPage.current = (url, paneId) => {
+    // A phone shows pages in a Safari sheet straight away, not in a tab first.
+    if (mobile) {
+      openInSafari(url, workspace?.device).catch((failure) => toast(errorText(failure), "error"));
+      return;
+    }
     const item = browserTab(url);
     if (!workspace) {
       const added = spaces.create("~");

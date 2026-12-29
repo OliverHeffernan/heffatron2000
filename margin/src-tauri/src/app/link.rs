@@ -234,9 +234,15 @@ impl Link {
     /// pages, such as a dev server there, load through a portal: a port here that reaches
     /// the same port there. The same port when it is free here, else another.
     pub fn through_portal(&self, device: Option<&str>, mut url: Url) -> Result<Url, String> {
-        let Some(key) = device.filter(|_| !self.devices.is_local(device)) else {
+        if self.devices.is_local(device) {
             return Ok(url);
+        }
+        // A device with no daemon of its own reaches the primary computer's pages.
+        let key = match device {
+            Some(key) => key.to_string(),
+            None => self.devices.primary()?,
         };
+        let key = key.as_str();
         let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
         let Some(port) = url.port_or_known_default().filter(|_| loopback) else {
             return Ok(url);
