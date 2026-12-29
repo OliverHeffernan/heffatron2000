@@ -526,3 +526,15 @@
   background: var(--bg);
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.4), 0 2px 6px rgb(0 0 0 / 0.3);
 }
+
+/* A finger needs more room than a pointer and moves the page unless told not to: wider
+   dividers, and tabs and tab bars that hand a downward drag to the app, which tears the
+   tab off into a split, while a sideways swipe still scrolls the tabs. */
+@media (pointer: coarse) {
+  .pane-divider,
+  .tabbed-pane-layout .pane-divider { width: 24px; }
+  .pane-divider.vertical,
+  .tabbed-pane-layout .pane-divider.vertical { width: auto; height: 24px; }
+  .tabbed-pane-layout .pane-toolbar,
+  .tabbed-pane-layout .pane-tabs > button { touch-action: pan-x; }
+}
