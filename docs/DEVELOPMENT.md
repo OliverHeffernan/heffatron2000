@@ -21,6 +21,26 @@ pnpm --dir margin desktop
 
 Development builds use their own app identifier, so they never share data with an installed copy, and they never check for updates.
 
+## Run on an iPhone or iPad
+
+The iOS app is the same Tauri app, built with Xcode (tested with 27.3) and the iOS Rust targets (`rustup target add aarch64-apple-ios aarch64-apple-ios-sim`). `tauri.ios.conf.json` names the signing team; a free Apple account works, but its profiles expire after seven days and it has no push notifications. The Xcode project under `margin/src-tauri/gen/apple` is generated and not committed, so a fresh checkout makes it first:
+
+```sh
+pnpm --dir margin tauri ios init
+```
+
+Then, from `margin/`, build for a connected device and install it:
+
+```sh
+pnpm tauri ios build --debug --target aarch64
+xcrun devicectl list devices
+xcrun devicectl device install app --device DEVICE_ID src-tauri/gen/apple/build/arm64/heffatron2000.ipa
+```
+
+The first install needs **Settings → General → VPN & Device Management** to trust your developer certificate, and **Developer Mode** turned on under Privacy & Security. The phone needs Tailscale signed in to the same tailnet, and pairs with `ht2 pair` on a computer.
+
+For the simulator, build with `--target aarch64-sim` and install `src-tauri/gen/apple/build/arm64-sim/heffatron2000.app` with `xcrun simctl install`. The simulator cannot confirm a pairing link, so debug builds also pair from `HT2_PAIR_CODE`: `SIMCTL_CHILD_HT2_PAIR_CODE=CODE xcrun simctl launch SIMULATOR dev.heffatron2000.mobile`.
+
 ## Browser preview
 
 ```sh

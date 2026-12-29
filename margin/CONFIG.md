@@ -444,6 +444,8 @@ The config folder is a Git repository, and your devices share it through Git wit
 
 A computer's name is its host name, without `.local` on macOS; set `HT2_DEVICE_NAME` in the daemon's environment to choose another. The same name shows in `ht2 devices`.
 
+An iPhone or iPad has no config folder of its own. It runs a copy of its primary computer's, which it fetches each time that daemon connects and whenever init.lua reloads there, so edit the config on a computer. It runs as a client with `heffatron.device.os` `"ios"`, the name it paired as, and no capabilities, so `if heffatron.device.os == "ios" then heffatron.font_scale = 1.2 end` changes only phones and tablets. `local.lua` is not copied.
+
 For a one-off difference, test `heffatron.device` in init.lua, such as `if heffatron.device.capabilities.browser then … end`.
 
 ## Scheduled jobs
