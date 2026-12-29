@@ -159,7 +159,9 @@ async fn a_terminal_opened_by_one_client_streams_to_every_client() {
     desktop
         .call(Call::WriteTerminal {
             session_id: at_home.clone(),
-            data: "pwd -P\r".into(),
+            // As above, the echoed command shows $(pwd -P); only the shell expands it. Shells
+            // may print escape sequences of their own around a command's output.
+            data: "echo \"home:$(pwd -P):end\"\r".into(),
         })
         .await
         .unwrap();
@@ -167,7 +169,7 @@ async fn a_terminal_opened_by_one_client_streams_to_every_client() {
     output_until(
         &mut phone_events,
         &at_home,
-        &format!("\n{}", home.display()),
+        &format!("home:{}:end", home.display()),
     )
     .await;
 
