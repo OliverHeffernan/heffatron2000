@@ -112,7 +112,8 @@ pub fn needs(call: &Call) -> Scope {
         | Call::Focus { .. }
         | Call::Layout
         | Call::Group
-        | Call::Devices => Scope::Read,
+        | Call::Devices
+        | Call::ConfigFiles => Scope::Read,
         Call::SendMessage { .. }
         | Call::Interrupt { .. }
         | Call::Approve { .. }
@@ -1405,6 +1406,7 @@ impl Daemon {
             Call::HeffActions { heff, actions } => {
                 to_value(self.heff_actions(*heff, actions).await?)
             }
+            Call::ConfigFiles => to_value(self.config_files().await?),
             Call::Shutdown => {
                 // Answer first; the process stops once the reply has had time to leave.
                 let daemon = self.clone();

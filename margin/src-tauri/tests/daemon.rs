@@ -3,8 +3,8 @@ use ht2_client::{
     connection::RequestHandler,
     model::AppState,
     protocol::{
-        Call, Capability, ClientRequest, DaemonFrame, Device, DeviceKind, Event, Refusal, Welcome,
-        PROTOCOL_VERSION,
+        Call, Capability, ClientRequest, ConfigFiles, DaemonFrame, Device, DeviceKind, Event,
+        Refusal, Welcome, PROTOCOL_VERSION,
     },
     transport::LocalSocket,
     Client,
@@ -822,4 +822,72 @@ async fn a_tab_shell_outlives_its_window_and_a_new_one_sees_its_screen() {
     .await;
     assert!(gone.is_ok(), "the closed tab's shell kept running");
     daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_without_a_config_folder_reads_the_daemons_and_hears_it_change() {
+    let (data, config) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let folder = config.path();
+    std::fs::create_dir(folder.join("themes")).unwrap();
+    std::fs::write(folder.join("init.lua"), "require(\"themes.night\")\n").unwrap();
+    std::fs::write(
+        folder.join("themes/night.lua"),
+        "heffatron.scheme = \"dark\"\n",
+    )
+    .unwrap();
+    std::fs::write(folder.join("local.lua"), "-- this computer only\n").unwrap();
+    let (daemon, address) = start(data.path()).await;
+    daemon.follow_config(folder.to_path_buf());
+    let phone = Device {
+        id: "phone-1".into(),
+        name: "Phone".into(),
+        kind: DeviceKind::Phone,
+    };
+    let client = Client::connect(&LocalSocket, &address, phone, vec![], None)
+        .await
+        .unwrap();
+    let mut events = client.events();
+
+    let text = |files: &ConfigFiles, path: &str| {
+        files
+            .files
+            .iter()
+            .find(|file| file.path == path)
+            .map(|file| file.text.clone())
+    };
+    let read: ConfigFiles = client.call_as(Call::ConfigFiles).await.unwrap();
+    assert_eq!(
+        text(&read, "init.lua").as_deref(),
+        Some("require(\"themes.night\")\n")
+    );
+    assert_eq!(
+        text(&read, "themes/night.lua").as_deref(),
+        Some("heffatron.scheme = \"dark\"\n")
+    );
+    // The folder is a Git repository, whose files and local.lua stay on this computer.
+    assert!(read.commit.is_some());
+    assert_eq!(text(&read, "local.lua"), None);
+    assert!(
+        read.files
+            .iter()
+            .all(|file| !file.path.starts_with(".git/")),
+        "{:?}",
+        read.files.iter().map(|file| &file.path).collect::<Vec<_>>()
+    );
+
+    std::fs::write(
+        folder.join("themes/night.lua"),
+        "heffatron.scheme = \"light\"\n",
+    )
+    .unwrap();
+    let heard = tokio::time::timeout(Duration::from_secs(10), async {
+        while !matches!(events.recv().await.unwrap(), Event::Config) {}
+    })
+    .await;
+    assert!(heard.is_ok(), "no config event after a file changed");
+    let again: ConfigFiles = client.call_as(Call::ConfigFiles).await.unwrap();
+    assert_eq!(
+        text(&again, "themes/night.lua").as_deref(),
+        Some("heffatron.scheme = \"light\"\n")
+    );
 }

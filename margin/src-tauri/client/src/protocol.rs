@@ -418,6 +418,11 @@ pub enum Call {
         folder: Option<String>,
     },
 
+    /// The config folder's text files, for a client with no config folder of its own, such
+    /// as a phone: a [`ConfigFiles`]. Leaves out Git's files and `local.lua`, which belongs
+    /// to this computer alone.
+    ConfigFiles,
+
     /// Stops the agent CLIs and shells, then the daemon itself.
     Shutdown,
 
@@ -466,6 +471,23 @@ pub enum Call {
     SetHome {
         key: String,
     },
+}
+
+/// The answer to [`Call::ConfigFiles`].
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigFiles {
+    /// The commit the folder is on, when it is a Git repository.
+    #[serde(default)]
+    pub commit: Option<String>,
+    pub files: Vec<ConfigFile>,
+}
+
+/// A file in the config folder, by its path inside it with `/` between folders.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ConfigFile {
+    pub path: String,
+    pub text: String,
 }
 
 /// What a paired device may do on every daemon in the group.
@@ -572,6 +594,8 @@ pub enum Event {
     Workspaces(VersionedWorkspaces),
     /// A preference changed, shared or for this device.
     Preference(PreferenceChange),
+    /// A file in the config folder changed; [`Call::ConfigFiles`] reads them again.
+    Config,
     /// Something only a window can do, such as bringing a tab forward, loading a browser
     /// tab's page or showing a message. `raise` brings the window to the front.
     Window(Value),

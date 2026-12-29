@@ -14,7 +14,10 @@ use crate::{
 use chrono::NaiveDateTime;
 use ht2_client::{
     layout::{self, Tab, Widget, Workspaces},
-    protocol::{Event, PreferenceChange, Preferences, VersionedWorkspaces, WorkspacesEdit},
+    protocol::{
+        ConfigFile, ConfigFiles, Event, PreferenceChange, Preferences, VersionedWorkspaces,
+        WorkspacesEdit,
+    },
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -722,6 +725,8 @@ impl Daemon {
                             *jobs = config::reschedule(&jobs, &here, now);
                             drop(jobs);
                             *daemon.desk.config.lock().unwrap() = Some(session);
+                            // Clients with no config folder, such as phones, read it again.
+                            let _ = daemon.events.send(Event::Config);
                         }
                         _ => eprintln!(
                             "ht2 daemon: init.lua did not load: {}",
@@ -736,6 +741,19 @@ impl Daemon {
         let daemon = self.clone();
         let runtime = tokio::runtime::Handle::current();
         std::thread::spawn(move || daemon.run_schedule(runtime));
+    }
+
+    /// The config folder's text files, for a client with none of its own.
+    pub async fn config_files(&self) -> Result<ConfigFiles, String> {
+        let dir = self
+            .config_dir
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or("This daemon has no config folder.")?;
+        tokio::task::spawn_blocking(move || read_config_files(&dir))
+            .await
+            .map_err(|e| e.to_string())
     }
 
     /// Checks every minute, just after it starts, which jobs fell due since the last check
@@ -878,4 +896,47 @@ where
         }
     }
     out
+}
+
+/// The largest config file sent to a client, and the most files.
+const CONFIG_FILE_LIMIT: u64 = 1024 * 1024;
+const CONFIG_FILES_LIMIT: usize = 500;
+
+/// Every text file in the config folder `dir`, except Git's and `local.lua`, which belongs
+/// to this computer alone.
+fn read_config_files(dir: &Path) -> ConfigFiles {
+    let commit = crate::git::text(dir, &["rev-parse", "HEAD"])
+        .ok()
+        .map(|commit| commit.trim().to_string())
+        .filter(|commit| !commit.is_empty());
+    let mut files = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(folder) = pending.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else { continue };
+            let Ok(relative) = path.strip_prefix(dir) else {
+                continue;
+            };
+            let name: Vec<_> = relative
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            if name.first().is_some_and(|first| first == ".git") || name == ["local.lua"] {
+                continue;
+            }
+            if meta.is_dir() {
+                pending.push(path);
+            } else if meta.len() <= CONFIG_FILE_LIMIT && files.len() < CONFIG_FILES_LIMIT {
+                if let Ok(text) = std::fs::read_to_string(&path) {
+                    files.push(ConfigFile {
+                        path: name.join("/"),
+                        text,
+                    });
+                }
+            }
+        }
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    ConfigFiles { commit, files }
 }
