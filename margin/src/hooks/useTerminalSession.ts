@@ -66,6 +66,8 @@ export interface TerminalCallbacks {
   onAttention?: () => void;
   /** The shell reported a command's exit code, through OSC 133;D. */
   onCommandEnd?: (exitCode: number) => void;
+  /** Changes what is typed before it reaches the program, such as a held Ctrl key. */
+  transformInput?: (data: string) => string;
   /** The tab showing the terminal, so app actions can type into it. */
   tabId?: string;
   /** Whether the terminal takes keyboard focus when it opens on screen; by default it does. */
@@ -215,7 +217,8 @@ export function useTerminalSession(
     };
     // Keys a chord held back, and then let go, are typed here as if typed directly.
     const unregister = registerTerminalInput(element, (data) => terminal.input(data, true));
-    const input = terminal.onData((data) => {
+    const input = terminal.onData((typed) => {
+      const data = signals.current.transformInput?.(typed) ?? typed;
       if (session && !exited) void api.writeTerminal(session, data).catch(failure);
       signals.current.onInput?.();
       activity.current?.(terminal);

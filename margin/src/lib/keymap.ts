@@ -82,6 +82,10 @@ export function registerTerminalInput(element: Element, input: (data: string) =>
   terminalInputs.set(element, input);
   return () => void terminalInputs.delete(element);
 }
+/** Types `data` into the terminal drawn in `element`, as if typed there. */
+export function inputTerminal(element: Element, data: string) {
+  terminalInputs.get(element)?.(data);
+}
 
 const terminalKeys: Record<string, string> = {
   "<CR>": "\r",

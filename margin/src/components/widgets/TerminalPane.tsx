@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { api, desktop } from "../../lib/api";
+import { api, desktop, mobile } from "../../lib/api";
+import { useKeyboardUp } from "../../lib/viewport";
 import { useTerminalSession } from "../../hooks/useTerminalSession";
 import type { FileReference } from "../../lib/fileReferences";
 import type { TabMark } from "../../lib/tabStatus";
 import { backgroundTabs, terminalTabs } from "../../lib/terminalTabs";
 import type { TerminalRoot } from "../../lib/types";
+import { TerminalKeys, withControl } from "./TerminalKeys";
 import { TerminalUnavailable } from "./TerminalUnavailable";
 import "@xterm/xterm/css/xterm.css";
 
@@ -34,6 +36,15 @@ const quiet = 2000;
 /** A native terminal tab: a shell in its workspace's folder, or Neovim on `file`. */
 export default function TerminalPane(props: TerminalPaneProps) {
   const { tabId, file, exited } = props;
+  const keyboardUp = useKeyboardUp();
+  const [focused, setFocused] = useState(false);
+  /** Ctrl held from the key row, for the next key typed. */
+  const [controlHeld, setControlHeld] = useState(false);
+  const control = useRef(false);
+  const setControl = (held: boolean) => {
+    control.current = held;
+    setControlHeld(held);
+  };
   const rename = useRef(props.rename);
   rename.current = props.rename;
   const moved = useRef(props.moved);
@@ -155,10 +166,16 @@ export default function TerminalPane(props: TerminalPaneProps) {
     onCommandEnd: (code) => {
       exitCode.current = code;
     },
+    transformInput: (data) => {
+      if (!control.current) return data;
+      setControl(false);
+      return withControl(data);
+    },
     // A tab opened in the background leaves the keyboard where the user has it.
     takesFocus: () => !backgroundTabs.delete(tabId),
   });
   if (!desktop) return <TerminalUnavailable file={file} />;
+  const showKeys = mobile && keyboardUp && focused;
   const label = file ? `Neovim: ${file.path}:${file.line ?? 1}` : "Terminal";
   return (
     <div className="terminal-pane">
@@ -176,7 +193,10 @@ export default function TerminalPane(props: TerminalPaneProps) {
         ref={host}
         className={`terminal-host${drawn || error ? "" : " terminal-host-waiting"}`}
         aria-label={label}
+        onFocusCapture={() => setFocused(true)}
+        onBlurCapture={() => setFocused(false)}
       />
+      {showKeys && <TerminalKeys host={host} control={controlHeld} setControl={setControl} />}
     </div>
   );
 }

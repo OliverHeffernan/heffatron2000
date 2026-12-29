@@ -1,0 +1,24 @@
+.terminal-keys {
+  display: flex;
+  gap: 6px;
+  padding: 6px 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+  flex: none;
+}
+.terminal-keys button {
+  flex: none;
+  min-width: 40px;
+  min-height: 36px;
+  padding: 0 10px;
+  font-family: var(--mono);
+  font-size: 15px;
+  touch-action: manipulation;
+}
+.terminal-keys button[aria-pressed="true"],
+.terminal-keys button[data-pressed] {
+  background: var(--accent);
+  color: var(--bg);
+}

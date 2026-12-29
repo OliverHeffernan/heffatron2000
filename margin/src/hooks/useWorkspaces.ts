@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type SetStateAction } from "react";
-import { homeDir } from "@tauri-apps/api/path";
-import { desktop, devicesApi, workspacesApi, type DeviceState, type DeviceWorkspaces } from "../lib/api";
+import { desktop, devicesApi, homeFolder, workspacesApi, type DeviceState, type DeviceWorkspaces } from "../lib/api";
 import type { Layout } from "../lib/layout";
 import {
   forgetSavedWorkspaces,
@@ -197,7 +196,7 @@ export function useWorkspaces() {
   useEffect(() => {
     if (!ready || workspaces.length) return;
     let alive = true;
-    const home = desktop ? homeDir() : Promise.resolve("~");
+    const home = homeFolder();
     void home.then((folder) => {
       if (!alive) return;
       setState((now) => {

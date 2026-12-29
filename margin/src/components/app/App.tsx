@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, type SetStateAction } from "react";
-import { homeDir } from "@tauri-apps/api/path";
 import { FolderPlus, LoaderCircle, Minus, PanelLeft } from "lucide-react";
 import { useCompact } from "../../hooks/useCompact";
 import { useAppState } from "../../hooks/useAppState";
@@ -8,7 +7,7 @@ import { useCliRequests } from "../../hooks/useCliRequests";
 import { useWorkspaceNavigation } from "../../hooks/useWorkspaceNavigation";
 import { useWorkspaces } from "../../hooks/useWorkspaces";
 import { AllTasks, SelectThread } from "../../lib/allTasks";
-import { api, desktop, workspacesApi } from "../../lib/api";
+import { api, desktop, homeFolder, workspacesApi } from "../../lib/api";
 import { handleLinks, loadInBackground } from "../../lib/browser";
 import { busyReasons, confirmClose } from "../../lib/closeGuard";
 import { HEFF_ID, heffApplied, openHeff, requestHeffClear } from "../../lib/heff";
@@ -171,11 +170,12 @@ export function App() {
   const [hoverPeek, setHoverPeek] = useState(false);
   const [modePeek, setModePeek] = useState(false);
   const hideTimer = useRef<number | undefined>(undefined);
-  // On a narrow screen the list slides over the one pane shown, and goes away once a
-  // workspace is picked or the pane is touched.
+  // On a narrow screen the list is a drawer over the one pane shown: closed at launch, and
+  // put away once a workspace is picked or the pane is touched. It is not remembered.
   const compact = useCompact();
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const sidebarState: SidebarState = compact
-    ? sidebarOpen
+    ? drawerOpen
       ? "peek"
       : "closed"
     : sidebarOpen
@@ -193,12 +193,14 @@ export function App() {
     hideTimer.current = window.setTimeout(() => setHoverPeek(false), 250);
   }
   function toggleSidebar() {
+    if (compact) return setDrawerOpen((open) => !open);
     window.clearTimeout(hideTimer.current);
     setHoverPeek(false);
     setModePeek(false);
     setSidebarOpen((open) => !open);
   }
   function hideSidebar() {
+    if (compact) return setDrawerOpen(false);
     window.clearTimeout(hideTimer.current);
     setHoverPeek(false);
     setModePeek(false);
@@ -396,7 +398,7 @@ export function App() {
           const live = session ? await api.terminalState(session).catch(() => null) : null;
           if (live?.cwd ?? tab.cwd) return (live?.cwd ?? tab.cwd)!;
         }
-        return workspace?.folder ?? (desktop ? await homeDir() : "~");
+        return workspace?.folder ?? (await homeFolder());
       },
       layout: () => screenOf(pane?.id),
       selectWorkspace: (id) => {
@@ -430,7 +432,7 @@ export function App() {
   /** A workspace with a terminal in the home folder. */
   async function newWorkspace() {
     try {
-      spaces.create(desktop ? await homeDir() : "~");
+      spaces.create(await homeFolder());
     } catch (failure) {
       setError(errorText(failure));
     }
@@ -554,7 +556,7 @@ export function App() {
             type="button"
             className="stripe-button"
             aria-label="Workspaces"
-            aria-pressed={sidebarOpen}
+            aria-pressed={compact ? drawerOpen : sidebarOpen}
             title={sidebarOpen ? "Hide workspaces" : "Show workspaces"}
             onClick={toggleSidebar}
             onMouseEnter={peek}
@@ -608,7 +610,7 @@ export function App() {
               selected={active}
               select={(id) => {
                 spaces.select(id);
-                if (compact) setSidebarOpen(false);
+                if (compact) setDrawerOpen(false);
               }}
               rename={spaces.rename}
               close={(id) => void closeWorkspace(id)}
@@ -625,7 +627,7 @@ export function App() {
             <main
               id="main"
               tabIndex={-1}
-              onPointerDown={compact && sidebarOpen ? () => setSidebarOpen(false) : undefined}
+              onPointerDown={compact && drawerOpen ? () => setDrawerOpen(false) : undefined}
             >
               {configError && <ConfigError error={configError} />}
               {error && (

@@ -1289,6 +1289,9 @@ html, body, #root { height: 100%; overflow: hidden; }
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
     env(safe-area-inset-left);
 }
+/* On a phone or tablet, only the part the on-screen keyboard leaves visible. */
+:root[data-keyboard] .app-shell { height: var(--app-height, 100dvh); }
+:root[data-keyboard="up"] .app-shell { padding-bottom: 0; }
 .app-layout {
   display: flex;
   flex: 1;

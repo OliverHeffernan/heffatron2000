@@ -1,4 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { homeDir } from "@tauri-apps/api/path";
 import { listen } from "@tauri-apps/api/event";
 import type {
   AppState,
@@ -28,6 +29,9 @@ export const mobile =
   desktop &&
   (/iPhone|iPad|iPod/.test(navigator.userAgent) ||
     (navigator.userAgent.includes("Macintosh") && navigator.maxTouchPoints > 1));
+/** The folder new workspaces start in: this computer's home, or on a phone, which has no
+ *  folders of its own, the home folder on the daemon's computer. */
+export const homeFolder = () => (desktop && !mobile ? homeDir() : Promise.resolve("~"));
 export const desktopApi: MarginApi = {
   getState: () => invoke<AppState>("get_state"),
   listHarnesses: () => invoke<HarnessInfo[]>("list_harnesses"),
