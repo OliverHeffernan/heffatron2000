@@ -1,9 +1,30 @@
 //! The desktop and mobile app: the window, its commands and its connections to the daemons.
 
+#[cfg(desktop)]
+mod browser;
+/// iOS has no child webviews, so browser tabs open in a Safari sheet instead.
+#[cfg(mobile)]
+#[path = "browser_mobile.rs"]
 mod browser;
 mod link;
+#[cfg(desktop)]
 mod page;
+#[cfg(desktop)]
 mod update;
+/// iOS apps update through Xcode or the App Store, never themselves.
+#[cfg(mobile)]
+mod update {
+    #[derive(Default)]
+    pub struct Pending;
+    #[tauri::command]
+    pub fn check_for_update() -> Option<()> {
+        None
+    }
+    #[tauri::command]
+    pub fn install_update() -> Result<bool, String> {
+        Err("This app updates through Xcode.".into())
+    }
+}
 
 use ht2_client::protocol::{Call, Capability};
 use link::Link;
@@ -26,6 +47,7 @@ pub(crate) fn to_window(handle: &AppHandle, request: Value, raise: bool) {
         return;
     }
     if let Some(window) = handle.get_webview_window("main") {
+        #[cfg(desktop)]
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
@@ -412,26 +434,34 @@ async fn pick_project_icon(
     repo_path: String,
     device: Option<String>,
 ) -> Result<bool, String> {
-    use base64::Engine;
-    let Some(file) = rfd::AsyncFileDialog::new()
-        .set_title("Choose a project icon")
-        .add_filter("Images", &["png", "jpg", "jpeg", "svg", "icns"])
-        .pick_file()
-        .await
-    else {
-        return Ok(false);
-    };
-    let data = base64::engine::general_purpose::STANDARD.encode(file.read().await);
-    link.call_on::<Value>(
-        device.as_deref(),
-        Call::SetProjectIcon {
-            repo_path,
-            file_name: file.file_name(),
-            data,
-        },
-    )
-    .await?;
-    Ok(true)
+    #[cfg(mobile)]
+    {
+        let _ = (link, repo_path, device);
+        Err("Choose project icons on a computer.".into())
+    }
+    #[cfg(desktop)]
+    {
+        use base64::Engine;
+        let Some(file) = rfd::AsyncFileDialog::new()
+            .set_title("Choose a project icon")
+            .add_filter("Images", &["png", "jpg", "jpeg", "svg", "icns"])
+            .pick_file()
+            .await
+        else {
+            return Ok(false);
+        };
+        let data = base64::engine::general_purpose::STANDARD.encode(file.read().await);
+        link.call_on::<Value>(
+            device.as_deref(),
+            Call::SetProjectIcon {
+                repo_path,
+                file_name: file.file_name(),
+                data,
+            },
+        )
+        .await?;
+        Ok(true)
+    }
 }
 #[tauri::command]
 async fn reset_project_icon(
@@ -510,6 +540,9 @@ async fn list_models(
 }
 #[tauri::command]
 async fn pick_project() -> Result<Option<String>, String> {
+    #[cfg(mobile)]
+    return Err("Type the folder's path instead.".into());
+    #[cfg(desktop)]
     Ok(rfd::AsyncFileDialog::new()
         .set_title("Choose a folder")
         .pick_folder()
@@ -882,7 +915,7 @@ pub fn run() {
         std::process::exit(cli::main(args));
     }
     // Installed builds keep `ht2` on PATH; development builds use `--cli install`.
-    #[cfg(not(debug_assertions))]
+    #[cfg(all(desktop, not(debug_assertions)))]
     std::thread::spawn(|| {
         if let Ok(exe) = std::env::current_exe().and_then(std::fs::canonicalize) {
             let _ = cli::install::install(&exe, false);
@@ -920,17 +953,19 @@ pub fn run() {
         }
         Ok(menu)
     });
-    let app = builder
+    #[cfg(desktop)]
+    let builder = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_clipboard_manager::init())
-        .plugin(tauri_plugin_notification::init())
-        .manage(update::Pending::default())
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
                 let _ = window.set_focus();
             }
-        }))
+        }));
+    let app = builder
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_notification::init())
+        .manage(update::Pending::default())
         .setup(|app| {
             #[cfg(target_os = "macos")]
             browser::watch_keys(app.handle().clone());

@@ -7,6 +7,8 @@ rust-version = "1.85"
 
 [lib]
 name = "margin_core"
+# staticlib for the iOS app, which Xcode links; rlib for everything else.
+crate-type = ["staticlib", "rlib"]
 
 [[bin]]
 name = "margin"
@@ -22,15 +24,13 @@ desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-single-instance", "
 
 [build-dependencies]
 tauri-build = { version = "2", features = [], optional = true }
+# Builds Lua into the iOS static library; see build.rs.
+lua-src = "550"
 
 [dependencies]
 tauri = { version = "2", features = ["unstable", "macos-private-api"], optional = true }
-tauri-plugin-single-instance = { version = "2", optional = true }
 tauri-plugin-clipboard-manager = { version = "2", optional = true }
 tauri-plugin-notification = { version = "2", optional = true }
-# No zip feature: Tauri 2 updates are .app.tar.gz on macOS and the NSIS setup .exe on Windows.
-tauri-plugin-updater = { version = "2.14", default-features = false, features = ["rustls-tls", "system-proxy"], optional = true }
-rfd = { version = "0.17", optional = true }
 ht2-client = { path = "client" }
 ht2-config = { path = "config" }
 tokio = { version = "1", features = ["net", "process", "io-util", "io-std", "sync", "rt-multi-thread", "time", "macros", "signal"] }
@@ -57,6 +57,14 @@ tempfile = "3"
 strip = true
 lto = true
 codegen-units = 1
+
+# Desktop only: iOS apps run once, update through Xcode or the App Store, and have no
+# file dialogs of this kind.
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+tauri-plugin-single-instance = { version = "2", optional = true }
+# No zip feature: Tauri 2 updates are .app.tar.gz on macOS and the NSIS setup .exe on Windows.
+tauri-plugin-updater = { version = "2.14", default-features = false, features = ["rustls-tls", "system-proxy"], optional = true }
+rfd = { version = "0.17", optional = true }
 
 # Browser tabs place their native pages in container views of their own, and read their
 # pages through each platform's web view: script results and snapshots.

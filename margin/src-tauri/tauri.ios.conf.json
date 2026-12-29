@@ -1,0 +1,18 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "identifier": "dev.heffatron2000.mobile",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "heffatron2000"
+      }
+    ]
+  },
+  "bundle": {
+    "iOS": {
+      "minimumSystemVersion": "17.0",
+      "developmentTeam": "6GLP76PD3Z"
+    }
+  }
+}

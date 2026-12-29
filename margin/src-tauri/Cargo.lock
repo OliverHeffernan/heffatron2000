@@ -2490,6 +2490,7 @@ dependencies = [
  "ht2-client",
  "ht2-config",
  "libc",
+ "lua-src",
  "minisign-verify",
  "mlua",
  "objc2",
