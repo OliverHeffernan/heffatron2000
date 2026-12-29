@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type SetStateAction } from "react";
-import { FolderPlus, LoaderCircle, Minus, PanelLeft } from "lucide-react";
+import { Command, FolderPlus, LoaderCircle, Minus, PanelLeft, Sparkles } from "lucide-react";
 import { useCompact } from "../../hooks/useCompact";
 import { useAppState } from "../../hooks/useAppState";
 import { useEntering } from "../../hooks/useEntering";
@@ -7,10 +7,10 @@ import { useCliRequests } from "../../hooks/useCliRequests";
 import { useWorkspaceNavigation } from "../../hooks/useWorkspaceNavigation";
 import { useWorkspaces } from "../../hooks/useWorkspaces";
 import { AllTasks, SelectThread } from "../../lib/allTasks";
-import { api, desktop, homeFolder, workspacesApi } from "../../lib/api";
+import { api, desktop, homeFolder, mobile, workspacesApi } from "../../lib/api";
 import { handleLinks, loadInBackground } from "../../lib/browser";
 import { busyReasons, confirmClose } from "../../lib/closeGuard";
-import { HEFF_ID, heffApplied, openHeff, requestHeffClear } from "../../lib/heff";
+import { HEFF_ID, heffApplied, openHeff, requestHeffClear, toggleHeff } from "../../lib/heff";
 import { resetDemo, type DemoExample } from "../../lib/demo";
 import { errorText } from "../../lib/format";
 import {
@@ -564,6 +564,23 @@ export function App() {
           >
             <PanelLeft size={18} aria-hidden="true" />
           </button>
+          {/* A touch screen has no shortcuts for these. */}
+          {(mobile || compact) && loaded && (
+            <>
+              <button
+                type="button"
+                className="stripe-button"
+                aria-label="Command palette"
+                aria-pressed={paletteOpen}
+                onClick={() => (paletteOpen ? setPaletteOpen(false) : openPalette.current())}
+              >
+                <Command size={18} aria-hidden="true" />
+              </button>
+              <button type="button" className="stripe-button" aria-label="Heff" onClick={toggleHeff}>
+                <Sparkles size={18} aria-hidden="true" />
+              </button>
+            </>
+          )}
         </nav>
         <Sidebar
           right={sidebarRight}
