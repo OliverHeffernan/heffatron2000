@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { useCompact } from "../../hooks/useCompact";
 import { useEntering } from "../../hooks/useEntering";
 import { usePaneDrag } from "../../hooks/usePaneDrag";
 import { usePaneKeys, type FocusTarget } from "../../hooks/usePaneKeys";
@@ -59,7 +60,8 @@ interface PaneLayoutProps {
 }
 
 /** A workspace's split panes of terminal and chat tabs, with keyboard modes, drag and drop
- *  and resizing. */
+ *  and resizing. On a narrow screen it shows the focused pane alone, full size, with every
+ *  tab in the workspace in its tab bar; the panes themselves stay as they are. */
 export function PaneLayout(props: PaneLayoutProps) {
   const { workspaceId, layout, setLayout, render, label, focusRequest } = props;
   const panesMode = useConfig().config?.panesMode ?? true;
@@ -75,6 +77,22 @@ export function PaneLayout(props: PaneLayoutProps) {
   const panes = regions.filter((region): region is PaneRegion => "tabs" in region.node);
   const [focusedId, setFocusedId] = useState(panes[0]?.node.id);
   const focused = panes.some(({ node }) => node.id === focusedId) ? focusedId : panes[0]?.node.id;
+  const compact = useCompact();
+  const focusedRegion = panes.find(({ node }) => node.id === focused);
+  /** What is drawn: every pane, or on a narrow screen the focused one over the whole
+   *  surface, listing every tab. */
+  const shown: typeof regions =
+    compact && focusedRegion
+      ? [
+          {
+            node: { ...focusedRegion.node, tabs: panes.flatMap(({ node }) => node.tabs) },
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 100,
+          },
+        ]
+      : regions;
   // New tabs grow into their tab bar and fade in. When a pane's open tab closes, the tab
   // that takes its place fades in rather than snapping into view.
   const tabIds = panes.flatMap(({ node }) => node.tabs.map((item) => item.id));
@@ -107,8 +125,14 @@ export function PaneLayout(props: PaneLayoutProps) {
 
   const update = (id: string, action: (node: LayoutNode) => LayoutNode | null) =>
     setLayout((previous) => replacePane(previous, id, action));
-  const select = (paneId: string, tabId: string) =>
-    update(paneId, (node) => ("tabs" in node ? { ...node, activeTab: tabId } : node));
+  /** Shows `tabId` in the pane that holds it, which on a narrow screen need not be the
+   *  pane drawn, and focuses that pane. */
+  const select = (paneId: string, tabId: string) => {
+    const owner =
+      panes.find(({ node }) => node.tabs.some((item) => item.id === tabId))?.node.id ?? paneId;
+    setFocusedId(owner);
+    update(owner, (node) => ("tabs" in node ? { ...node, activeTab: tabId } : node));
+  };
   const closeTabs = (previous: Layout, tabIds: string[]) =>
     tabIds.reduce((layout, tabId) => {
       const found = findTab(layout, tabId);
@@ -263,7 +287,8 @@ export function PaneLayout(props: PaneLayoutProps) {
   // Frames and ALL widget hosts are flat siblings. A widget's parent and key never change,
   // even across pane moves/reordering; portals into changing containers would remount it.
   // Sort the hosts by stable ID so even their DOM order is independent of the split tree.
-  const hosts = panes
+  const hosts = shown
+    .filter((region): region is PaneRegion => "tabs" in region.node)
     .flatMap((region) => region.node.tabs.map((item) => ({ region, item })))
     .sort((a, b) => a.item.id.localeCompare(b.item.id));
   const { dropTarget } = drag;
@@ -296,7 +321,7 @@ export function PaneLayout(props: PaneLayoutProps) {
         }}
       >
         {!layout && <EmptyWorkspace addTab={() => void addTerminal()} />}
-        {regions.map((region) => {
+        {shown.map((region) => {
           const { node } = region;
           if (!("tabs" in node)) {
             const resize = (ratio: number) => {

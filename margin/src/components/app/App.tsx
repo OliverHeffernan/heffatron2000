@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type SetStateAction } from "react";
 import { homeDir } from "@tauri-apps/api/path";
 import { FolderPlus, LoaderCircle, Minus, PanelLeft } from "lucide-react";
+import { useCompact } from "../../hooks/useCompact";
 import { useAppState } from "../../hooks/useAppState";
 import { useEntering } from "../../hooks/useEntering";
 import { useCliRequests } from "../../hooks/useCliRequests";
@@ -170,11 +171,18 @@ export function App() {
   const [hoverPeek, setHoverPeek] = useState(false);
   const [modePeek, setModePeek] = useState(false);
   const hideTimer = useRef<number | undefined>(undefined);
-  const sidebarState: SidebarState = sidebarOpen
-    ? "open"
-    : hoverPeek || modePeek
+  // On a narrow screen the list slides over the one pane shown, and goes away once a
+  // workspace is picked or the pane is touched.
+  const compact = useCompact();
+  const sidebarState: SidebarState = compact
+    ? sidebarOpen
       ? "peek"
-      : "closed";
+      : "closed"
+    : sidebarOpen
+      ? "open"
+      : hoverPeek || modePeek
+        ? "peek"
+        : "closed";
   function peek() {
     window.clearTimeout(hideTimer.current);
     if (!sidebarOpen) setHoverPeek(true);
@@ -598,7 +606,10 @@ export function App() {
               workspaces={workspaces}
               tasks={state.tasks}
               selected={active}
-              select={spaces.select}
+              select={(id) => {
+                spaces.select(id);
+                if (compact) setSidebarOpen(false);
+              }}
               rename={spaces.rename}
               close={(id) => void closeWorkspace(id)}
               entering={newWorkspaces}
@@ -611,7 +622,11 @@ export function App() {
         </Sidebar>
         <AllTasks.Provider value={state.tasks}>
           <SelectThread.Provider value={selectThread}>
-            <main id="main" tabIndex={-1}>
+            <main
+              id="main"
+              tabIndex={-1}
+              onPointerDown={compact && sidebarOpen ? () => setSidebarOpen(false) : undefined}
+            >
               {configError && <ConfigError error={configError} />}
               {error && (
                 <ErrorBanner error={error} reconnect={reconnect} dismiss={() => setError(null)} />

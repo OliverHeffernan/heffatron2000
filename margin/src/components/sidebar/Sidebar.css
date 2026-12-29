@@ -3,3 +3,8 @@
 .sidebar-divider.on-right { right: auto; left: 0; }
 .sidebar-divider:hover { background: color-mix(in srgb, var(--faint) 45%, transparent); }
 .sidebar-divider:focus-visible { outline: 1px solid var(--focus); outline-offset: -1px; }
+/* On a phone the list slides over the one pane shown, so it takes most of the width. */
+@media (max-width: 700px) {
+  .sidebar-slot { --sidebar-width: min(340px, calc(100vw - 64px)) !important; }
+  .sidebar-divider { display: none; }
+}

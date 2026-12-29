@@ -1284,6 +1284,10 @@ html, body, #root { height: 100%; overflow: hidden; }
   height: 100dvh;
   min-height: 0;
   overflow: hidden;
+  /* Clear of a phone's notch and home indicator; zero on a computer. */
+  box-sizing: border-box;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
 }
 .app-layout {
   display: flex;
