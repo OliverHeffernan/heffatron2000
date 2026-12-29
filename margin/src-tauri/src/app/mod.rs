@@ -554,6 +554,16 @@ async fn pick_project() -> Result<Option<String>, String> {
 fn devices(link: State<'_, Arc<Link>>) -> Vec<margin_core::devices::DeviceState> {
     link.list()
 }
+/// A pairing link the app was opened with, until the pairing screen takes its code.
+#[derive(Default)]
+struct PairLink(Mutex<Option<String>>);
+
+/// The code of the pairing link the app was last opened with, once.
+#[tauri::command]
+fn take_pair_link(link: State<'_, PairLink>) -> Option<String> {
+    link.0.lock().unwrap().take()
+}
+
 /// Joins the group with a code from `ht2 pair`, on a device with no daemon of its own,
 /// such as a phone, as `name`.
 #[tauri::command]
@@ -972,7 +982,10 @@ pub fn run() {
                 let _ = window.set_focus();
             }
         }));
+    #[cfg(mobile)]
+    let builder = builder.plugin(tauri_plugin_deep_link::init());
     let app = builder
+        .manage(PairLink::default())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_notification::init())
         .manage(update::Pending::default())
@@ -1005,6 +1018,8 @@ pub fn run() {
             }));
             // Threads, agents and terminals live in the daemon, which this connects to,
             // starting it when none runs, so they outlive the window.
+            #[cfg(mobile)]
+            follow_pair_links(app.handle());
             app.manage(LastLayout::default());
             app.manage(CliInbox::default());
             let link = Link::new(app.handle().clone(), app.path().app_data_dir()?)?;
@@ -1094,6 +1109,7 @@ pub fn run() {
             set_workspaces,
             devices,
             pair_device,
+            take_pair_link,
             preferences,
             set_preference,
             focus_pane,
@@ -1118,4 +1134,35 @@ pub fn run() {
         .expect("Could not start heffatron2000");
     // Quitting leaves the daemon, and the turns and shells it runs, going.
     app.run(|_, _| {});
+}
+
+/// Keeps the code of a pairing link the app is opened with, at launch or later, such as
+/// from the camera scanning `ht2 pair`'s QR code, and tells the window.
+#[cfg(mobile)]
+fn follow_pair_links(app: &AppHandle) {
+    use tauri_plugin_deep_link::DeepLinkExt;
+    let handle = app.clone();
+    let keep = move |urls: Vec<tauri::Url>| {
+        let code = urls.iter().find_map(|url| {
+            url.as_str()
+                .strip_prefix(margin_core::group::PAIR_LINK)
+                .map(String::from)
+        });
+        if let Some(code) = code {
+            *handle.state::<PairLink>().0.lock().unwrap() = Some(code);
+            let _ = handle.emit("margin://pair-link", ());
+        }
+    };
+    if let Ok(Some(urls)) = app.deep_link().get_current() {
+        keep(urls);
+    }
+    // A simulator has no camera and takes no taps from scripts, so a development build
+    // also pairs with a code given at launch:
+    // SIMCTL_CHILD_HT2_PAIR_CODE=ht2-… xcrun simctl launch booted dev.heffatron2000.mobile
+    #[cfg(debug_assertions)]
+    if let Ok(code) = std::env::var("HT2_PAIR_CODE") {
+        let link = format!("{}{code}", margin_core::group::PAIR_LINK);
+        keep(tauri::Url::parse(&link).into_iter().collect());
+    }
+    app.deep_link().on_open_url(move |event| keep(event.urls()));
 }

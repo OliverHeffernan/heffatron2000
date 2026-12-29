@@ -151,7 +151,14 @@ async fn a_device_gets_only_its_scope_and_nothing_before_pairing() {
         "an unpaired device heard events"
     );
 
-    let invitation = margin_core::group::Invitation::decode(&code(&a, Scope::Read).await).unwrap();
+    let made = code(&a, Scope::Read).await;
+    let invitation = margin_core::group::Invitation::decode(&made).unwrap();
+    // The link a phone's camera opens reads as the same code.
+    let link = format!("{}{made}", margin_core::group::PAIR_LINK);
+    assert_eq!(
+        margin_core::group::Invitation::decode(&link).unwrap(),
+        invitation
+    );
     let group: Group = client.call_as(pair(invitation.secret)).await.unwrap();
     assert!(group
         .members

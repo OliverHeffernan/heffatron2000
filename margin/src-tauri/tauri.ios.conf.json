@@ -14,5 +14,17 @@
       "minimumSystemVersion": "17.0",
       "developmentTeam": "6GLP76PD3Z"
     }
+  },
+  "plugins": {
+    "deep-link": {
+      "mobile": [
+        {
+          "scheme": [
+            "heffatron2000"
+          ],
+          "appLink": false
+        }
+      ]
+    }
   }
 }

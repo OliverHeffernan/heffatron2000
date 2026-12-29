@@ -349,7 +349,7 @@ impl Daemon {
             .await
             .map_err(|e| e.to_string())?;
         let (ip, name) = found.ok_or(
-            "Tailscale is not running here, so other devices cannot reach this daemon. Install Tailscale and run tailscale up, then restart the daemon.",
+            "Tailscale is not running here, so other devices cannot reach this daemon yet. Install Tailscale and run tailscale up.",
         )?;
         let port = ht2_client::tailnet::PORT;
         let advertise = format!("{}:{port}", name.unwrap_or_else(|| ip.clone()));
@@ -1552,8 +1552,10 @@ pub fn terminal_root(
     match (task_id, folder) {
         (Some(task_id), _) => service.task_worktree(&task_id),
         (None, Some(folder)) => {
-            let root =
-                fs::canonicalize(&folder).map_err(|_| format!("{folder} no longer exists."))?;
+            // `~` is this computer's home, for a client such as a phone that has none.
+            let home = crate::paths::home().unwrap_or_else(|| PathBuf::from("/"));
+            let root = fs::canonicalize(crate::paths::expand(&folder, &home))
+                .map_err(|_| format!("{folder} no longer exists."))?;
             if !root.is_dir() {
                 return Err(format!("{folder} is not a folder."));
             }

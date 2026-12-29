@@ -143,6 +143,34 @@ async fn a_terminal_opened_by_one_client_streams_to_every_client() {
         .await;
     assert!(missing.is_err());
 
+    // A phone has no folders of its own, so "~" is the daemon's home.
+    let at_home: String = desktop
+        .call_as(Call::OpenTerminal {
+            task_id: None,
+            folder: Some("~".into()),
+            cols: 80,
+            rows: 24,
+            path: None,
+            line: None,
+            tab_id: None,
+        })
+        .await
+        .unwrap();
+    desktop
+        .call(Call::WriteTerminal {
+            session_id: at_home.clone(),
+            data: "pwd -P\r".into(),
+        })
+        .await
+        .unwrap();
+    let home = std::fs::canonicalize(std::env::var("HOME").unwrap()).unwrap();
+    output_until(
+        &mut phone_events,
+        &at_home,
+        &format!("\n{}", home.display()),
+    )
+    .await;
+
     // A window that quits takes its shells with it, since it cannot reattach to them.
     drop(desktop);
     let closed = tokio::time::timeout(Duration::from_secs(10), async {

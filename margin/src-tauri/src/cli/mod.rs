@@ -892,10 +892,26 @@ fn daemon(rest: &[String]) -> Result<i32, String> {
             "heffatron2000 daemon on {} is listening at {address}. Stop it with Ctrl+C.",
             daemon.device().name
         );
-        match daemon.listen_on_tailnet().await {
-            Ok(remote) => eprintln!("Other devices in its group reach it at {remote}."),
-            Err(error) => eprintln!("{error}"),
-        }
+        // Tailscale often comes up after the daemon, which starts at login, so keep trying
+        // until other devices can reach it.
+        let listening = daemon.clone();
+        tokio::spawn(async move {
+            let mut told = false;
+            loop {
+                match listening.listen_on_tailnet().await {
+                    Ok(remote) => {
+                        eprintln!("Other devices in its group reach it at {remote}.");
+                        return;
+                    }
+                    Err(error) if !told => {
+                        eprintln!("{error} Trying again every 30 seconds.");
+                        told = true;
+                    }
+                    Err(_) => {}
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            }
+        });
         tokio::select! {
             _ = stopped() => {}
             _ = daemon.stopped() => {}
@@ -1183,7 +1199,9 @@ fn devices(command: &str, rest: &[String]) -> Result<i32, String> {
                 }
             };
             let made: PairingCode = daemon_call(Call::PairingCode { scope })?;
-            if let Ok(qr) = qrcode::QrCode::new(made.code.as_bytes()) {
+            // The QR code holds a link, which an iPhone or iPad's camera opens in the app.
+            let link = format!("{}{}", crate::group::PAIR_LINK, made.code);
+            if let Ok(qr) = qrcode::QrCode::new(link.as_bytes()) {
                 let drawn = qr
                     .render::<qrcode::render::unicode::Dense1x2>()
                     .dark_color(qrcode::render::unicode::Dense1x2::Light)
@@ -1192,7 +1210,10 @@ fn devices(command: &str, rest: &[String]) -> Result<i32, String> {
                     .build();
                 println!("{drawn}");
             }
-            println!("On the other device, run:\n\n  ht2 pair {}\n", made.code);
+            println!(
+                "Scan the code with an iPhone or iPad's camera, or on another computer run:\n\n  ht2 pair {}\n",
+                made.code
+            );
             println!(
                 "The code works once, for {} minutes, and gives that device {} access to every device in this group.",
                 made.expires_in_secs / 60,

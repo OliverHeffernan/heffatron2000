@@ -22,6 +22,8 @@ use std::{
 /// How long a pairing code works.
 const CODE_LIFETIME: Duration = Duration::from_secs(10 * 60);
 const CODE_PREFIX: &str = "ht2-";
+/// A pairing code as a link, which an iPhone's camera opens in the app.
+pub const PAIR_LINK: &str = "heffatron2000://pair?code=";
 
 pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -50,9 +52,12 @@ impl Invitation {
         )
     }
 
+    /// Reads a code, or the link a phone scans for it.
     pub fn decode(code: &str) -> Result<Self, String> {
         let invalid = || "That is not a heffatron2000 pairing code.".to_string();
-        let body = code.trim().strip_prefix(CODE_PREFIX).ok_or_else(invalid)?;
+        let code = code.trim();
+        let code = code.strip_prefix(PAIR_LINK).unwrap_or(code);
+        let body = code.strip_prefix(CODE_PREFIX).ok_or_else(invalid)?;
         let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .decode(body)
             .map_err(|_| invalid())?;
@@ -168,7 +173,7 @@ impl Membership {
     /// A one-time code a new device pairs with, granting it `scope`.
     pub fn code(&self, scope: Scope) -> Result<PairingCode, String> {
         let address = self.address().ok_or(
-            "This daemon is not on a tailnet, so no other device can reach it. Install Tailscale, run tailscale up, then restart the daemon (ht2 daemon stop).",
+            "This daemon is not on a tailnet, so no other device can reach it. Install Tailscale and run tailscale up; the daemon starts listening within 30 seconds.",
         )?;
         let secret = format!(
             "{}{}",

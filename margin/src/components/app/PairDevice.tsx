@@ -1,4 +1,6 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { devicesApi, mobile } from "../../lib/api";
 import "./PairDevice.css";
 
@@ -25,11 +27,12 @@ function PairDevice() {
   const [name, setName] = useState(defaultName);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
+  const nameNow = useRef(name);
+  nameNow.current = name;
+  const pair = (code: string) => {
     setBusy(true);
     setError(null);
-    devicesApi.pair(code.trim(), name).then(
+    devicesApi.pair(code.trim(), nameNow.current).then(
       // Start over, connected, as a fresh launch of a paired device does.
       () => window.location.reload(),
       (failure) => {
@@ -38,13 +41,30 @@ function PairDevice() {
       },
     );
   };
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    pair(code);
+  };
+  // Scanning ht2 pair's QR code with the camera opens the app with its link: pair at once.
+  useEffect(() => {
+    const take = () =>
+      void invoke<string | null>("take_pair_link").then((linked) => {
+        if (!linked) return;
+        setCode(linked);
+        pair(linked);
+      });
+    take();
+    const stop = listen("margin://pair-link", take);
+    return () => void stop.then((unlisten) => unlisten());
+  }, []);
   return (
     <main className="pair-device">
       <form onSubmit={submit}>
         <h1>Pair with your computers</h1>
         <p>
           Connect Tailscale on this device, then run <code>ht2 pair</code> on any computer in
-          your group and enter the code it prints. Pairing with one computer reaches them all.
+          your group and scan its QR code with the camera, or paste the code it prints. Pairing
+          with one computer reaches them all.
         </p>
         <label>
           Pairing code
@@ -53,6 +73,7 @@ function PairDevice() {
             onChange={(event) => setCode(event.target.value)}
             placeholder="ht2-…"
             rows={4}
+            autoFocus
             autoCapitalize="off"
             autoCorrect="off"
             spellCheck={false}
