@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api } from "../lib/api";
+import { api, desktop, devicesApi } from "../lib/api";
 import { errorText } from "../lib/format";
 import type { AppState, StreamedText, Task } from "../lib/types";
 
@@ -48,6 +48,7 @@ export function useAppState() {
     let alive = true;
     let unlisten: (() => void) | undefined;
     let unlistenText: (() => void) | undefined;
+    let stopRetry: (() => void) | undefined;
     // Events that arrive before the first load win over the loaded copy.
     const incoming = new Map<string, Task>();
     let initialized = false;
@@ -97,14 +98,21 @@ export function useAppState() {
         initialized = true;
         setLoaded(true);
       } catch (failure) {
-        if (alive) {
-          setError(errorText(failure));
-          setLoaded(true);
+        if (!alive) return;
+        setError(errorText(failure));
+        setLoaded(true);
+        // Until a load succeeds, thread updates wait for it, so load again as soon as a
+        // daemon connects, as a phone's often does only once Tailscale is up.
+        if (desktop) {
+          const stop = await devicesApi.follow(() => setAttempt((value) => value + 1));
+          if (alive) stopRetry = stop;
+          else stop();
         }
       }
     })();
     return () => {
       alive = false;
+      stopRetry?.();
       cancelAnimationFrame(frame);
       unlisten?.();
       unlistenText?.();

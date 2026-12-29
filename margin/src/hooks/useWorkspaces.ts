@@ -152,6 +152,9 @@ export function useWorkspaces() {
         .catch(() => undefined);
     const stopDevices = devicesApi.follow(refreshDevices);
     refreshDevices();
+    /** The first load failed, as it does on a phone that cannot reach a computer yet;
+     *  the workspaces a daemon sends once it connects stand in for it. */
+    let unloaded = false;
     const stop = workspacesApi.follow(({ device, version, state: spaces }: DeviceWorkspaces) => {
       const status = entry(device);
       if (status.sending) status.missed = { version, state: spaces };
@@ -159,6 +162,7 @@ export function useWorkspaces() {
         status.version = version;
         adopt(device, spaces);
       }
+      if (unloaded) setReady(true);
     });
     void workspacesApi.get().then((all) => {
       if (!alive) return;
@@ -183,6 +187,8 @@ export function useWorkspaces() {
         forgetSavedWorkspaces();
       }
       setReady(true);
+    }, () => {
+      unloaded = true;
     });
     return () => {
       alive = false;
