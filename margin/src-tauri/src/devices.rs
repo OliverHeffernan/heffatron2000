@@ -4,6 +4,9 @@
 //! replies and events, or the device the caller names. Every daemon's events reach the
 //! window with the device they came from. A device that does not answer stays listed
 //! with the reason, and is tried again every little while.
+//!
+//! A phone or tablet runs no daemon. It pairs into the group itself (see
+//! [`Devices::pair`]) and treats the home daemon as the one calls go to by default.
 use ht2_client::{
     layout,
     protocol::{Call, Device, Event, Group, VersionedWorkspaces},
@@ -32,10 +35,14 @@ const RETRY_EVERY: Duration = Duration::from_secs(15);
 
 /// What the window hears from the daemons.
 pub trait Listener: Send + Sync + 'static {
-    /// An event from the daemon of `device`.
-    fn event(&self, device: &str, event: Event);
+    /// An event from the daemon of `device`; `primary` when it is the daemon calls go to
+    /// by default, which hosts this window's Heff and preferences.
+    fn event(&self, device: &str, primary: bool, event: Event);
     /// A device connected, lost its connection, or joined or left the group.
     fn devices_changed(&self);
+    /// The group as a device with no daemon of its own last read it, to keep for the next
+    /// start.
+    fn group_changed(&self, _group: &Group) {}
 }
 
 /// A daemon in the group as the window sees it.
@@ -117,7 +124,11 @@ struct Owners {
 pub struct Devices {
     hello: Device,
     identity: Arc<Identity>,
-    local: Connect,
+    /// None on a device with no daemon of its own, such as a phone.
+    local: Option<Connect>,
+    /// The daemon calls go to when they name no device: this computer's, or the home
+    /// daemon on a device with none. None until such a device has paired.
+    primary: Mutex<Option<String>>,
     listener: Arc<dyn Listener>,
     /// This computer's daemon first, then the others in the group by name.
     peers: Mutex<Vec<Arc<Peer>>>,
@@ -127,21 +138,35 @@ pub struct Devices {
 impl Devices {
     /// The window's devices, as `hello` to each daemon. `identity` is this computer's key,
     /// which its daemon paired with the group, and which proves the window to the others.
+    /// Without `local`, the window runs on a device with no daemon, which reaches the
+    /// daemons in `group`, the group it paired into.
     pub fn new(
         hello: Device,
         identity: Arc<Identity>,
-        local: Connect,
+        local: Option<Connect>,
+        group: Group,
         listener: Arc<dyn Listener>,
     ) -> Arc<Self> {
-        let me = Peer::new(&identity.fingerprint, "This computer", None);
-        Arc::new(Self {
+        let (peers, primary) = match local {
+            Some(_) => (
+                vec![Peer::new(&identity.fingerprint, "This computer", None)],
+                Some(identity.fingerprint.clone()),
+            ),
+            None => (Vec::new(), None),
+        };
+        let devices = Arc::new(Self {
             hello,
             identity,
             local,
+            primary: Mutex::new(primary),
             listener,
-            peers: Mutex::new(vec![me]),
+            peers: Mutex::new(peers),
             owners: Mutex::default(),
-        })
+        });
+        if devices.local.is_none() {
+            devices.adopt(&group);
+        }
+        devices
     }
 
     /// This computer's key.
@@ -149,9 +174,121 @@ impl Devices {
         &self.identity.fingerprint
     }
 
-    /// Whether `device` names this computer; None does too.
+    /// Whether `device` names this computer's daemon; None does too. Never on a device
+    /// with no daemon of its own.
     pub fn is_local(&self, device: Option<&str>) -> bool {
-        device.is_none_or(|key| key == self.local_key())
+        self.local.is_some() && device.is_none_or(|key| key == self.local_key())
+    }
+
+    /// The daemon calls go to when they name no device.
+    pub fn primary(&self) -> Result<String, String> {
+        self.primary.lock().unwrap().clone().ok_or_else(|| {
+            "This device is not paired with a computer yet. Run ht2 pair on one and enter its code here.".into()
+        })
+    }
+
+    /// Whether this device has a daemon to reach: its own, or a group it paired into.
+    pub fn paired(&self) -> bool {
+        self.primary.lock().unwrap().is_some()
+    }
+
+    /// Lists the daemons in `group`, on a device with no daemon of its own, and makes the
+    /// home daemon the primary one, else the first by name.
+    fn adopt(&self, group: &Group) {
+        let daemons: Vec<_> = group
+            .members
+            .iter()
+            .filter(|member| !member.revoked && member.address.is_some())
+            .collect();
+        let primary = group
+            .home
+            .as_ref()
+            .filter(|home| daemons.iter().any(|member| &&member.key == home))
+            .cloned()
+            .or_else(|| {
+                daemons
+                    .iter()
+                    .min_by_key(|member| member.name.to_lowercase())
+                    .map(|member| member.key.clone())
+            });
+        *self.primary.lock().unwrap() = primary;
+        let mut peers = self.peers.lock().unwrap();
+        let mut next: Vec<Arc<Peer>> = Vec::new();
+        for member in daemons {
+            let kept = peers
+                .iter()
+                .find(|peer| peer.key == member.key && peer.address == member.address);
+            next.push(match kept {
+                Some(peer) => {
+                    *peer.name.lock().unwrap() = member.name.clone();
+                    peer.clone()
+                }
+                None => Peer::new(&member.key, &member.name, member.address.clone()),
+            });
+        }
+        for peer in peers.iter() {
+            if !next.iter().any(|kept| Arc::ptr_eq(kept, peer)) {
+                if let Some(client) = peer.client.lock().unwrap().take() {
+                    tokio::spawn(async move { client.close().await });
+                }
+            }
+        }
+        *peers = next;
+        drop(peers);
+        self.sort();
+    }
+
+    /// The primary daemon first, then the others by name.
+    fn sort(&self) {
+        let primary = self.primary.lock().unwrap().clone();
+        let mut peers = self.peers.lock().unwrap();
+        peers.sort_by_key(|peer| {
+            (
+                Some(&peer.key) != primary.as_ref(),
+                peer.name().to_lowercase(),
+            )
+        });
+    }
+
+    /// Joins the group of the daemon whose pairing `code` (from `ht2 pair`) this is, as a
+    /// device with no daemon of its own called `name`, then connects to every daemon in
+    /// it. Answers the group.
+    pub async fn pair(self: &Arc<Self>, code: &str, name: &str) -> Result<Group, String> {
+        if self.local.is_some() {
+            return Err("This computer pairs through its daemon: run ht2 pair CODE.".into());
+        }
+        let invitation = crate::group::Invitation::decode(code)?;
+        let hello = Device {
+            name: name.into(),
+            ..self.hello.clone()
+        };
+        let client = tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            Client::connect(
+                &Tailnet::new(self.identity.clone()),
+                &format!("{}@{}", invitation.key, invitation.address),
+                hello,
+                vec![],
+                None,
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| Err("it did not answer in time.".into()))
+        .map_err(|error| format!("Could not reach {}: {error}", invitation.name))?;
+        let group: Group = client
+            .call_as(Call::Pair {
+                secret: invitation.secret,
+                name: name.into(),
+                address: None,
+                kind: self.hello.kind,
+            })
+            .await?;
+        client.close().await;
+        self.adopt(&group);
+        self.listener.group_changed(&group);
+        self.listener.devices_changed();
+        self.refresh().await?;
+        Ok(group)
     }
 
     /// Every daemon in the group, this computer's first.
@@ -209,9 +346,10 @@ impl Devices {
     pub async fn call(self: &Arc<Self>, device: Option<&str>, call: Call) -> Result<Value, String> {
         let key = match device {
             Some(key) => key.to_string(),
-            None => self
-                .owner(&call)
-                .unwrap_or_else(|| self.local_key().to_string()),
+            None => match self.owner(&call) {
+                Some(owner) => owner,
+                None => self.primary()?,
+            },
         };
         let returns_task = matches!(
             call,
@@ -242,11 +380,11 @@ impl Devices {
     /// Every reachable device's threads, each tagged with its `device`, and this
     /// computer's settings: an [`AppState`](ht2_client::model::AppState) with tagged tasks.
     pub async fn state(self: &Arc<Self>) -> Result<Value, String> {
-        let mut state = self.call(None, Call::State).await?;
-        let local = self.local_key().to_string();
-        let mut tasks = self.tasks_of(&local, &mut state);
+        let primary = self.primary()?;
+        let mut state = self.call(Some(&primary), Call::State).await?;
+        let mut tasks = self.tasks_of(&primary, &mut state);
         for peer in self.remotes() {
-            if peer.open().is_none() {
+            if peer.key == primary || peer.open().is_none() {
                 continue;
             }
             if let Ok(mut other) = self.call(Some(&peer.key), Call::State).await {
@@ -275,19 +413,28 @@ impl Devices {
             .collect()
     }
 
-    /// Every reachable device's workspaces, this computer's first. This computer's must
-    /// answer; the others are left out when they do not.
+    /// Every reachable device's workspaces, the primary daemon's first. This computer's
+    /// must answer; the others are left out when they do not, as long as one answers.
     pub async fn workspaces(self: &Arc<Self>) -> Result<Vec<DeviceWorkspaces>, String> {
-        let local = self.local_key().to_string();
-        let mut all = vec![self.workspaces_of(&local).await?];
+        let primary = self.primary()?;
+        let mut all = Vec::new();
+        let mut failed = None;
+        match self.workspaces_of(&primary).await {
+            Ok(spaces) => all.push(spaces),
+            Err(error) if self.local.is_some() => return Err(error),
+            Err(error) => failed = Some(error),
+        }
         for peer in self.remotes() {
-            if peer.open().is_some() {
+            if peer.key != primary && peer.open().is_some() {
                 if let Ok(spaces) = self.workspaces_of(&peer.key).await {
                     all.push(spaces);
                 }
             }
         }
-        Ok(all)
+        match failed {
+            Some(error) if all.is_empty() => Err(error),
+            _ => Ok(all),
+        }
     }
 
     async fn workspaces_of(self: &Arc<Self>, key: &str) -> Result<DeviceWorkspaces, String> {
@@ -324,7 +471,10 @@ impl Devices {
         }
         let reconnected = peer.client.lock().unwrap().is_some();
         let connected = match &peer.address {
-            None => (self.local)().await,
+            None => match &self.local {
+                Some(local) => local().await,
+                None => Err("This device has no daemon of its own.".into()),
+            },
             Some(address) => tokio::time::timeout(
                 CONNECT_TIMEOUT,
                 Client::connect(
@@ -382,7 +532,8 @@ impl Devices {
 
     fn deliver(&self, key: &str, event: Event) {
         self.learn(key, &event);
-        self.listener.event(key, event);
+        let primary = self.primary.lock().unwrap().as_deref() == Some(key);
+        self.listener.event(key, primary, event);
     }
 
     fn learn(&self, key: &str, event: &Event) {
@@ -463,9 +614,13 @@ impl Devices {
         }
     }
 
-    /// Reads the group from this computer's daemon and connects to the daemons in it it
-    /// is not connected to yet; forgets the ones that left.
+    /// Reads the group from this computer's daemon, or from the first daemon that answers
+    /// on a device with none, and connects to the daemons in it it is not connected to
+    /// yet; forgets the ones that left.
     pub async fn refresh(self: &Arc<Self>) -> Result<(), String> {
+        if self.local.is_none() {
+            return self.refresh_remote().await;
+        }
         let group: Group = self
             .client(self.local_key())
             .await?
@@ -505,12 +660,41 @@ impl Devices {
                     next.push(Peer::new(&member.key, &member.name, member.address.clone()));
                 }
             }
-            next[1..].sort_by_key(|peer| peer.name().to_lowercase());
             *peers = next;
         }
+        self.sort();
         if changed {
             self.listener.devices_changed();
         }
+        self.connect_all().await;
+        Ok(())
+    }
+
+    async fn refresh_remote(self: &Arc<Self>) -> Result<(), String> {
+        let mut last = Err(self.primary().err().unwrap_or_default());
+        let peers = self.peers.lock().unwrap().clone();
+        for peer in peers {
+            last = match self.client(&peer.key).await {
+                Ok(client) => client.call_as::<Group>(Call::Group).await,
+                Err(error) => Err(error),
+            };
+            if last.is_ok() {
+                break;
+            }
+        }
+        let group = last?;
+        let before = (self.list(), self.primary().ok());
+        self.adopt(&group);
+        self.listener.group_changed(&group);
+        if before != (self.list(), self.primary().ok()) {
+            self.listener.devices_changed();
+        }
+        self.connect_all().await;
+        Ok(())
+    }
+
+    /// Connects to every daemon not connected yet, at once.
+    async fn connect_all(self: &Arc<Self>) {
         let waiting: Vec<_> = self
             .remotes()
             .into_iter()
@@ -523,7 +707,6 @@ impl Devices {
         for attempt in waiting {
             let _ = attempt.await;
         }
-        Ok(())
     }
 
     /// Keeps the group current and tries unreachable devices again, for as long as the

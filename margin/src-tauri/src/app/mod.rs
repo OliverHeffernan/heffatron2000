@@ -554,6 +554,16 @@ async fn pick_project() -> Result<Option<String>, String> {
 fn devices(link: State<'_, Arc<Link>>) -> Vec<margin_core::devices::DeviceState> {
     link.list()
 }
+/// Joins the group with a code from `ht2 pair`, on a device with no daemon of its own,
+/// such as a phone, as `name`.
+#[tauri::command]
+async fn pair_device(link: State<'_, Arc<Link>>, code: String, name: String) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Give this device a name.".into());
+    }
+    link.pair(&code, name).await.map(drop)
+}
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn create_task(
@@ -1083,6 +1093,7 @@ pub fn run() {
             workspaces,
             set_workspaces,
             devices,
+            pair_device,
             preferences,
             set_preference,
             focus_pane,

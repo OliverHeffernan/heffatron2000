@@ -4,12 +4,15 @@ import { createRoot } from "react-dom/client";
 import { App } from "./components/app/App";
 import { ErrorBoundary } from "./components/app/ErrorBoundary";
 import { ConfigProvider } from "./components/ConfigProvider";
+import { PairGate } from "./components/app/PairDevice";
 import "./styles.css";
 
 createRoot(document.getElementById("root")!).render(
   <ErrorBoundary>
     <ConfigProvider>
-      <App />
+      <PairGate>
+        <App />
+      </PairGate>
     </ConfigProvider>
   </ErrorBoundary>,
 );

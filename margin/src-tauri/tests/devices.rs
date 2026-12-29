@@ -55,7 +55,7 @@ fn device(id: &str) -> Device {
 struct Heard(Mutex<Vec<(String, Event)>>);
 
 impl Listener for Heard {
-    fn event(&self, device: &str, event: Event) {
+    fn event(&self, device: &str, _primary: bool, event: Event) {
         self.0.lock().unwrap().push((device.into(), event));
     }
     fn devices_changed(&self) {}
@@ -71,7 +71,13 @@ async fn window(a: &Running, data: &Path, heard: Arc<Heard>) -> Arc<Devices> {
         })
     });
     let identity = Arc::new(Identity::load_or_create(data).unwrap());
-    let devices = Devices::new(device("window"), identity, local, heard);
+    let devices = Devices::new(
+        device("window"),
+        identity,
+        Some(local),
+        Default::default(),
+        heard,
+    );
     devices.refresh().await.unwrap();
     devices
 }
@@ -319,4 +325,110 @@ async fn a_device_that_does_not_answer_stays_listed_with_the_reason() {
     // This computer's workspaces still load without it.
     let all = devices.workspaces().await.unwrap();
     assert_eq!(all.len(), 1);
+}
+
+/// A phone's window: no daemon of its own, paired into nothing yet.
+fn phone(data: &Path) -> Arc<Devices> {
+    let identity = Arc::new(Identity::load_or_create(data).unwrap());
+    let hello = Device {
+        kind: DeviceKind::Phone,
+        ..device("phone")
+    };
+    Devices::new(
+        hello,
+        identity,
+        None,
+        Default::default(),
+        Arc::new(Heard::default()),
+    )
+}
+
+async fn code(daemon: &Running, scope: Scope) -> String {
+    let made: PairingCode = daemon
+        .local
+        .call_as(Call::PairingCode { scope })
+        .await
+        .unwrap();
+    made.code
+}
+
+fn terminal_in(folder: &Path) -> Call {
+    Call::OpenTerminal {
+        task_id: None,
+        folder: Some(folder.to_string_lossy().into()),
+        cols: 80,
+        rows: 24,
+        path: None,
+        line: None,
+        tab_id: None,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_pairs_with_one_computer_and_reaches_the_whole_group_within_its_scope() {
+    let dirs = [(); 4].map(|_| tempfile::tempdir().unwrap());
+    let a = running(dirs[0].path()).await;
+    let b = running(dirs[1].path()).await;
+    pair(&a, &b).await;
+    let (a_key, b_key) = (
+        a.daemon.group.key().to_string(),
+        b.daemon.group.key().to_string(),
+    );
+
+    // Before pairing there is nothing to call.
+    let full = phone(dirs[2].path());
+    assert!(!full.paired());
+    assert!(full.call(None, Call::Workspaces).await.is_err());
+
+    // Pairing with A lists both daemons, and B, which the phone never paired with,
+    // answers it once A has told B about the phone.
+    let group = full
+        .pair(&code(&a, Scope::Full).await, "Oliver's iPhone")
+        .await
+        .unwrap();
+    assert!(group
+        .members
+        .iter()
+        .any(|member| member.name == "Oliver's iPhone" && member.address.is_none()));
+    assert!(full.paired());
+    let listed: Vec<_> = full.list().into_iter().map(|device| device.key).collect();
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    assert!(listed.contains(&a_key) && listed.contains(&b_key));
+    let mut on_b = Err(String::new());
+    for _ in 0..50 {
+        on_b = full.call(Some(&b_key), terminal_in(dirs[1].path())).await;
+        if on_b.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let session: String = serde_json::from_value(on_b.unwrap()).unwrap();
+    assert!(state(&b.local, session).await.is_ok());
+    let all = full.workspaces().await.unwrap();
+    assert_eq!(all.len(), 2);
+
+    // A phone paired with read scope sees workspaces but may not open a shell.
+    let reader = phone(dirs[3].path());
+    reader
+        .pair(&code(&a, Scope::Read).await, "Reader")
+        .await
+        .unwrap();
+    assert!(reader.call(Some(&a_key), Call::Workspaces).await.is_ok());
+    let refused = reader
+        .call(Some(&a_key), terminal_in(dirs[0].path()))
+        .await
+        .unwrap_err();
+    assert!(refused.contains("scope"), "{refused}");
+
+    // A code works once.
+    let used = code(&a, Scope::Full).await;
+    phone(tempfile::tempdir().unwrap().path())
+        .pair(&used, "First")
+        .await
+        .unwrap();
+    let again = phone(tempfile::tempdir().unwrap().path())
+        .pair(&used, "Second")
+        .await
+        .unwrap_err();
+    assert!(again.contains("wrong, used or expired"), "{again}");
 }

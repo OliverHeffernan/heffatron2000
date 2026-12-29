@@ -1,0 +1,50 @@
+.pair-device {
+  min-height: 100dvh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: max(24px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom));
+  background: var(--canvas);
+  color: var(--fg);
+  box-sizing: border-box;
+}
+.pair-device form {
+  width: 100%;
+  max-width: 440px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.pair-device h1 {
+  margin: 0;
+  font-size: 22px;
+}
+.pair-device p {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.pair-device label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.pair-device textarea,
+.pair-device input {
+  font-size: 16px;
+  color: var(--fg);
+}
+.pair-device textarea {
+  font-family: var(--mono);
+  word-break: break-all;
+  resize: none;
+}
+.pair-device .pair-error {
+  color: var(--red);
+}
+.pair-device button.primary {
+  min-height: 44px;
+  font-size: 16px;
+}

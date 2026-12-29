@@ -21,6 +21,13 @@ import type { ActionResult, AppAction } from "./appActions";
 import type { Workspaces } from "./workspaces";
 
 export const desktop = isTauri();
+/** The app on an iPhone or iPad, which runs no daemon: it pairs into the group and
+ *  reaches the computers' daemons over the tailnet. iPadOS reports itself as a Mac, so
+ *  touch support tells them apart. */
+export const mobile =
+  desktop &&
+  (/iPhone|iPad|iPod/.test(navigator.userAgent) ||
+    (navigator.userAgent.includes("Macintosh") && navigator.maxTouchPoints > 1));
 export const desktopApi: MarginApi = {
   getState: () => invoke<AppState>("get_state"),
   listHarnesses: () => invoke<HarnessInfo[]>("list_harnesses"),
@@ -152,6 +159,8 @@ export interface DeviceState {
 /** Every computer's daemon the window shows workspaces from: this computer's first. */
 export const devicesApi = {
   list: () => (desktop ? invoke<DeviceState[]>("devices") : Promise.resolve<DeviceState[]>([])),
+  /** Joins the group with a code from `ht2 pair`, on a phone or tablet, as `name`. */
+  pair: (code: string, name: string) => invoke("pair_device", { code, name }),
   /** Told when a device connects, loses its connection, or joins or leaves the group. */
   follow: (listener: () => void) => listen("margin://devices", () => listener()),
 };

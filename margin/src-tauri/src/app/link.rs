@@ -7,7 +7,7 @@ use ht2_client::tailnet::{Identity, Tailnet};
 use ht2_client::{
     connection::RequestHandler,
     portal,
-    protocol::{Call, Capability, ClientRequest, Device, DeviceKind, Event},
+    protocol::{Call, Capability, ClientRequest, Device, DeviceKind, Event, Group},
     transport::Transport,
     Client,
 };
@@ -35,13 +35,14 @@ type Portals = HashMap<(String, u16), (u16, JoinHandle<()>)>;
 /// Hands the daemons' events to the window.
 struct Window {
     app: AppHandle,
-    local: String,
+    /// Where a device with no daemon keeps the group it paired into.
+    group_file: PathBuf,
 }
 
 impl Listener for Window {
-    fn event(&self, device: &str, event: Event) {
+    fn event(&self, device: &str, primary: bool, event: Event) {
         let app = &self.app;
-        let local = device == self.local;
+        let local = primary;
         let _ = match event {
             Event::Task(task) => {
                 let mut task = serde_json::to_value(task).unwrap_or_default();
@@ -79,6 +80,13 @@ impl Listener for Window {
     fn devices_changed(&self) {
         let _ = self.app.emit("margin://devices", ());
     }
+
+    fn group_changed(&self, group: &Group) {
+        let body = serde_json::to_vec_pretty(group).unwrap_or_default();
+        if let Err(error) = std::fs::write(&self.group_file, body) {
+            eprintln!("Could not keep the device group: {error}");
+        }
+    }
 }
 
 /// Keeps this computer's browser tabs for `ht2 browser` to list.
@@ -92,7 +100,11 @@ impl Link {
         let hello = Device {
             id: device_id(&data_dir)?,
             name: "heffatron2000 app".into(),
-            kind: DeviceKind::Desktop,
+            kind: if cfg!(mobile) {
+                DeviceKind::Phone
+            } else {
+                DeviceKind::Desktop
+            },
         };
         // This computer's key, kept in the data folder its daemon uses: it proves the
         // window to the other daemons in the group.
@@ -115,7 +127,13 @@ impl Link {
                 })
             })
         };
-        let local: Connect = {
+        let group_file = data_dir.join("paired-group.json");
+        let group: Group = std::fs::read(&group_file)
+            .ok()
+            .and_then(|body| serde_json::from_slice(&body).ok())
+            .unwrap_or_default();
+        // A phone or tablet cannot run a daemon; it reaches the group it paired into.
+        let local: Option<Connect> = cfg!(desktop).then(|| -> Connect {
             let hello = hello.clone();
             Arc::new(move || {
                 let (data_dir, hello, handler) = (data_dir.clone(), hello.clone(), handler.clone());
@@ -133,13 +151,10 @@ impl Link {
                     .await
                 })
             })
-        };
-        let window = Arc::new(Window {
-            app,
-            local: identity.fingerprint.clone(),
         });
+        let window = Arc::new(Window { app, group_file });
         Ok(Arc::new(Self {
-            devices: Devices::new(hello, identity.clone(), local, window),
+            devices: Devices::new(hello, identity.clone(), local, group, window),
             identity,
             portals: Mutex::default(),
         }))
@@ -150,10 +165,19 @@ impl Link {
     }
 
     /// Connects to this computer's daemon, starting it when none runs, then to the rest
-    /// of the group in the background.
+    /// of the group in the background. A device with no daemon connects only in the
+    /// background, so the window shows while the daemons answer, or to pair.
     pub async fn start(&self) -> Result<(), String> {
         self.devices.start();
+        if cfg!(mobile) {
+            return Ok(());
+        }
         self.client().await.map(drop)
+    }
+
+    /// Joins the group with a code from `ht2 pair`, as `name`.
+    pub async fn pair(&self, code: &str, name: &str) -> Result<Group, String> {
+        self.devices.pair(code, name).await
     }
 
     /// The open connection to this computer's daemon.
